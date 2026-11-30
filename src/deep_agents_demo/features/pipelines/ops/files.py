@@ -103,7 +103,8 @@ def _deliver(ctx, args: dict) -> dict:
     except DeliveryRefused as error:
         raise NodeFailed("delivery_refused", str(error)) from None
     saved = delivered.saved
-    return {"artifact": {"name": saved.name, "version": saved.version, "bytes": saved.bytes, "kind": saved.kind}}
+    return {"artifact": {"name": saved.name, "version": saved.version, "bytes": saved.bytes, "kind": saved.kind,
+                         "path": str(saved.path)}}
 
 
 register(Op(
@@ -148,7 +149,7 @@ register(Op(
           "caption": {"type": "string"}},
     output={"type": "object", "properties": {"artifact": {"type": "object", "properties": {
         "name": {"type": "string"}, "version": {"type": "integer"}, "bytes": {"type": "integer"},
-        "kind": {"type": "string"}}}}},
+        "kind": {"type": "string"}, "path": {"type": "string"}}}}},
     run=_deliver,
     needs=frozenset({"file_output"}),
 ))

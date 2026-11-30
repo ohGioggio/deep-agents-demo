@@ -3,6 +3,7 @@ import dataclasses
 import json
 import tempfile
 import threading
+import time
 import unittest
 from functools import partial
 from pathlib import Path
@@ -199,13 +200,93 @@ class EngineTests(unittest.TestCase):
         threads = {t.config["configurable"]["thread_id"] for t in self.saver.list(None)}
         self.assertEqual(threads, {f"u:c:pipeline:{result.run_id}"})
 
-    def test_stop_flag_ends_the_run_stopped_before_a_node(self):
+    def test_a_pause_lets_the_running_node_finish_and_starts_no_other(self):
+        runner = self.runner(StubModel())
+        original = self.sink.emit
+
+        def pause_at_read(event):
+            original(event)
+            if isinstance(event, StepStarted) and event.agent.startswith("read "):
+                runner.request_pause()
+        self.sink.emit = pause_at_read
+        result = runner.run(start(TRIAGE, {"file": "inbox/m.txt"}))
+        self.assertEqual(result.status, "stopped")
+        self.assertEqual(self.statuses(result.run_id), {"read": "ok"})
+        self.assertEqual(self.store.get("u", "c", result.run_id).status, "stopped")
+
+    def test_a_reused_runner_after_a_pause_runs_normally(self):
         runner = self.runner(StubModel())
         runner.request_pause()
         result = runner.run(start(TRIAGE, {"file": "inbox/m.txt"}))
-        self.assertEqual(result.status, "stopped")
-        self.assertEqual(self.store.nodes(result.run_id), [])
-        self.assertEqual(self.store.get("u", "c", result.run_id).status, "stopped")
+        self.assertEqual(result.status, "completed", result.error)
+
+    def test_a_failure_beats_a_stop(self):
+        runner = self.runner(StubModel(classify_reply={}))
+        original = self.sink.emit
+
+        def pause_at_classify(event):
+            original(event)
+            if isinstance(event, StepStarted) and event.agent.startswith("summary "):
+                runner.request_pause()
+        self.sink.emit = pause_at_classify
+        result = runner.run(start(TRIAGE, {"file": "inbox/m.txt"}))
+        self.assertEqual(self.statuses(result.run_id)["classify"], "failed")
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.error["node"], "classify")
+
+    def test_the_delivered_path_is_the_saved_file(self):
+        result = self.runner(StubModel()).run(start(TRIAGE, {"file": "inbox/m.txt"}))
+        [event] = [e for e in self.sink.events if isinstance(e, FileEvent)]
+        [saved] = self.outputs.list("u", "c")
+        self.assertEqual(event.path, str(saved.path))
+        self.assertEqual(result.delivered[0]["path"], str(saved.path))
+
+    def _slow_summary(self, seen=None):
+        def slow(ctx, args):
+            before = len(seen) if seen is not None else 0
+            time.sleep(0.6)
+            if seen is not None:
+                seen.append(len(seen) - before)  # heartbeats that landed while this node slept
+            return {"text": "t"}
+        catalog = dict(CATALOG)
+        catalog["llm.summarize@1"] = dataclasses.replace(CATALOG["llm.summarize@1"], run=slow)
+        return catalog
+
+    def test_the_heartbeat_ticks_during_a_slow_node(self):
+        during, beats = [], []
+        real = self.store.heartbeat
+
+        def counted(run_id, *, pid, host):
+            beats.append(1)
+            return real(run_id, pid=pid, host=host)
+        self.store.heartbeat = counted
+
+        def slow(ctx, args):
+            before = len(beats)
+            time.sleep(0.6)
+            during.append(len(beats) - before)
+            return {"text": "t"}
+        catalog = dict(CATALOG)
+        catalog["llm.summarize@1"] = dataclasses.replace(CATALOG["llm.summarize@1"], run=slow)
+        runner = self.runner(StubModel(), catalog)
+        runner.heartbeat_interval = 0.05
+        result = runner.run(start(TRIAGE, {"file": "inbox/m.txt"}))
+        self.assertEqual(result.status, "completed", result.error)
+        self.assertGreaterEqual(during[0], 2)
+
+    def test_a_lost_lease_during_a_slow_node_stops_the_run(self):
+        runner = self.runner(StubModel(), self._slow_summary())
+        runner.heartbeat_interval = 0.05
+        real = self.store.node_started
+
+        def take_over_later(run_id, node, input, *, pid, host):
+            if node == "summary":
+                self.store.db.execute("UPDATE pipeline_runs SET pid = 1 WHERE id = ?", (run_id,))
+            return real(run_id, node, input, pid=pid, host=host)
+        self.store.node_started = take_over_later
+        result = runner.run(start(TRIAGE, {"file": "inbox/m.txt"}))
+        self.assertEqual((result.status, result.error["code"]), ("stopped", "lost_lease"))
+        self.assertNotIn("deliver", self.statuses(result.run_id))
 
     def test_losing_the_lease_stops_the_run(self):
         runner = self.runner(StubModel())

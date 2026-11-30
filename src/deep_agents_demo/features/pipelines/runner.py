@@ -58,6 +58,7 @@ def resolve_args(value: Any, inputs: dict, results: dict) -> Any:
 class PipelineRunner:
     label = "pipeline"
     quiet = False
+    heartbeat_interval = 60.0  # seconds between heartbeats while a run is active
 
     def __init__(self, *, store, catalog, checkpointer, context: Callable[[str, str], OpContext],
                  chat_thread: str, user: str, chat: str, sink, capabilities,
@@ -98,7 +99,8 @@ class PipelineRunner:
     def _halt(self, kind: str, **info) -> _Halt:
         """Record why the run ends (the first reason wins) and give back the exception to raise."""
         with self._lock:
-            if self._end is None:
+            # A failure beats a stop (a failed sibling must show at the run level); otherwise the first wins.
+            if self._end is None or (kind == "failed" and self._end["kind"] == "stopped"):
                 self._end = {"kind": kind, **info}
         return _Halt()
 
@@ -109,6 +111,7 @@ class PipelineRunner:
     # --- the run ---
     def run(self, request: dict) -> RunResult:
         self._reset(secrets.token_hex(4))
+        self._stop_after_running = self._stop_now = False
         run_id, raw = self.run_id, request["definition"]
         text = raw if isinstance(raw, str) else canonical_json(raw)
         given = request.get("inputs") or {}
@@ -130,22 +133,39 @@ class PipelineRunner:
         config = {"configurable": {"thread_id": f"{self.chat_thread}:pipeline:{run_id}"},
                   "max_concurrency": MAX_CONCURRENCY, "recursion_limit": RECURSION_LIMIT}
         state = None
+        done = threading.Event()
+        ticker = threading.Thread(target=self._beat, args=(done,), daemon=True)
+        ticker.start()
         try:
             state = graph.invoke({"inputs": bound, "results": {}}, config)
         except _Halt:
             pass
         except Exception as error:  # noqa: BLE001 - the graph itself failed: still a recorded failure
             self._halt("failed", node=None, code="internal_error", message=str(error)[:ERROR_TEXT])
+        finally:
+            done.set()
+            ticker.join()
         return self._conclude(definition, bound, state)
+
+    def _beat(self, done: threading.Event) -> None:
+        """Keep the lease fresh while nodes run; a refused heartbeat means the lease is gone."""
+        while not done.wait(self.heartbeat_interval):
+            if not self.store.heartbeat(self.run_id, pid=self.pid, host=self.host):
+                self._halt("lost")
+                return
 
     def _refuse(self, code: str, message: str) -> RunResult:
         error = {"code": code, "message": message}
         self.store.finish(self.run_id, "failed", None, json.dumps(error), pid=self.pid, host=self.host)
         return RunResult(self.run_id, "failed", {}, error, [])
 
+    def _delivered_copy(self) -> list[dict]:
+        with self._lock:
+            return list(self._delivered)
+
     def _lost(self) -> RunResult:
         self._step_events()
-        return RunResult(self.run_id, "stopped", {}, dict(LOST), list(self._delivered))
+        return RunResult(self.run_id, "stopped", {}, dict(LOST), self._delivered_copy())
 
     def _conclude(self, definition: Definition, inputs: dict, state: dict | None) -> RunResult:
         run_id, end = self.run_id, self._end
@@ -162,23 +182,26 @@ class PipelineRunner:
             self._step_events()
             if not self.store.finish(run_id, "stopped", None, None, pid=self.pid, host=self.host):
                 return self._lost()
-            return RunResult(run_id, "stopped", {}, None, list(self._delivered))
+            return RunResult(run_id, "stopped", {}, None, self._delivered_copy())
         for node_id in definition.nodes:  # a node that did not run is recorded as skipped
-            if node_id not in self._statuses:
-                self._statuses[node_id] = "skipped"
+            with self._lock:
+                missing = node_id not in self._statuses
+                if missing:
+                    self._statuses[node_id] = "skipped"
+            if missing:
                 if not (self.store.node_started(run_id, node_id, {}, pid=self.pid, host=self.host)
                         and self.store.node_finished(run_id, node_id, "skipped", pid=self.pid, host=self.host)):
                     return self._lost()
         self._step_events()
         if end:
             error = {"node": end["node"], "code": end["code"], "message": end["message"],
-                     "delivered": list(self._delivered)}
+                     "delivered": self._delivered_copy()}
             if not self.store.finish(run_id, "failed", None, json.dumps(error), pid=self.pid, host=self.host):
                 return self._lost()
-            return RunResult(run_id, "failed", {}, error, list(self._delivered))
+            return RunResult(run_id, "failed", {}, error, self._delivered_copy())
         if not self.store.finish(run_id, status, outputs, None, pid=self.pid, host=self.host):
             return self._lost()
-        return RunResult(run_id, status, outputs, None, list(self._delivered))
+        return RunResult(run_id, status, outputs, None, self._delivered_copy())
 
     def _final(self, definition: Definition, inputs: dict, results: dict) -> tuple[str, dict]:
         outputs = resolve(definition.outputs, inputs, results)
@@ -194,11 +217,14 @@ class PipelineRunner:
         return status, outputs
 
     def _step_events(self) -> None:
-        for node_id, status in self._statuses.items():
+        with self._lock:
+            snapshot = list(self._statuses.items())
+            durations = dict(self._durations)
+        for node_id, status in snapshot:
             if status == "running":
                 status = "failed"
             self._emit(StepFinished(self.run_id, "pipeline", self._order[node_id], status, 1,
-                                    self._durations.get(node_id, 0.0), 0, 0))
+                                    durations.get(node_id, 0.0), 0, 0))
 
     # --- one node ---
     def _run_node(self, node_id: str, state: dict) -> dict:
@@ -218,7 +244,8 @@ class PipelineRunner:
         except ValueResolutionError as error:
             args, bad = {}, str(error)
         self._owned(self.store.node_started(run_id, node_id, args, pid=self.pid, host=self.host))
-        self._statuses[node_id] = "running"
+        with self._lock:
+            self._statuses[node_id] = "running"
         self._emit(StepStarted(run_id, "pipeline", self._order[node_id], len(definition.nodes),
                                f"{node_id} ({node.op})"))
         if bad is not None:
@@ -236,8 +263,9 @@ class PipelineRunner:
             raise self._failed(node_id, started, error.code, error.message) from None
         except Exception as error:  # noqa: BLE001 - an op bug is a failed node, not a crashed run
             raise self._failed(node_id, started, "internal_error", str(error)[:ERROR_TEXT]) from None
-        self._durations[node_id] = time.monotonic() - started
-        self._statuses[node_id] = "ok"
+        with self._lock:
+            self._durations[node_id] = time.monotonic() - started
+            self._statuses[node_id] = "ok"
         self._owned(self.store.node_finished(run_id, node_id, "ok", output, pid=self.pid, host=self.host))
         if node.op == "file.deliver@1":
             self._delivered_file(args, output)
@@ -245,8 +273,9 @@ class PipelineRunner:
         return output
 
     def _failed(self, node_id: str, started: float, code: str, message: str) -> _Halt:
-        self._statuses[node_id] = "failed"
-        self._durations[node_id] = time.monotonic() - started
+        with self._lock:
+            self._statuses[node_id] = "failed"
+            self._durations[node_id] = time.monotonic() - started
         if not self.store.node_finished(self.run_id, node_id, "failed", None, f"{code}: {message}",
                                         pid=self.pid, host=self.host):
             return self._halt("lost")
@@ -264,7 +293,8 @@ class PipelineRunner:
 
     def _delivered_file(self, args: dict, output: dict) -> None:
         artifact = output.get("artifact") or {}
-        self._delivered.append(artifact)
+        with self._lock:
+            self._delivered.append(artifact)
         self._emit(FileEvent(self.label, artifact.get("name", ""), artifact.get("version", 0),
                              artifact.get("kind", ""), artifact.get("bytes", 0), args.get("caption") or "",
                              artifact.get("path", artifact.get("name", ""))))
