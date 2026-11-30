@@ -1,12 +1,16 @@
 """The interactive chat: the input loop, slash commands and streamed output."""
 import sys
+from pathlib import Path
 
 from deep_agents_demo.config import Settings
 from deep_agents_demo.core.approvals import Approvals
 from deep_agents_demo.core.runs import RunRecorder
-from deep_agents_demo.core.turns import run_turn
+from deep_agents_demo.core.turns import format_size, run_turn
+from deep_agents_demo.features.attachments.service import AttachError, display_name
 from deep_agents_demo.features.images.uploads import (
+    IMAGE_EXTENSIONS,
     ImageError,
+    file_paths,
     image_paths,
     message_content,
 )
@@ -134,7 +138,7 @@ class ChatSession:
     """
 
     def __init__(self, chats: Chats, current: str, ask=None, say=None, uploads=None, agents=None,
-                 room=None, outputs=None, tables=None, scope=None, folders=None):
+                 room=None, outputs=None, tables=None, scope=None, folders=None, attachments=None):
         self.chats, self.current = chats, current
         self.scope = scope  # the ChatScope the agent's backend reads: kept in step with ``current``
         self.folders = folders  # the ChatFolders: moves or removes a chat's folders
@@ -142,11 +146,13 @@ class ChatSession:
         self.ask = ask or (lambda prompt: input(prompt))
         self.say = say or (lambda *args, **kwargs: print(*args, **kwargs))
         self.uploads, self.agents = uploads, agents
+        self.attachments = attachments  # the Attachments service: stores files in the chat
         self.outputs = outputs  # the OutputStore, for /files
         self.tables = tables  # RichTables: /threads, /files, /agents as tables when given
         self.room = room  # (participants, question, format) -> runs a room and tells the agent
-        self.pending = []  # images attached with /image, sent with the next message
+        self.pending = []  # (image or None, file record or None) attached with /attach or /image, sent with the next message
         self.reload_skills = True  # reload once per chat, on its first turn this session
+        self.stored = True  # whether the last /attach also stored the file in the chat
 
     @property
     def config(self):
@@ -157,6 +163,9 @@ class ChatSession:
         self.current, self.reload_skills = name, True
         if self.scope is not None:
             self.scope.chat = name
+        if self.pending:  # what was attached belongs to the chat it was attached in
+            self.say(f"Dropped {len(self.pending)} attachment(s) not yet sent: they belonged to the previous chat.")
+            self.pending = []
         self.say(note)
 
     def _folders_moved(self, old, new):
@@ -180,25 +189,60 @@ class ChatSession:
         return True
 
     def attach(self, path) -> bool:
-        """Attach one image for the next message; say why if it can't be."""
-        if self.uploads is None:
+        """Attach one file for the next message; say why if it can't be. An image goes to the
+        model inline (when images are on) and is also stored as a file (when files are on)."""
+        image = Path(str(path)).suffix.lower().lstrip(".") in IMAGE_EXTENSIONS and self.uploads is not None
+        if not image and self.attachments is None:
             self.say("Images can't be attached here.")
             return False
+        attachment = None
+        if image:
+            try:
+                attachment = self.uploads.attach(path)
+            except ImageError as error:
+                self.say(f"Not attached: {error}.")
+                return False
+        if self.attachments is None:  # images only
+            self.pending.append((attachment, None))
+            self.say(f"Attached {attachment.describe()}.")
+            return True
         try:
-            attachment = self.uploads.attach(path)
-        except ImageError as error:
-            self.say(f"Not attached: {error}.")
-            return False
-        self.pending.append(attachment)
-        self.say(f"Attached {attachment.describe()}.")
+            record = self.attachments.attach(path, on_convert=lambda name: self.say(
+                f"Converting {name} to readable text (the first time in a chat downloads MarkItDown)…"))
+        except (AttachError, KeyboardInterrupt, Exception) as error:
+            reason = "stopped by Ctrl+C" if isinstance(error, KeyboardInterrupt) else (
+                str(error) or type(error).__name__)
+            if attachment is None:
+                self.say(f"Not attached: {reason}.")
+                return False
+            self.pending.append((attachment, None))  # the image still goes inline
+            self.stored = False
+            self.say(f"Not stored as a file: {reason}.")
+            return True
+        self.pending.append((attachment, record))
+        self.stored = True
+        self.say(self._confirmation(record, Path(str(path)).resolve()))
         return True
 
+    @staticmethod
+    def _confirmation(record, where) -> str:
+        markdown = record.get("markdown")
+        if markdown is None:
+            conversion = ""
+        elif markdown["status"] == "ok":
+            conversion = "; readable text ready"
+        else:
+            conversion = f"; no readable text: {(markdown.get('warnings') or ['conversion failed'])[0]}"
+        return f"Attached {display_name(record['name'])} ({record['kind'].upper()}, {format_size(record['bytes'])}) from {where}{conversion}."
+
     def content(self, line: str):
-        """The message to send: the text, plus images attached with /image or named in it."""
-        for path in image_paths(line):
+        """The message to send: the text, plus files attached with /attach or /image or named in it."""
+        for path in (file_paths(line) if self.attachments is not None else image_paths(line)):
             self.attach(path)
-        attachments, self.pending = self.pending, []
-        return message_content(line, attachments)
+        pending, self.pending = self.pending, []
+        # Notes are made now, from the records and the chat's folder as it is now (a /rename may have moved it).
+        return message_content(line, [a for a, _ in pending if a is not None],
+                               [self.attachments.note(record) for _, record in pending if record])
 
     @command("image", usage="/image PATH", summary="attach a PNG or JPG to your next message")
     def image(self, arg):
@@ -207,6 +251,33 @@ class ChatSession:
             self.say("Usage: /image PATH (or just write the image's path in your message)")
         elif self.attach(path):
             self.say("It will be sent with your next message.")
+
+    @command("attach", usage="/attach PATH", summary="attach a file (PDF, Office, CSV, text, image) to your next message")
+    def attach_command(self, arg):
+        path = arg.strip().strip('"').strip("'")
+        if self.attachments is None:
+            self.say("Files can't be attached here.")
+        elif not path:
+            self.say("Usage: /attach PATH (or just write the file's path in your message)")
+        elif self.attach(path):
+            self.say("It will be sent with your next message." if self.stored
+                     else "The image will be sent with your next message.")
+
+    @command("attachments", usage="/attachments", summary="list the files attached in this chat")
+    def attachments_command(self, arg):
+        if self.attachments is None:
+            self.say("Files can't be attached here.")
+            return
+        records = self.attachments.list()
+        if not records:
+            self.say("No files attached in this chat.")
+            return
+        rows = [(r["id"], display_name(r["name"]), r["kind"], format_size(r["bytes"]),
+                 (r.get("markdown") or {}).get("status", "-")) for r in records]
+        rows.insert(0, ("id", "name", "kind", "size", "text"))
+        widths = [max(len(row[i]) for row in rows) for i in range(4)]
+        self.say("\n".join("  ".join(f"{cell:<{widths[i]}}" for i, cell in enumerate(row[:4])) + "  " + row[4]
+                           for row in rows))
 
     @command("agents", usage="/agents", summary="list the subagents the agent can hand work to")
     def list_agents(self, arg):
@@ -425,7 +496,7 @@ def run_chat(settings: Settings, user: str, thread: str, prompt: str | None = No
                 sink = recorder
                 session = ChatSession(runtime.chats, thread, uploads=runtime.uploads, agents=runtime.agents,
                                       outputs=runtime.outputs, tables=tables, scope=runtime.scope,
-                                      folders=runtime.folders)
+                                      folders=runtime.folders, attachments=runtime.attachments)
                 if rich:
                     from deep_agents_demo.ui.cli.richui.input_box import InputBox
                     history = settings.paths.data / "history" / f"{safe_folder_name(user)}.txt"

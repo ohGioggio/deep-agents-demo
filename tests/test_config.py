@@ -128,6 +128,19 @@ class SettingsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ROOM_FORMAT must be one of: moderated, roundrobin, debate, redteam"):
             Settings.from_env({**base, "ROOM_FORMAT": "town-hall"})
 
+    def test_attach_settings(self):
+        base = {"OPENAI_API_KEY": "k", "AGENT_MODEL": "m"}
+        attach = Settings.from_env(base).attach
+        self.assertEqual((attach.max_mb, attach.markdown_max_mb, attach.convert_timeout), (50, 5, 300))
+        attach = Settings.from_env({**base, "ATTACH_MAX_MB": "20", "ATTACH_MARKDOWN_MAX_MB": "2",
+                                    "ATTACH_CONVERT_TIMEOUT": "60"}).attach
+        self.assertEqual((attach.max_mb, attach.markdown_max_mb, attach.convert_timeout), (20, 2, 60))
+        for name in ("ATTACH_MAX_MB", "ATTACH_MARKDOWN_MAX_MB", "ATTACH_CONVERT_TIMEOUT"):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
+                Settings.from_env({**base, name: "0"})
+            with self.subTest(name=name, value="big"), self.assertRaisesRegex(ValueError, f"{name} must be a number"):
+                Settings.from_env({**base, name: "big"})
+
     def test_settings_are_immutable(self):
         with self.assertRaises(Exception):
             Settings.from_env({}).rag_enabled = False

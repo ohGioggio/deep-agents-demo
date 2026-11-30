@@ -16,6 +16,7 @@ from deep_agents_demo.config import Settings
 from deep_agents_demo.features.documents.index import DocumentIndex
 from deep_agents_demo.features.memory.service import close_memory, make_memory
 from deep_agents_demo.features.sandbox.providers import BackendSetup, make_backend
+from deep_agents_demo.persistence.attachments import AttachmentStore
 from deep_agents_demo.persistence.outputs import OutputStore
 from deep_agents_demo.persistence.runs import RunStore
 from deep_agents_demo.persistence.versioned_store import AGENT_TABLES, VersionedStore
@@ -56,6 +57,7 @@ class Resources:
     documents: DocumentIndex | None = None   # None when RAG is off
     outputs: OutputStore | None = None       # files the agent delivered (data/outputs)
     runs: RunStore | None = None             # each chat turn as a run (data/runs.sqlite)
+    attachments: AttachmentStore | None = None  # records of the files attached to chats (data/attachments)
     stack: ExitStack = field(default_factory=ExitStack, repr=False)
 
     @classmethod
@@ -86,7 +88,8 @@ class Resources:
             stack.close()
             raise
         return cls(settings, checkpointer, sandbox, skill_store, agent_store, memory, documents,
-                   OutputStore(settings.paths.data / "outputs"), runs, stack)
+                   OutputStore(settings.paths.data / "outputs"), runs,
+                   AttachmentStore(settings.paths.data / "attachments"), stack)
 
     def close(self) -> None:
         self.stack.close()

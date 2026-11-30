@@ -1,6 +1,7 @@
 """OpenShell backend tests with a fake SDK session (no gateway needed)."""
 import base64
 import contextlib
+import hashlib
 import shutil
 import sys
 import tempfile
@@ -63,15 +64,115 @@ class ExecuteTests(unittest.TestCase):
         self.assertEqual(OpenShellBackend(Mock(id="sbx-1")).id, "sbx-1")
 
 
+MIB = 1024 * 1024
+
+
+class UploadSession:
+    """A sandbox that keeps what ``cat``, ``cat >>`` and ``mv -f -T`` write, and answers ``sha256sum``.
+
+    ``existing``: a file already at the target. ``directory``: the target is a directory, so ``mv -T``
+    cannot replace it and fails."""
+    id = "sbx"
+
+    def __init__(self, corrupt=False, fail_on=None, existing=None, directory=False):
+        self.calls, self.corrupt, self.fail_on, self.data = [], corrupt, fail_on, b""
+        self.final, self.directory = existing, directory
+
+    def exec(self, argv, *, stdin=None, **_):
+        command = argv[2]
+        self.calls.append((command, stdin))
+        if self.fail_on and self.fail_on in command and not command.startswith("rm "):
+            return ExecResult(exit_code=1, stdout="", stderr="denied")
+        if " cat > " in command:
+            self.data = stdin
+        elif command.startswith("cat >> "):
+            self.data += stdin
+        elif command.startswith("mv -f -T -- "):
+            if self.directory:
+                return ExecResult(exit_code=1, stdout="", stderr="mv: cannot overwrite directory")
+            self.final, self.data = self.data, None  # overwrites whatever was at the target
+        elif command.startswith("rm -f"):
+            self.data = None
+        elif command.startswith("sha256sum"):
+            data = (self.data or b"") + (b"!" if self.corrupt else b"")
+            return ExecResult(exit_code=0, stdout=hashlib.sha256(data).hexdigest() + "  x", stderr="")
+        return ExecResult(exit_code=0, stdout="", stderr="")
+
+
 class FileTransferTests(unittest.TestCase):
-    def test_upload_streams_content_through_stdin(self):
-        session = session_returning(ExecResult(exit_code=0, stdout="", stderr=""))
+    def test_upload_checks_the_temp_file_then_moves_it_into_place(self):
+        session = UploadSession()
         [response] = OpenShellBackend(session).upload_files([("/sandbox/a b/x.py", b"print(1)")])
         self.assertIsNone(response.error)
-        command = session.exec.call_args.args[0][2]
-        self.assertIn("mkdir -p -- '/sandbox/a b'", command)
-        self.assertIn("cat > '/sandbox/a b/x.py'", command)
-        self.assertEqual(session.exec.call_args.kwargs["stdin"], b"print(1)")
+        first, check, move = session.calls
+        self.assertRegex(first[0], r"^mkdir -p -- '/sandbox/a b' && cat > '/sandbox/a b/x\.py\.part-[0-9a-f]+'$")
+        self.assertEqual(first[1], b"print(1)")
+        temp = first[0].split("cat > ")[1]
+        self.assertEqual(check[0], f"sha256sum -- {temp}")
+        self.assertEqual(move[0], f"mv -f -T -- {temp} '/sandbox/a b/x.py'")
+        self.assertEqual(session.final, b"print(1)")
+        self.assertEqual(len(session.calls), 3)  # nothing else: no confirmation, no removal
+
+    def test_writing_over_an_existing_file_replaces_it(self):
+        session = UploadSession(existing=b"old")
+        [response] = OpenShellBackend(session).upload_files([("/sandbox/x.py", b"print(1)")])
+        self.assertIsNone(response.error)
+        self.assertEqual(session.final, b"print(1)")
+        self.assertTrue(session.calls[-1][0].startswith("mv -f -T -- "))
+
+    def test_write_tool_overwrites_an_existing_sandbox_file(self):
+        session = UploadSession(existing=b"old")
+        result = OpenShellBackend(session).write("/sandbox/x.py", "new\n")
+        self.assertIsNone(result.error)
+        self.assertEqual(session.final, b"new\n")
+
+    def test_a_directory_at_the_target_is_an_error_and_the_temp_file_goes(self):
+        session = UploadSession(directory=True)
+        [response] = OpenShellBackend(session).upload_files([("/sandbox/x", b"data")])
+        self.assertIsNotNone(response.error)
+        commands = [c for c, _ in session.calls]
+        self.assertTrue(commands[2].startswith("mv -f -T -- "))
+        self.assertTrue(commands[-1].startswith("rm -f -- "))
+        self.assertIsNone(session.data)
+        self.assertIsNone(session.final)
+
+    def test_upload_sends_2_mib_chunks_in_order(self):
+        content = b"a" * (2 * MIB) + b"b" * (2 * MIB) + b"c" * MIB
+        session = UploadSession()
+        [response] = OpenShellBackend(session).upload_files([("/sandbox/big.bin", content)])
+        self.assertIsNone(response.error)
+        commands = [c for c, _ in session.calls]
+        self.assertTrue(commands[0].startswith("mkdir -p -- /sandbox && cat > "))
+        self.assertEqual([c.startswith("cat >> ") for c in commands[1:3]], [True, True])
+        self.assertTrue(commands[3].startswith("sha256sum -- "))
+        self.assertTrue(commands[4].startswith("mv -f -T -- "))
+        self.assertEqual([len(s) for _, s in session.calls[:3]], [2 * MIB, 2 * MIB, MIB])
+        self.assertEqual(session.final, content)
+
+    def test_an_empty_file_is_one_empty_chunk(self):
+        session = UploadSession()
+        [response] = OpenShellBackend(session).upload_files([("/sandbox/e", b"")])
+        self.assertIsNone(response.error)
+        self.assertEqual(session.calls[0][1], b"")
+        self.assertEqual(len(session.calls), 3)
+
+    def test_a_digest_mismatch_is_an_upload_error_and_the_temp_file_goes(self):
+        session = UploadSession(corrupt=True)
+        [response] = OpenShellBackend(session).upload_files([("/sandbox/x.py", b"print(1)")])
+        self.assertEqual(response.error, "permission_denied")
+        commands = [c for c, _ in session.calls]
+        self.assertFalse(any(c.startswith("mv ") for c in commands))
+        self.assertTrue(commands[-1].startswith("rm -f -- "))
+        self.assertIsNone(session.final)
+
+    def test_a_failed_chunk_stops_the_upload_without_moving_it(self):
+        session = UploadSession(fail_on="cat >> ")
+        content = b"a" * (3 * MIB)
+        [response] = OpenShellBackend(session).upload_files([("/sandbox/x.bin", content)])
+        self.assertEqual(response.error, "permission_denied")
+        commands = [c for c, _ in session.calls]
+        self.assertFalse(any(c.startswith(("mv ", "sha256sum")) for c in commands))
+        self.assertTrue(commands[-1].startswith("rm -f -- "))
 
     def test_upload_rejects_relative_path_and_reports_failures(self):
         session = session_returning(ExecResult(exit_code=1, stdout="", stderr="denied"))

@@ -138,6 +138,38 @@ class LockedChatFilesTests(ChatFilesTests):
         self.assertTrue(any("being used" in line for line in said), said)
 
 
+class ChatAttachmentsTests(ChatsTestCase):
+    """A chat's attachment records go where the chat goes, like its delivered files."""
+
+    def setUp(self):
+        super().setUp()
+        from unittest.mock import MagicMock
+        from deep_agents_demo.persistence.attachments import AttachmentStore
+        self.attachments = AttachmentStore(Path(self.tmp.name) / "attachments")
+        self.runs = MagicMock()
+        self.chats = Chats(self.saver, self.agent, "alice", attachments=self.attachments, runs=self.runs)
+        self.say("alice", "parks", "plan a park")
+        self.attachments.add("alice", "parks", {"name": "plan.pdf"})
+
+    def test_deleting_a_chat_removes_its_attachment_records(self):
+        self.chats.delete("parks")
+        self.assertEqual(self.attachments.list("alice", "parks"), [])
+        self.assertFalse(self.chats.exists("parks"))
+
+    def test_renaming_a_chat_moves_its_attachment_records(self):
+        self.chats.rename("parks", "gardens")
+        self.assertEqual([r["name"] for r in self.attachments.list("alice", "gardens")], ["plan.pdf"])
+        self.assertEqual(self.attachments.list("alice", "parks"), [])
+
+    def test_a_later_rename_failure_puts_the_attachment_records_back(self):
+        self.runs.rename_chat.side_effect = OSError("runs database is in use")
+        with self.assertRaisesRegex(ValueError, "nothing was changed"):
+            self.chats.rename("parks", "gardens")
+        self.assertTrue(self.chats.exists("parks"))
+        self.assertEqual([r["name"] for r in self.attachments.list("alice", "parks")], ["plan.pdf"])
+        self.assertEqual(self.attachments.list("alice", "gardens"), [])
+
+
 class ChatsTests(ChatsTestCase):
     def test_lists_only_this_users_chats_newest_first(self):
         self.say("alice", "parks", "plan a park", "add pine trees")

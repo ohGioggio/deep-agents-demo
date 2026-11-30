@@ -6,10 +6,13 @@ from pathlib import Path
 
 from prompt_toolkit.utils import get_cwidth
 
-NEEDS_ARGUMENT = {"/rename", "/switch", "/delete", "/room", "/image"}
+from deep_agents_demo.features.images.uploads import FILE_EXTENSIONS
+
+NEEDS_ARGUMENT = {"/rename", "/switch", "/delete", "/room", "/image", "/attach"}
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg"}
+FILE_SUFFIXES = {"." + e for e in FILE_EXTENSIONS}  # what /attach takes
 TITLES = {"/switch": "your chats", "/delete": "your chats",  # /rename takes a new name: no list
-          "/room": "agents", "/image": "images"}
+          "/room": "agents", "/image": "images", "/attach": "files"}
 LABEL_COLUMN = 24  # width of the name column (with its leading space); descriptions start here
 MIN_DETAIL = 8     # a description narrower than this is dropped, not cut
 
@@ -58,7 +61,9 @@ def argument_items(command: str, typed: str, chats, agents, cwd) -> tuple[str, l
     if command == "/room":
         items = [MenuItem(name, name, description) for name, description in agents]
     elif command == "/image":
-        return title, _image_items(typed, Path(cwd))
+        return title, _file_items(typed, Path(cwd), IMAGE_SUFFIXES)
+    elif command == "/attach":
+        return title, _file_items(typed, Path(cwd), FILE_SUFFIXES)
     else:
         items = [MenuItem(c.name, c.name,
                           f"{_plural(c.turns, 'turn')} · {c.updated[:10]} · {c.first}".strip(" ·"))
@@ -66,13 +71,13 @@ def argument_items(command: str, typed: str, chats, agents, cwd) -> tuple[str, l
     return title, filter_items(items, typed)
 
 
-def _image_items(typed: str, cwd: Path) -> list[MenuItem]:
-    """PNG/JPG files in the folder named by ``typed`` (up to its last slash), filtered by the rest."""
+def _file_items(typed: str, cwd: Path, suffixes) -> list[MenuItem]:
+    """Files with one of ``suffixes`` in the folder named by ``typed`` (up to its last slash), filtered by the rest."""
     cut = max(typed.rfind("/"), typed.rfind("\\")) + 1
     folder, prefix = typed[:cut], typed[cut:]
     try:
         names = sorted(p.name for p in (cwd / folder).iterdir()
-                       if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES)
+                       if p.is_file() and p.suffix.lower() in suffixes)
     except OSError:
         return []
     return filter_items([MenuItem(folder + n, n, "") for n in names], prefix and folder + prefix)

@@ -61,10 +61,11 @@ ORCHESTRATION_THREADS = (":plan:", ":room:", ":swarm:")
 class Chats:
     """List, show, rename and delete one user's chats."""
 
-    def __init__(self, saver, agent, user: str, outputs=None, runs=None):
+    def __init__(self, saver, agent, user: str, outputs=None, runs=None, attachments=None):
         self.saver, self.agent, self.user = saver, agent, user
         self.outputs = outputs  # an OutputStore: a chat's delivered files go where the chat goes
         self.runs = runs  # a RunStore: a chat's recorded turns go where the chat goes
+        self.attachments = attachments  # an AttachmentStore: a chat's attachment records go with it
 
     def _config(self, name):
         return {"configurable": {"thread_id": thread_id(self.user, name)}}
@@ -110,7 +111,8 @@ class Chats:
         return lines
 
     def delete(self, name: str) -> None:
-        """Delete the chat's files, runs, plan, room and swarm threads, then its checkpoints.
+        """Delete the chat's files, attachment records, runs, plan, room and swarm threads,
+        then its checkpoints.
 
         Every step is idempotent, and the checkpoints go last: a step that fails leaves
         the chat listed, and running the delete again finishes what is left. Runs go
@@ -119,6 +121,8 @@ class Chats:
         try:
             if self.outputs is not None:
                 self.outputs.delete_thread(self.user, name)
+            if self.attachments is not None:
+                self.attachments.delete_chat(self.user, name)
             if self.runs is not None:
                 self.runs.delete_chat(self.user, name)
             for extra in self._orchestration_threads(chat):  # its plans', rooms' and swarms' agent runs
@@ -147,9 +151,9 @@ class Chats:
             raise ValueError(f"Invalid chat name {new!r}: use letters, digits, '.', '_' or '-'.")
         if self.exists(new):
             raise ValueError(f"A chat named {new!r} already exists.")
-        # The steps run checkpoints, then files, then runs. A failing step undoes the
-        # ones before it, last first. The runs go last because their UPDATE is one
-        # statement: when it fails nothing has moved, so it needs no undo.
+        # The steps run checkpoints, then files, then attachment records, then runs. A
+        # failing step undoes the ones before it, last first. The runs go last because
+        # their UPDATE is one statement: when it fails nothing has moved, so it needs no undo.
         #
         # Ruling: two stores (checkpoints and runs are in different SQLite files, the
         # files are on disk) can't be made atomic together, so an undo can itself
@@ -165,6 +169,9 @@ class Chats:
             if self.outputs is not None:
                 self._move_files(old, new)
                 undo.append(lambda: self._move_files(new, old))
+            if self.attachments is not None:
+                self.attachments.rename_chat(self.user, old, new)
+                undo.append(lambda: self.attachments.rename_chat(self.user, new, old))
             if self.runs is not None:
                 self.runs.rename_chat(self.user, old, new)
         except BaseException as error:

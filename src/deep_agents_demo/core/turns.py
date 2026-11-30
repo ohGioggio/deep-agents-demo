@@ -83,12 +83,15 @@ def _text(message) -> str:
     return message.text if isinstance(message.text, str) else str(message.content)
 
 
-def _size(count: int) -> str:
+def format_size(count: int) -> str:
     if count < 1024:
         return f"{count} B"
     if count < 1024 * 1024:
         return f"{count / 1024:.1f} KB"
     return f"{count / 1024 / 1024:.1f} MB"
+
+
+_size = format_size  # the old name
 
 
 def _parsed(text: str, parse):

@@ -27,11 +27,11 @@ def chat(name, turns=1, updated="2026-11-10T10:00:00", first="hello"):
 class MenuLogicTests(unittest.TestCase):
     def test_filter_contains_prefix_first(self):
         items = command_items(COMMANDS)
-        self.assertEqual(["/new", "/agents", "/rename"], [i.value for i in filter_items(items, "/n")])
+        self.assertEqual(["/new", "/agents", "/attachments", "/rename"], [i.value for i in filter_items(items, "/n")])
 
     def test_filter_is_case_insensitive_and_slash_shows_all(self):
         items = command_items(COMMANDS)
-        self.assertEqual(11, len(filter_items(items, "/")))
+        self.assertEqual(13, len(filter_items(items, "/")))
         self.assertEqual(["/new"], [i.value for i in filter_items(items, "/NEW")])
 
     def test_files_entry_mentions_diff(self):
@@ -91,6 +91,20 @@ class MenuLogicTests(unittest.TestCase):
             _, items = argument_items("/image", "pics/b", [], [], root)
             self.assertEqual(["pics/b.JPG"], [i.value for i in items])
 
+    def test_argument_items_for_attach_are_files_never_chats(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "docs").mkdir()
+            for name in ("a.pdf", "b.CSV", "c.png", "d.exe", "e.md"):
+                (root / "docs" / name).write_text("x")
+            title, items = argument_items("/attach", "docs/", [chat("docs-chat")], [], root)
+            self.assertEqual("files", title)
+            self.assertEqual(["docs/a.pdf", "docs/b.CSV", "docs/c.png", "docs/e.md"], [i.value for i in items])
+            _, items = argument_items("/attach", "docs/b", [], [], root)
+            self.assertEqual(["docs/b.CSV"], [i.value for i in items])
+            _, items = argument_items("/attach", "", [chat("docs")], [], root)
+            self.assertEqual([], [i.value for i in items])  # no files in the root, and no chat names
+
     def test_exact_match_comes_first(self):
         chats = [chat("foo2"), chat("foo"), chat("xfoo")]
         _title, items = argument_items("/switch", "FOO", chats, [], Path("."))
@@ -109,7 +123,7 @@ class MenuLogicTests(unittest.TestCase):
         self.assertEqual(10, input_prefix_width("parks"))
 
     def test_needs_argument(self):
-        self.assertEqual({"/rename", "/switch", "/delete", "/room", "/image"}, NEEDS_ARGUMENT)
+        self.assertEqual({"/rename", "/switch", "/delete", "/room", "/image", "/attach"}, NEEDS_ARGUMENT)
 
     def test_narrow_terminal_drops_descriptions(self):
         detail = "start a new chat (a dated name if you give none)"

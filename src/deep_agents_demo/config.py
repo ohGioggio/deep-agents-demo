@@ -74,6 +74,13 @@ class SandboxSettings:
 
 
 @dataclass(frozen=True)
+class AttachSettings:
+    max_mb: int = 50              # largest attached file
+    markdown_max_mb: int = 5      # largest attached file kept as Markdown text
+    convert_timeout: int = 300    # seconds one conversion may take
+
+
+@dataclass(frozen=True)
 class Paths:
     data: Path = DATA
     workspace: Path = WORKSPACE
@@ -102,6 +109,7 @@ class Settings:
     room_opening_round: bool = True   # each participant answers alone before the moderator's first call
     room_format: str = "moderated"    # the default room format (ROOM_FORMATS)
     file_output: str = "auto"         # FILE_OUTPUT: deliver documents as files (auto, always, never)
+    attach: AttachSettings = field(default_factory=AttachSettings)
     paths: Paths = field(default_factory=Paths)
 
     @classmethod
@@ -163,8 +171,18 @@ class Settings:
                                for part in get("AGENT_DIRS", "").split(os.pathsep) if part.strip())
         except RuntimeError as error:  # e.g. ~someone for a user that doesn't exist
             raise ValueError(f"AGENT_DIRS: {error}") from None
+        def attach_number(name, default):
+            value = number(name, default)
+            if value < 1:
+                raise ValueError(f"{name} must be at least 1")
+            return value
+
+        attach = AttachSettings(max_mb=attach_number("ATTACH_MAX_MB", 50),
+                                markdown_max_mb=attach_number("ATTACH_MARKDOWN_MAX_MB", 5),
+                                convert_timeout=attach_number("ATTACH_CONVERT_TIMEOUT", 300))
         return cls(
             chat=chat,
+            attach=attach,
             embeddings=EmbeddingSettings(
                 model=get("EMBEDDING_MODEL", "text-embedding-3-small"),
                 api_key=get("EMBEDDING_API_KEY", chat.api_key),

@@ -9,8 +9,10 @@ Adapted from langchain-ai/openshell-deepagent for the openshell 0.1 SDK, where
 every gateway call is scoped to a workspace.
 """
 import base64
+import hashlib
 import posixpath
 import shlex
+import uuid
 
 import grpc
 from deepagents.backends.protocol import (
@@ -29,6 +31,7 @@ from deep_agents_demo.features.sandbox.jail import (
 from deep_agents_demo.features.sandbox.scope import ChatScope
 
 IS_DIRECTORY_EXIT = 3
+UPLOAD_CHUNK = 2 * 1024 * 1024  # bytes per gRPC message when uploading a file
 USER_MARKER = ".chat-folders"  # in each user's folder: "this is a chat-folders user folder"
 
 
@@ -153,13 +156,42 @@ class OpenShellBackend(BaseSandbox):
             if not path.startswith("/"):
                 responses.append(FileUploadResponse(path=path, error="invalid_path"))
                 continue
-            command = f"mkdir -p -- {shlex.quote(path.rsplit('/', 1)[0] or '/')} && cat > {shlex.quote(path)}"
-            try:
-                ok = self._exec(command, stdin=content).exit_code == 0
-            except Exception:
-                ok = False
-            responses.append(FileUploadResponse(path=path, error=None if ok else "permission_denied"))
+            error = self._upload(path, content)
+            responses.append(FileUploadResponse(path=path, error=error))
         return responses
+
+    def _upload(self, path: str, content: bytes) -> str | None:
+        """Send ``content`` in chunks to a temporary file beside ``path`` (one gRPC message each,
+        all jailed like every command), check its SHA-256 there, and only then move it over ``path``
+        (overwriting, as the agent's write tool needs; ``-T`` makes a directory at ``path`` an error).
+        Returns None, or the error; a failed upload leaves ``path`` as it was and removes the
+        temporary file."""
+        temp = f"{path}.part-{uuid.uuid4().hex[:8]}"
+        quoted, target = shlex.quote(temp), shlex.quote(path)
+        chunks = [content[i:i + UPLOAD_CHUNK] for i in range(0, len(content), UPLOAD_CHUNK)] or [b""]
+        error = "permission_denied"
+        try:
+            for index, chunk in enumerate(chunks):
+                command = (f"mkdir -p -- {shlex.quote(path.rsplit('/', 1)[0] or '/')} && cat > {quoted}"
+                           if index == 0 else f"cat >> {quoted}")
+                if self._exec(command, stdin=chunk).exit_code != 0:
+                    raise OSError("chunk failed")
+            check = self._exec(f"sha256sum -- {quoted}")
+            words = check.stdout.split()
+            if check.exit_code != 0 or not words or words[0] != hashlib.sha256(content).hexdigest():
+                raise OSError("digest mismatch")
+            if self._exec(f"mv -f -T -- {quoted} {target}").exit_code != 0:
+                raise OSError("move failed")
+            return None
+        except IsolationUnavailable:
+            return error
+        except Exception:
+            pass
+        try:
+            self._exec(f"rm -f -- {quoted}")
+        except Exception:
+            pass
+        return error
 
     def download_files(self, paths: list[str]) -> list[FileDownloadResponse]:
         responses = []

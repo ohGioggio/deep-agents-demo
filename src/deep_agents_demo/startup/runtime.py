@@ -19,6 +19,8 @@ from deep_agents_demo.core.tools import ToolRegistry, tool_name
 from deep_agents_demo.features.agents.builtins import BUILTIN_AGENTS
 from deep_agents_demo.features.agents.manager import AgentManager
 from deep_agents_demo.features.agents.registry import AgentRegistry
+from deep_agents_demo.features.attachments.feature import attachments_feature
+from deep_agents_demo.features.attachments.service import Attachments
 from deep_agents_demo.features.catalog.feature import catalog_feature
 from deep_agents_demo.features.documents.feature import documents_feature
 from deep_agents_demo.features.files.feature import files_feature
@@ -31,11 +33,12 @@ from deep_agents_demo.features.memory.service import (
 )
 from deep_agents_demo.features.memory.updates import MemoryDecider
 from deep_agents_demo.features.orchestration.feature import orchestration_feature
-from deep_agents_demo.features.sandbox.chat_files import CHAT_FILES, ChatFolders
+from deep_agents_demo.features.sandbox.chat_files import CHAT_FILES, ChatFolders, local_chat_folder
 from deep_agents_demo.features.sandbox.feature import chat_folder_feature
-from deep_agents_demo.features.sandbox.scope import ChatScope
+from deep_agents_demo.features.sandbox.scope import ChatScope, chat_folder, user_folder
 from deep_agents_demo.features.skills.manager import SkillManager
 from deep_agents_demo.persistence.chats import Chats
+from deep_agents_demo.persistence.attachments import AttachmentStore
 from deep_agents_demo.persistence.outputs import OutputStore
 from deep_agents_demo.persistence.runs import RunStore
 from deep_agents_demo.providers.chat import chat_model, memory_chat_model
@@ -61,6 +64,8 @@ class Runtime:
     outputs: object = None  # the OutputStore: files the agent delivered, for front ends to list
     scope: object = None    # the ChatScope: the current user and chat, which the backend reads on each call
     folders: object = None  # the ChatFolders: moves or removes a chat's folders on rename and delete
+    attachments_store: object = None  # the AttachmentStore: records of the files attached to chats
+    attachments: object = None  # the Attachments service: attaches a file to the current chat
     lookup_tools: frozenset = frozenset()  # the enabled lookup tools (swarm workers may use them too)
     lock: object = field(default_factory=threading.RLock, repr=False, compare=False)  # one rebuild at a time
     rebuild_failed: bool = field(default=False, repr=False, compare=False)  # the last rebuild raised
@@ -132,6 +137,26 @@ def working_folder(settings, setup, scope):
     return None
 
 
+def attachments_service(resources: Resources, user: str, scope) -> Attachments:
+    """Attaches files to this user's current chat, where the chat's files live: its sandbox
+    folder, the shared sandbox folder, or its local folder (no sandbox).
+
+    Each attach works through ``backend_for(scope_copy)``: this user's backend bound to a copy of
+    the chat scope (the same sandbox connection), so a ``/switch`` meanwhile can't move the files."""
+    settings, setup = resources.settings, resources.sandbox
+    workspace = settings.paths.workspace
+    local = settings.sandbox.provider == "none"
+    isolated = not local and settings.sandbox.provider == "openshell" and settings.sandbox.isolation == "chat"
+    mode = "local" if local else "sandbox" if isolated else "shared"
+    base = {"local": lambda chat: CHAT_FILES,
+            "sandbox": lambda chat: chat_folder(setup.workdir, user, chat),
+            "shared": lambda chat: setup.workdir}[mode]
+    return Attachments(lambda chat: user_backend(setup, user, ChatScope(user, chat)), resources.attachments,
+                       settings.attach, user, scope, mode, base=base,
+                       local_folder=lambda chat: local_chat_folder(workspace, user, chat),
+                       user_part=user_folder(user) if mode == "shared" else None)
+
+
 def chat_folders(settings, setup, user: str) -> ChatFolders:
     """Moves and removes a chat's folders: in the sandbox only when chats are isolated there
     (``setup`` may be None without one)."""
@@ -141,7 +166,8 @@ def chat_folders(settings, setup, user: str) -> ChatFolders:
                        settings.paths.workspace, lazy.forget_folder if lazy is not None else None)
 
 
-def features(resources: Resources, user: str, skills=None, guardrails=None, agents=None, scope=None):
+def features(resources: Resources, user: str, skills=None, guardrails=None, agents=None, scope=None,
+             attachments=None):
     """The features this configuration turns on, in prompt order."""
     settings, setup = resources.settings, resources.sandbox
     yield catalog_feature()  # example tools, always available
@@ -170,6 +196,8 @@ def features(resources: Resources, user: str, skills=None, guardrails=None, agen
     folder = working_folder(settings, setup, scope) if scope is not None else None
     if folder is not None:
         yield chat_folder_feature(folder)  # names the chat's folder on every model call
+    if attachments is not None:
+        yield attachments_feature(attachments)  # attached files: how to read them, list_attachments
     if guardrails is not None:
         yield guardrails.feature()  # risky actions pause for the user
 
@@ -186,7 +214,8 @@ def build_runtime(resources: Resources, user: str, notify=None, chat: str = "def
     skills = skill_manager(resources, user)
     my_agents = agent_manager(resources, user)
     guardrails = Guardrails()
-    enabled = list(features(resources, user, skills, guardrails, my_agents, scope))
+    attachments = attachments_service(resources, user, scope)
+    enabled = list(features(resources, user, skills, guardrails, my_agents, scope, attachments))
     registry = ToolRegistry(enabled)
     for problem in registry.problems(settings.disabled_tools):
         say(f"Warning: {problem}")
@@ -233,11 +262,13 @@ def build_runtime(resources: Resources, user: str, notify=None, chat: str = "def
     def preview(name, args):
         return skills.plan(name, args) or my_agents.plan(name, args) or guardrails.preview(name, args)
 
-    runtime = Runtime(agent=agent, chats=Chats(saver, agent, user, outputs=resources.outputs, runs=resources.runs),
+    runtime = Runtime(agent=agent, chats=Chats(saver, agent, user, outputs=resources.outputs, runs=resources.runs,
+                                               attachments=resources.attachments),
                       preview=preview,
                       uploads=Uploads(settings.paths.workspace, user, setup.skills_prefix),
                       agents=agents, agent_manager=my_agents, rebuild=make_agent, say=say,
                       make_worker=make, outputs=resources.outputs, scope=scope,
+                      attachments_store=resources.attachments, attachments=attachments,
                       folders=chat_folders(settings, setup, user),
                       lookup_tools=frozenset(tool_name(tool) for f in enabled for tool in f.lookups)
                       - frozenset(settings.disabled_tools))
@@ -254,4 +285,6 @@ def history_runtime(settings: Settings, user: str, stack: ExitStack) -> Runtime:
     outputs = OutputStore(settings.paths.data / "outputs")
     runs = RunStore(settings.paths.data / "runs.sqlite")
     stack.callback(runs.close)
-    return Runtime(agent=agent, chats=Chats(saver, agent, user, outputs=outputs, runs=runs), outputs=outputs)
+    attachments = AttachmentStore(settings.paths.data / "attachments")
+    return Runtime(agent=agent, chats=Chats(saver, agent, user, outputs=outputs, runs=runs, attachments=attachments),
+                   outputs=outputs, attachments_store=attachments)

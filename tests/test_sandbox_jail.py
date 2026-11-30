@@ -146,7 +146,9 @@ class JailedBackendTests(unittest.TestCase):
         backend.upload_files([("/sandbox/alice/c1/a.txt", b"x")])
         backend.download_files(["/sandbox/alice/c1/a.txt"])
         sent = [c.args[0][2] for c in session.exec.call_args_list]
-        self.assertEqual(sum(cmd.startswith("python3 -I -c") and "os.execvpe" in cmd for cmd in sent), 2)
+        transfers = [cmd for cmd in sent if "print(max(abi" not in cmd and not cmd.startswith("mkdir")]
+        self.assertGreaterEqual(len(transfers), 2)  # an upload is several commands now
+        self.assertTrue(all(cmd.startswith("python3 -I -c") and "os.execvpe" in cmd for cmd in transfers))
 
     def test_isolation_none_is_todays_call(self):
         session = fake_session()

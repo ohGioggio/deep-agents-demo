@@ -15,6 +15,21 @@ def _hashed(folder: str, original: str) -> str:
     return f"{folder}-{hashlib.sha1(original.encode()).hexdigest()[:6]}"
 
 
+def user_folder(user: str) -> str:
+    """The folder name for ``user`` under a root: look-alike names get different folders.
+
+    Raises ValueError for a user that could name something outside its own folder.
+    """
+    if user in ("", ".", "..") or any(c in user for c in ("/", "\\", "\x00")):
+        raise ValueError(f"Unsafe user name for a sandbox folder: {user!r}")
+    folder = safe_folder_name(user)
+    if folder.startswith("."):
+        folder = "_" + folder  # never a dot-directory of /sandbox (.venv, .cache...)
+    if folder != user or _has_uppercase(user):
+        folder = _hashed(folder, user)
+    return folder
+
+
 def chat_folder(root: str, user: str, chat: str) -> str:
     """``<root>/<user folder>/<chat>``; look-alike names get different folders. A name with an
     uppercase letter gets a hash suffix, so "Parks" and "parks" never share a folder on a
@@ -22,16 +37,11 @@ def chat_folder(root: str, user: str, chat: str) -> str:
 
     Raises ValueError for a user or chat that could name something outside its own folder.
     """
-    for what, value in (("user", user), ("chat", chat)):
-        if value in ("", ".", "..") or any(c in value for c in ("/", "\\", "\x00")):
-            raise ValueError(f"Unsafe {what} name for a sandbox folder: {value!r}")
+    if chat in ("", ".", "..") or any(c in chat for c in ("/", "\\", "\x00")):
+        raise ValueError(f"Unsafe chat name for a sandbox folder: {chat!r}")
     if not valid_name(chat):
         raise ValueError(f"Unsafe chat name for a sandbox folder: {chat!r}")
-    folder = safe_folder_name(user)
-    if folder.startswith("."):
-        folder = "_" + folder  # never a dot-directory of /sandbox (.venv, .cache...)
-    if folder != user or _has_uppercase(user):
-        folder = _hashed(folder, user)
+    folder = user_folder(user)
     if _has_uppercase(chat):
         chat = _hashed(chat, chat)
     return f"{root.rstrip('/')}/{folder}/{chat}"

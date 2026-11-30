@@ -24,8 +24,18 @@ MAX_BYTES = 20 * 1024 * 1024   # larger files are refused
 MAX_SIDE = 1568                # longer sides are scaled down to this (pixels)
 KEEP_IMAGES = 3                # messages whose images still reach the model
 EXTENSIONS = {"image/png": ".png", "image/jpeg": ".jpg"}
-_PATH = re.compile(r"\"([^\"]+\.(?:png|jpe?g))\"|'([^']+\.(?:png|jpe?g))'|([^\s\"']+\.(?:png|jpe?g))\b",
-                   re.IGNORECASE)
+IMAGE_EXTENSIONS = ("png", "jpg", "jpeg")
+# Paths written in a message that are attached as files (images among them).
+FILE_EXTENSIONS = ("pdf", "docx", "xlsx", "pptx", "csv", "tsv", "txt", "md", "json", "html", *IMAGE_EXTENSIONS)
+
+
+def _path_pattern(extensions) -> "re.Pattern":
+    ext = "|".join(extensions).replace("jpeg", "jpe?g").replace("|jpg", "")
+    return re.compile(rf"\"([^\"]+\.(?:{ext}))\"|'([^']+\.(?:{ext}))'|([^\s\"']+\.(?:{ext}))\b", re.IGNORECASE)
+
+
+_PATH = _path_pattern(IMAGE_EXTENSIONS)
+_FILE_PATH = _path_pattern(FILE_EXTENSIONS)
 
 
 class ImageError(ValueError):
@@ -95,21 +105,46 @@ class Uploads:
         return Attachment(self.virtual + name, mime, data, size, Path(path).name)
 
 
+def _is_bare_name(candidate: str) -> bool:
+    """A name with no folder part: no separator and no drive letter ("C:")."""
+    return not re.search(r"[/\\]|^[A-Za-z]:", candidate)
+
+
 def image_paths(text: str) -> list[str]:
     """PNG/JPG paths written in a message that exist on this machine, in order."""
+    return _existing(_PATH, text, bare_extensions=IMAGE_EXTENSIONS)
+
+
+def file_paths(text: str) -> list[str]:
+    """Paths of attachable files (``FILE_EXTENSIONS``) written in a message that exist here, in order.
+    A bare name (``README.md``) counts only for an image, so ordinary words in a message don't attach
+    files; any other file must be written as a path (``./README.md``) or quoted. A URL never counts."""
+    return _existing(_FILE_PATH, text, bare_extensions=IMAGE_EXTENSIONS)
+
+
+def _existing(pattern, text: str, bare_extensions) -> list[str]:
     found = []
-    for match in _PATH.finditer(text or ""):
-        candidate = next(group for group in match.groups() if group)
+    for match in pattern.finditer(text or ""):
+        quoted = match.group(1) or match.group(2)
+        candidate = quoted or match.group(3).lstrip("([{<")
+        if "://" in candidate:
+            continue
+        if not quoted and _is_bare_name(candidate) and candidate.rsplit(".", 1)[-1].lower() not in bare_extensions:
+            continue
         if Path(candidate).is_file() and candidate not in found:
             found.append(candidate)
     return found
 
 
-def message_content(text: str, attachments=()) -> str | list:
-    """A user message: plain text, or text naming the attachments plus the images."""
-    if not attachments:
+def message_content(text: str, attachments=(), notes=()) -> str | list:
+    """A user message: plain text, or text naming the attachments (``notes``: one line per attached
+    file) plus the images."""
+    if not attachments and not notes:
         return text
-    notes = "\n".join(f"[Attached image: {a.path}]" for a in attachments)
-    return [{"type": "text", "text": f"{text}\n\n{notes}".strip()}, *(a.block() for a in attachments)]
+    lines = [f"[Attached image: {a.path}]" for a in attachments] + list(notes)
+    body = f"{text}\n\n" + "\n".join(lines)
+    if not attachments:
+        return body.strip()
+    return [{"type": "text", "text": body.strip()}, *(a.block() for a in attachments)]
 
 
