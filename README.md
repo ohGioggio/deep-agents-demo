@@ -138,6 +138,7 @@ preference is still there.
 | **RAG** | Cited search over your own `.md` and `.txt` files |
 | **Sandbox** | File editing and shell commands in a policy-governed OpenShell sandbox or in Daytona |
 | **Files** | Documents, data and pages delivered as versioned files in the chat (`send_file`), not pasted as messages |
+| **Attachments** | Attach PDF, Office, HTML, CSV and text files to a message; the agent reads them, with readable Markdown made in the chat's own jail ([details](#attaching-files)) |
 | **Terminal UI** | Streamed Markdown answers, a live timeline of tool calls, subagents and plan steps, footers with tokens and time, and a `/` command menu ([details](#the-terminal-ui)) |
 
 > [!TIP]
@@ -205,6 +206,9 @@ your shell take precedence.
 | `EMBEDDING_DIMENSIONS` | `1536` | Must equal the model's real output width |
 | `EMBEDDING_BATCH_SIZE` | `16` | Texts per embedding request; set `1` for NVIDIA's hosted embedder ([why](#troubleshooting)) |
 | `RAG_ENABLED` | `true` | Enable the `search_docs` tool |
+| `ATTACH_MAX_MB` | `50` | Largest file you can attach, in MB ([details](#attaching-files)) |
+| `ATTACH_MARKDOWN_MAX_MB` | `5` | Largest readable text (Markdown) kept for an attached file, in MB; longer text is cut with a note |
+| `ATTACH_CONVERT_TIMEOUT` | `300` | Seconds a conversion to Markdown may run before it is given up |
 | `SANDBOX_PROVIDER` | `none` | `none` (local files, no shell), `openshell` or `daytona` |
 | `SANDBOX_ISOLATION` | `chat` | `chat`: every chat works in its own sandbox folder, confined to it. `none`: all chats share one folder. Daytona needs `none` ([details](#each-chat-has-its-own-folder)) |
 | `OPENSHELL_SANDBOX_NAME` | `deep-agents-demo` | Existing OpenShell sandbox to attach to |
@@ -312,11 +316,12 @@ output and the box, and narrows as you type.
 | type after `/` | filter (contains); an exact match comes first, then names starting with what you typed |
 | `Up` / `Down` | move the selection and scroll past 5 (the first match is selected); `Up` in an empty box recalls earlier messages |
 | `Tab` or `Right` | accept the selection, whose rest is shown in grey in the box |
-| `Enter` | run the selection; a command that needs an argument (`/switch`, `/delete`, `/rename`, `/room`, `/image`) is filled in and waits for it |
+| `Enter` | run the selection; a command that needs an argument (`/switch`, `/delete`, `/rename`, `/room`, `/image`, `/attach`) is filled in and waits for it |
 | `Esc` | close the menu |
 
 After `/switch ` or `/delete ` the menu lists your chats, after `/room ` your
-agents and after `/image ` the PNG and JPG files in the folder you type;
+agents and after `/image ` the PNG and JPG files in the folder you type and after
+`/attach ` the files it accepts there;
 `/rename` takes a new name, so it shows no list. The menu and the box resize
 with the terminal.
 
@@ -557,6 +562,8 @@ Switched to 'park-ideas' (3 turns).
 | `/rename NAME` | Rename this chat |
 | `/delete NAME` | Delete a chat and its history, after asking |
 | `/image PATH` | Attach a PNG or JPG to your next message (or just write its path in the message) |
+| `/attach PATH` | Attach a file (PDF, Word, Excel, PowerPoint, CSV, text, image) to your next message ([details](#attaching-files)) |
+| `/attachments` | List the files attached in this chat, with their size and whether readable text was made |
 | `/agents` | List the subagents the agent can hand work to, with their tools, model and source |
 | `/room A B [--format NAME] -- QUESTION` | Let agents discuss a question in a room (moderated by default; Ctrl+C to step in) |
 | `/help` | Show these commands |
@@ -876,6 +883,57 @@ The chat model must accept images (the NVIDIA `...-vl-...` models do).
   ones become a note with their path, which the agent can open again.
 
 Images live in [`features/images/`](src/deep_agents_demo/features/images/).
+
+## Attaching files
+
+Give the agent a PDF, a Word, Excel or PowerPoint file, a web page, a CSV or a text file.
+The agent gets a copy in the chat's own folder, plus readable text for the formats it can't open as they are.
+
+- **Attach** with `/attach PATH` before your message, or write the path in the message.
+  A path is found when it has a folder part (`./notes.md`, `C:\data\sales.csv`, `/home/me/plan.pdf`)
+  or is in quotes (`"sales report.csv"`). A bare name such as `README.md` is *not* attached, so
+  "update README.md" stays plain text; only a bare image name (`chart.png`) is. A URL never is.
+  The confirmation shows the file it found: `Attached plan.pdf (PDF, 1.2 MB) from C:\data\plan.pdf; readable text ready.`
+- **Checked by content, not name.** A renamed program is stored as `binary` and never converted.
+  Anything over `ATTACH_MAX_MB` is refused. Names are made safe (letters, digits, `.`, `_`, `-`);
+  a clash becomes `name-2.ext`, and nothing the agent made is overwritten.
+- **Where it lands:**
+
+  | Setup | Folder the agent sees |
+  | --- | --- |
+  | OpenShell, one folder per chat | `uploads/` in the chat's folder |
+  | OpenShell, shared folder (`SANDBOX_ISOLATION=none`) | `uploads/<user>/<chat>/` |
+  | No sandbox | `/chat-files/uploads/` |
+
+  Your message carries a note per file, such as
+  `[Attached file a1: plan.pdf (PDF, 1.2 MB) at /sandbox/me/parks/uploads/plan.pdf; readable text: /sandbox/me/parks/uploads/plan.pdf.md (84.0 KB)]`.
+  The agent reads the Markdown with `read_file`, in pages for a big one, and uses the original in code.
+- **Conversion** to Markdown uses [MarkItDown](https://github.com/microsoft/markitdown) for
+  `pdf`, `docx`, `xlsx`, `pptx` and `html`. `csv`, `tsv`, `txt`, `md` and `json` are stored as they are; images
+  also go to the model inline when [images](#images-show-the-agent-a-picture-let-it-check-its-own) are on.
+  With OpenShell the conversion runs inside the chat's jail; the first one in a chat downloads
+  MarkItDown, so it takes longer. Without a sandbox it runs on your machine, in a separate isolated
+  process with a small environment (no API keys). That is the one place a file you attach is parsed
+  outside a jail, so attach files you trust.
+- **The `attach` extra.** Local-mode conversion needs MarkItDown on your machine: `uv sync --extra attach`.
+  Nothing else needs it: with a sandbox the conversion runs inside it and installs what it needs there, and
+  without the extra a local PDF or Office file is still stored, with a note that it has no readable text.
+  It is an extra because MarkItDown pulls in onnxruntime (about 120 MB) and has no wheels for Intel macOS or Alpine.
+- **Limits:** the readable text is kept up to `ATTACH_MARKDOWN_MAX_MB` and then cut, with a note at the end;
+  a conversion stops after `ATTACH_CONVERT_TIMEOUT` seconds. A scanned PDF has no text layer, so it gives
+  no text; the note says so.
+- **See them.** `/attachments` lists this chat's files (id, name, kind, size, text status), and the agent has a
+  `list_attachments` tool for the same list.
+- **Shared folder and Daytona.** With `SANDBOX_ISOLATION=none`, `/delete` removes a chat's records but the
+  files stay in the shared folder. Daytona only runs shared: its files land in
+  `/home/daytona/uploads/<user>/<chat>/`, and a PDF or Office file is converted there only if the
+  image has `uv`.
+- **Records follow the chat.** `/rename` moves them with the chat and `/delete` removes them. Attached files stay
+  in their own chat: you can't attach one from another chat, and switching chat drops files you attached but
+  haven't sent yet (the files stay in the first chat).
+
+The records are kept in `data/attachments/`; the code is in
+[`features/attachments/`](src/deep_agents_demo/features/attachments/).
 
 ## Guardrails: risky actions ask first
 
@@ -1263,6 +1321,7 @@ assembles features, so:
 | `data/skills.sqlite` | User and marketplace skills (every version) and installs |
 | `demo_workspace/user-skills/` | Each user's current skills, regenerated from the database |
 | `demo_workspace/installed-skills/` | Each user's installed marketplace skills, regenerated likewise |
+| `data/attachments/` | The records of the files you attached, per user and chat ([Attaching files](#attaching-files)) |
 | `data/outputs/` | Files the agent delivered, per user and chat, with every version ([Files](#files-the-agent-delivers)) |
 | `data/runs.sqlite` | Run history: each chat turn, its totals and its parts ([Run history](#run-history)) |
 
