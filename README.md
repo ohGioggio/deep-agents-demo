@@ -206,6 +206,7 @@ your shell take precedence.
 | `EMBEDDING_BATCH_SIZE` | `16` | Texts per embedding request; set `1` for NVIDIA's hosted embedder ([why](#troubleshooting)) |
 | `RAG_ENABLED` | `true` | Enable the `search_docs` tool |
 | `SANDBOX_PROVIDER` | `none` | `none` (local files, no shell), `openshell` or `daytona` |
+| `SANDBOX_ISOLATION` | `chat` | `chat`: every chat works in its own sandbox folder, confined to it. `none`: all chats share one folder. Daytona needs `none` ([details](#each-chat-has-its-own-folder)) |
 | `OPENSHELL_SANDBOX_NAME` | `deep-agents-demo` | Existing OpenShell sandbox to attach to |
 | `OPENSHELL_WORKSPACE` | `default` | OpenShell workspace that owns the sandbox |
 | `OPENSHELL_WORKDIR` | `/sandbox` | Working directory inside the sandbox |
@@ -247,6 +248,7 @@ uv run deep-agents-demo --user alice                     # separate memory names
 uv run deep-agents-demo --prompt "Plan a small park"     # one prompt: prints just the answer
 uv run deep-agents-demo --index-docs docs                # rebuild the RAG index
 uv run deep-agents-demo --clear-sandbox                  # delete the agent's files in OpenShell
+uv run deep-agents-demo --user alice --tidy-sandbox --dry-run  # plan the move of old shared files
 uv run deep-agents-demo --list-threads                   # your chats, most recent first
 uv run python -m deep_agents_demo --help                 # same CLI, as a module
 uv run python -m unittest discover -s tests -v           # offline tests
@@ -260,7 +262,9 @@ uv run python -m unittest discover -s tests -v           # offline tests
 | `--verbose` | | With `--prompt`, print every step (tool calls, subagents, plans, rooms) too |
 | `--plain` | | Plain text chat: no colours, boxes or `/` menu (see [The terminal UI](#the-terminal-ui)) |
 | `--index-docs DIR` | | Rebuild the RAG index from `DIR`, then exit |
-| `--clear-sandbox` | | Delete everything the agent created in the OpenShell sandbox, then exit |
+| `--clear-sandbox` | | Delete everything the agent created in the OpenShell sandbox (every user's and chat's folder), then exit |
+| `--tidy-sandbox` | | With `--user`: move the old shared `/sandbox` files into that user's `old-files` chat and delete the old `.venv` and `.cache`, then exit ([details](#upgrading-an-existing-openshell-sandbox)) |
+| `--dry-run` | | With `--tidy-sandbox`: print the plan and change nothing |
 | `--list-threads` | | List your chats with turns, last use and last message, then exit |
 | `--show-thread NAME` | | Print a chat's transcript, then exit |
 | `--rename-thread OLD NEW` | | Rename a chat, then exit |
@@ -565,7 +569,8 @@ model: `--list-threads`, `--show-thread`, `--rename-thread` and
 - **Memories are shared across chats.** Deleting a chat removes its
   conversation, not what the agent remembers about you; use `forget` for that.
 - **A new chat is saved on its first message,** so an empty `/new` leaves nothing behind.
-- **Names** use letters, digits, `.`, `_` and `-` (up to 64 characters).
+- **Names** use letters, digits, `.`, `_` and `-` (up to 64 characters). `--thread` and `--user` are checked at startup.
+- **Each chat has its own files.** `/rename` and `/delete` (and `--rename-thread` and `--delete-thread`) move or remove the chat's sandbox and local folders too ([details](#each-chat-has-its-own-folder)).
 
 ## Run history
 
@@ -916,6 +921,78 @@ Pick one:
 | `openshell` | Your machine (Docker) | Kernel-enforced policy in [`policy.yaml`](policy.yaml) |
 | `daytona` | Daytona cloud | Daytona's sandbox and network settings |
 
+### Each chat has its own folder
+
+With OpenShell and `SANDBOX_ISOLATION=chat` (the default), a chat works in
+`/sandbox/<user>/<chat>/`, for example `/sandbox/alice/parks/`. The prompt names
+the folder on every model call, so the agent keeps its files there. Every
+sandbox command, from the file tools and from `execute`, is confined to that
+folder by Linux Landlock. The kernel enforces it, not the prompt: a command
+can't read or write another chat's or another user's folder.
+
+- **A new chat starts clean.** Each chat also gets its own uv cache and
+  `TMPDIR`, so the first `uv run --with ...` in a new chat downloads again.
+- **Rename and delete follow the chat.** `/rename`, `/delete`, `--rename-thread`
+  and `--delete-thread` move or remove the chat's sandbox folder and its local
+  files. A folder already named like the new name blocks a rename, so a chat
+  never adopts someone's leftover files. `/new NAME` refuses a leftover folder
+  too; if the sandbox can't be checked (Docker off), it starts the chat and
+  warns.
+- **Names.** A user or chat name with a capital letter gets a short hash in its
+  folder name (`Parks` becomes `Parks-1a2b3c`), so `Parks` and `parks` never
+  share a folder, even on Windows. Lowercase names are unchanged.
+- **`SANDBOX_ISOLATION=none`** keeps one shared folder (`/sandbox`) for every
+  chat. Daytona can't isolate chats yet: with `SANDBOX_PROVIDER=daytona` the
+  demo stops at startup unless you set `SANDBOX_ISOLATION=none`.
+- **`--clear-sandbox`** empties every user's and chat's folder.
+
+#### Upgrading an existing OpenShell sandbox
+
+Before this, every chat worked in `/sandbox` itself. Those files, and the old
+shared `.venv` and `.cache`, are not visible to chats any more. Move them with
+your user name (the demo can't guess whose they are):
+
+```bash
+uv run deep-agents-demo --user alice --tidy-sandbox --dry-run   # print the plan
+uv run deep-agents-demo --user alice --tidy-sandbox             # do it
+```
+
+| Entry in `/sandbox` | What tidy does |
+| --- | --- |
+| Visible loose files and folders | Moves them into `/sandbox/alice/old-files/`, which becomes a chat you can `/switch` to |
+| Hidden entries (`.config`, `.profile`...) | Keeps them where they are |
+| Users' chat folders | Keeps them |
+| `.venv` and `.cache` | Deletes them; they are rebuilt on demand |
+
+The dry run also lists what it keeps.
+
+#### What the agent sees locally
+
+The agent's local files are limited, whatever the sandbox:
+
+- **Shared folders:** `skills`, `sandbox-skills` and `agents` are read-only;
+  `memories` is writable (see the limits below). Besides these, the agent sees
+  only its own per-user folders, never another user's.
+- **Per-chat files** live at `/chat-files/` for the agent, in
+  `demo_workspace/chats/<user>/<chat>/` on disk. That is where Deep Agents puts
+  large tool results and older conversation offloads, so they follow the chat.
+- **Without a sandbox,** the agent works in `/chat-files/` too.
+- **Old workspace files** that sat in the root of `demo_workspace/` are no
+  longer visible to the agent. There is no migration tool for local mode: move
+  what you need into `demo_workspace/chats/<user>/<chat>/`.
+
+#### Limits to know about
+
+- `/tmp` and `/dev/shm` are shared between chats.
+- Landlock can't stop signals in this sandbox: a chat could stop another
+  chat's process, though not read or change its files.
+- Running command lines are visible across chats in `/proc`, so don't put
+  secrets in command lines.
+- `/memories` is shared and writable when memory falls back to a file
+  (`MEMORY_ENABLED=false`), so every user shares that file.
+- `--user` is a namespace, not authentication.
+- Daytona is not isolated per chat.
+
 ### OpenShell (local)
 
 [NVIDIA OpenShell](https://github.com/NVIDIA/OpenShell) runs the agent's
@@ -981,7 +1058,8 @@ request.
   Filesystem, Landlock and process settings are fixed at creation: recreate the
   sandbox to change them.
 - **Start over** with `uv run deep-agents-demo --clear-sandbox`. It empties
-  `/sandbox` (code, outputs, virtual environments, uv's cache) and the agent's
+  every user's and chat's folder in `/sandbox` (code, outputs, virtual
+  environments, uv's cache) and the agent's
   files in `/tmp`, but keeps the sandbox, image and policy, so it's much faster
   than recreating. Conversation history is kept; add `--thread <new>` for a
   fresh conversation too.
@@ -1181,6 +1259,7 @@ assembles features, so:
 | `data/mem0_internal/` | Auxiliary Mem0 data, if created |
 | `data/daytona_sandbox_id.txt` | Saved sandbox ID |
 | `demo_workspace/` | Agent files and the seeded skills |
+| `demo_workspace/chats/` | Each chat's local files, per user and chat (`/chat-files/` for the agent) |
 | `data/skills.sqlite` | User and marketplace skills (every version) and installs |
 | `demo_workspace/user-skills/` | Each user's current skills, regenerated from the database |
 | `demo_workspace/installed-skills/` | Each user's installed marketplace skills, regenerated likewise |
@@ -1188,7 +1267,7 @@ assembles features, so:
 | `data/runs.sqlite` | Run history: each chat turn, its totals and its parts ([Run history](#run-history)) |
 
 All of these, and `.env`, are excluded by `.gitignore`. With OpenShell, the
-agent's files live in the sandbox's `/sandbox` (clear them with
+agent's files live in the sandbox, in `/sandbox/<user>/<chat>/` (clear them with
 `--clear-sandbox`), and the CLI keeps its gateway config and certificates in
 `~/.config/openshell/` and `~/.local/state/openshell/` on the machine running it.
 
