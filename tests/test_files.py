@@ -142,6 +142,32 @@ class BinaryFileTests(unittest.TestCase):
         many = zipped("[Content_Types].xml", "word/document.xml", *[f"p{i}" for i in range(10_000)])
         self.assertRefused("a.docx", many, "too many parts")
 
+    def test_only_stored_and_deflated_entries_are_accepted(self):
+        for method in (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA):
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr("[Content_Types].xml", "")
+                archive.writestr("word/document.xml", "x", compress_type=method)
+            with self.subTest(method=method):
+                self.assertRefused("a.docx", buffer.getvalue(), "unsupported compression")
+
+    def test_unreadable_content_types_are_refused(self):
+        good = zipped(("[Content_Types].xml", "<Types/>" * 2000), "word/document.xml")
+        marker = good.index(b"[Content_Types].xml") + len(b"[Content_Types].xml")
+        bad = good[:marker + 4] + bytes(b ^ 0xFF for b in good[marker + 4:marker + 24]) + good[marker + 24:]
+        self.assertRefused("a.docx", bad, "can't be read")
+
+    def test_a_central_directory_claiming_too_many_bytes_is_refused_before_parsing(self):
+        data = bytearray(DOCX)
+        eocd = data.rindex(b"PK")
+        data[eocd + 12:eocd + 16] = (5 * 1024 * 1024).to_bytes(4, "little")
+        self.assertRefused("a.docx", bytes(data), "too many parts")
+
+    def test_long_sheet_names_are_cut_in_describe(self):
+        book = zipped("[Content_Types].xml", ("xl/workbook.xml", f'<sheet name="{"n" * 200}"/><sheet name="B"/>'))
+        text = describe("a.xlsx", book)
+        self.assertEqual(text, f"2 sheets: {'n' * 63}…, B")
+
     def test_describe_never_raises_on_a_corrupt_entry(self):
         good = zipped("[Content_Types].xml", ("xl/workbook.xml", '<sheet name="A"/>' * 2000))
         marker = good.index(b"xl/workbook.xml") + len(b"xl/workbook.xml")

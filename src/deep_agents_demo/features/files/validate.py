@@ -25,7 +25,9 @@ TEXT_LIMIT = 5 * 1024 * 1024
 IMAGE_LIMIT = 20 * 1024 * 1024
 BINARY_LIMIT = 50 * 1024 * 1024
 MAX_PARTS = 10_000  # entries in an Office ZIP
+MAX_DIRECTORY = 4 * 1024 * 1024  # bytes of an Office ZIP's central directory
 MAX_SHEETS_SHOWN = 20
+MAX_SHEET_NAME = 64
 DESCRIBE_READ = 1024 * 1024  # the most of any ZIP entry that is ever inflated
 # the file a ZIP must hold to be this kind of Office file, and what to call it
 OFFICE = {"docx": ("word/document.xml", "a Word document"),
@@ -90,18 +92,33 @@ def _check_format(suffix: str, text: str) -> str | None:
     return None
 
 
+def _directory_size(data: bytes) -> int | None:
+    """The size the end-of-central-directory record claims for the directory (None if no record)."""
+    tail = data[-(65_535 + 22):]
+    at = tail.rfind(b"PK")
+    if at < 0 or len(tail) < at + 16:
+        return None
+    return int.from_bytes(tail[at + 12:at + 16], "little")
+
+
 def _check_binary(name: str, kind: str, data: bytes) -> str | None:
     if len(data) > BINARY_LIMIT:
         return f"{name} is larger than {BINARY_LIMIT // (1024 * 1024)} MB"
     if kind == "pdf":
         return None if data.startswith(b"%PDF-") else f"{name} is not a PDF (checked by its content)"
+    directory = _directory_size(data)
+    if directory is not None and directory > MAX_DIRECTORY:
+        return f"{name} has too many parts (its directory is {_size(directory)}; at most {_size(MAX_DIRECTORY)})"
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
         names = archive.namelist()  # the names only: nothing is inflated
+        infos = archive.infolist()
     except (zipfile.BadZipFile, OSError, ValueError, NotImplementedError):
         return f"{name} can't be read as a ZIP-based Office file (damaged or truncated)"
     if len(names) > MAX_PARTS:
         return f"{name} has too many parts ({len(names)}; at most {MAX_PARTS})"
+    if any(info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) for info in infos):
+        return f"{name} uses an unsupported compression (only stored and deflated entries are accepted)"
     required, what = OFFICE[kind]
     if "[Content_Types].xml" not in names or required not in names:
         return f"{name} is not {what} (checked by its content)"
@@ -109,8 +126,8 @@ def _check_binary(name: str, kind: str, data: bytes) -> str | None:
         return f"{name} is macro-enabled (it contains VBA macros); build the file without macros"
     try:
         types = _inflate(data, "[Content_Types].xml").decode("utf-8", errors="replace").lower()
-    except Exception:  # an entry that can't be inflated here is not a reason to refuse the file
-        types = ""
+    except Exception:
+        return f"{name} can't be read as a ZIP-based Office file (its content types are damaged)"
     if "macroenabled" in types or "vbaproject" in types:
         return f"{name} is macro-enabled (its content types declare macros); build the file without macros"
     return None
@@ -175,6 +192,10 @@ def _inflate(data: bytes, entry: str) -> bytes:
         return stream.read(DESCRIBE_READ)
 
 
+def _cut(text: str) -> str:
+    return text if len(text) <= MAX_SHEET_NAME else text[:MAX_SHEET_NAME - 1] + "…"
+
+
 def _describe_binary(kind: str, data: bytes) -> str:
     try:
         if kind == "pdf":
@@ -182,7 +203,7 @@ def _describe_binary(kind: str, data: bytes) -> str:
             return f"{pages} page{'' if pages == 1 else 's'}" if pages else "PDF"
         if kind == "xlsx":
             xml = _inflate(data, "xl/workbook.xml").decode("utf-8", errors="replace")
-            sheets = [html.unescape(n) for n in re.findall(r"<(?:\w+:)?sheet\s[^>]*?\bname=\"([^\"]*)\"", xml)]
+            sheets = [_cut(html.unescape(n)) for n in re.findall(r"<(?:\w+:)?sheet\s[^>]*?\bname=\"([^\"]*)\"", xml)]
             if not sheets:
                 return "workbook"
             shown = sheets[:MAX_SHEETS_SHOWN] + ([f"+{len(sheets) - MAX_SHEETS_SHOWN} more"] if len(sheets) > MAX_SHEETS_SHOWN else [])

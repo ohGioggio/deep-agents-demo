@@ -103,7 +103,8 @@ def _spec(agent, *, model, model_for, tools, skill_sources, access, max_calls,
     allowed = (frozenset(READ_ONLY) if agent.read_only
                else None if agent.tools is None else frozenset(agent.tools) | extras)
     # Deep Agents gives subagents no to-do list; ToolAccess still applies the allowlist.
-    middleware = [ToolAccess(*access, allowed=allowed,
+    listed = None if agent.read_only or agent.tools is None else frozenset(agent.tools)
+    middleware = [ToolAccess(*access, allowed=allowed, listed=listed,
                              denied=frozenset(agent.disallowed) | frozenset(MAIN_ONLY) | (specialist_names - extras)),
                   SubagentCallCap(min(max_calls, agent.max_turns or max_calls))]
     if allowed is None or "write_todos" in allowed:  # its prompt would mention an unusable tool
@@ -153,6 +154,8 @@ def _assemble(model, features, *, skills_prefix, disabled_tools, agents, model_f
     specialist, specialist_prompt, specialist_names = {}, {}, set()
     known = {agent.name: agent for agent in agents}
     for f in features:
+        if f.only_for and f.middleware:
+            raise ValueError(f"feature {f.name!r}: only_for features can't carry middleware yet")
         for agent_name in dict.fromkeys(f.only_for):
             agent = known.get(agent_name)
             if agent is None:
@@ -262,7 +265,8 @@ def worker_factory(model, checkpointer, backend, features=(), *, skills_prefix="
     on the chat loop's thread (plan workers and reviewers). It gets exactly what the
     same agent gets as a subagent: its tools and limits, DISABLED_TOOLS, skill gates,
     the call cap, the deny rules and the main agent's approvals. Returns None for an
-    unknown name. ``builtins`` (the composition root passes the reviewer and the
+    unknown name. ``backend=`` rebinds the file and execute tools only; feature tools follow the
+    live scope. ``builtins`` (the composition root passes the reviewer and the
     moderator) come first; ``agents`` with the same name replace them."""
     by_name = {**{agent.name: agent for agent in builtins}, **{agent.name: agent for agent in agents}}
     a = _assemble(model, features, skills_prefix=skills_prefix, disabled_tools=disabled_tools,
@@ -275,14 +279,14 @@ def worker_factory(model, checkpointer, backend, features=(), *, skills_prefix="
         spec = specs.get(name)
         if spec is None:
             return None
-        backend = backend or shared_backend  # a runner can bind the worker to a pinned chat's backend
+        bound = backend if backend is not None else shared_backend  # a runner can bind the worker to a pinned chat's backend
         # The stack Deep Agents gives a subagent: files, summarizing long contexts, patched
         # tool calls, the agent's own limits, skills, then refusal handling and approvals.
-        middleware = [FilesystemMiddleware(backend=backend, permissions=a.permissions),
-                      create_summarization_middleware(spec["model"], backend),
+        middleware = [FilesystemMiddleware(backend=bound, permissions=a.permissions),
+                      create_summarization_middleware(spec["model"], bound),
                       PatchToolCallsMiddleware(),
                       *spec["middleware"], *extra_middleware,
-                      SkillsMiddleware(backend=backend, sources=a.skill_sources),
+                      SkillsMiddleware(backend=bound, sources=a.skill_sources),
                       ModelRefusalMiddleware()]
         if a.interrupt_on:
             middleware.append(HumanInTheLoopMiddleware(interrupt_on=a.interrupt_on))

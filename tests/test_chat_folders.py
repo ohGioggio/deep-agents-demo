@@ -27,6 +27,7 @@ from deep_agents_demo.features.sandbox.chat_files import (
     CHAT_FILES,
     ChatFilesBackend,
     ChatFolders,
+    local_chat_folder,
 )
 from deep_agents_demo.features.sandbox.feature import ChatFolderPrompt, sandbox_feature
 from deep_agents_demo.features.sandbox.openshell import OpenShellBackend
@@ -367,7 +368,11 @@ class PinnedScopeTests(unittest.TestCase):
         with patch.object(runtime_module, "chat_model", return_value=Model(responses=[AIMessage(content="hi")])),                 Resources.open(settings) as resources:
             runtime = build_runtime(resources, "alice", chat="parks")
             self.assertTrue(callable(runtime.backend_for))
-            self.assertIsNotNone(runtime.backend_for(runtime.scope.pinned()))
+            pinned = runtime.backend_for(runtime.scope.pinned())
+            runtime.scope.chat = "other"  # a /switch after pinning must not move the pinned backend
+            pinned.write("/chat-files/note.txt", "hello")
+            self.assertEqual((local_chat_folder(settings.paths.workspace, "alice", "parks") / "note.txt").read_text(), "hello")
+            self.assertFalse((local_chat_folder(settings.paths.workspace, "alice", "other") / "note.txt").exists())
 
 
 class StartupChatNameTests(unittest.TestCase):

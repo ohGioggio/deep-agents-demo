@@ -28,14 +28,17 @@ class ToolAccess(AgentMiddleware):
     """
 
     def __init__(self, disabled=frozenset(), skill_only=frozenset(), requires=None,
-                 allowed=None, denied=frozenset()):
+                 allowed=None, denied=frozenset(), listed=None):
         super().__init__()
         self.disabled = frozenset(disabled)
         # One agent's own limits: only ``allowed`` (None = no limit), never ``denied``.
         self.allowed = None if allowed is None else frozenset(allowed)
         self.denied = frozenset(denied)
         # A skill-only tool an agent lists explicitly is its job: visible from the start.
-        self.skill_only = frozenset(skill_only) - self.disabled - (self.allowed or frozenset())
+        # ``listed`` is what the agent itself lists (default: all of ``allowed``); tools added to
+        # ``allowed`` for it, such as specialist-only ones, keep their skill gate.
+        listed = self.allowed if listed is None else frozenset(listed)
+        self.skill_only = frozenset(skill_only) - self.disabled - (listed or frozenset())
         self.requires = dict(requires or {})  # tool -> skill to read before its first use
 
     def _not_for_this_agent(self, name) -> bool:

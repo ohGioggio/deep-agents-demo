@@ -101,6 +101,30 @@ class SpecialistToolTests(unittest.TestCase):
         a = build(approvals=(NAME,))
         self.assertIn(NAME, a.interrupt_on)
 
+    def test_specialist_keeps_the_skill_gate_with_or_without_a_tool_list(self):
+        for editor_tools in (None, ("main_tool",)):
+            with self.subTest(editor_tools=editor_tools):
+                feature = Feature("docs", tools=(special_tool,), only_for=("editor",), skill_only=(NAME,))
+                a = _assemble(None, [Feature("base", tools=(main_tool,)), feature], skills_prefix="",
+                              disabled_tools=(), model_for=None, max_calls=5,
+                              agents=[AgentDefinition("editor", "edits", "You edit.", tools=editor_tools)])
+                access = next(m for m in spec(a, "editor")["middleware"] if isinstance(m, ToolAccess))
+                self.assertIn(NAME, access.skill_only)
+
+    def test_a_listed_skill_only_tool_is_still_visible_from_the_start(self):
+        feature = Feature("base", tools=(main_tool,), skill_only=("main_tool",))
+        a = _assemble(None, [feature], skills_prefix="", disabled_tools=(), model_for=None, max_calls=5,
+                      agents=[AgentDefinition("editor", "edits", "You edit.", tools=("main_tool",))])
+        access = next(m for m in spec(a, "editor")["middleware"] if isinstance(m, ToolAccess))
+        self.assertNotIn("main_tool", access.skill_only)
+
+    def test_only_for_feature_with_middleware_is_refused(self):
+        from langchain.agents.middleware import TodoListMiddleware
+        feature = Feature("docs", tools=(special_tool,), only_for=("editor",), middleware=(TodoListMiddleware(),))
+        with self.assertRaisesRegex(ValueError, "only_for features can't carry middleware yet"):
+            _assemble(None, [feature], skills_prefix="", disabled_tools=(), model_for=None, max_calls=5,
+                      agents=[AgentDefinition("editor", "e", "p")])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -60,7 +60,7 @@ class Runtime:
     agent_manager: object = None  # the user's agents; set ``changed`` after an approved change
     rebuild: object = None  # () -> (agent, AgentRegistry, make_worker), with the same settings
     say: object = _quiet    # notes for the user outside a turn
-    make_worker: object = None  # (name, extra_middleware) -> a standalone agent, for plan runners
+    make_worker: object = None  # (name, extra_middleware, backend=None) -> a standalone agent, for plan runners
     outputs: object = None  # the OutputStore: files the agent delivered, for front ends to list
     backend_for: object = None  # (ChatScope) -> this user's backend working for that scope, e.g. a pinned one
     scope: object = None    # the ChatScope: the current user and chat, which the backend reads on each call
