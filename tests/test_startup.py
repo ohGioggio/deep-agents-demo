@@ -58,12 +58,19 @@ class StartupTests(unittest.TestCase):
         def store(*args, **kwargs):
             stores.append(real(*args, **kwargs))
             return stores[-1]
-        with patch.object(resources_module, "VersionedStore", side_effect=store), \
+        runs = []
+        real_runs = resources_module.PipelineRunStore
+
+        def run_store(*args, **kwargs):
+            runs.append(real_runs(*args, **kwargs))
+            return runs[-1]
+        with patch.object(resources_module, "VersionedStore", side_effect=store),                 patch.object(resources_module, "PipelineRunStore", side_effect=run_store), \
                 patch.object(resources_module, "make_memory", side_effect=RuntimeError("qdrant locked")):
             with self.assertRaisesRegex(RuntimeError, "qdrant locked"):
                 Resources.open(self.settings)
         self.assertEqual(len(stores), 3)  # skills, agents, pipelines
-        for opened in stores:
+        self.assertEqual(len(runs), 1)
+        for opened in (*stores, *runs):
             with self.assertRaises(sqlite3.ProgrammingError):
                 opened.db.execute("SELECT 1")
 

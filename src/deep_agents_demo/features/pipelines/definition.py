@@ -9,8 +9,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}$")
-INPUT_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,47}")
+INPUT_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 SCHEMA_VERSION = 1
 MAX_NODES = 50
 MAX_INPUTS = 20
@@ -184,7 +184,7 @@ def _parse_inputs(value: Any, diags: _Diags) -> dict[str, InputSpec]:
     out: dict[str, InputSpec] = {}
     for name, spec in value.items():
         path = f"inputs.{name}"
-        if not INPUT_NAME_RE.match(str(name)):
+        if not INPUT_NAME_RE.fullmatch(str(name)):
             diags.add("invalid_name", path, f"'{name}' is not a valid input name",
                       hint="letters, digits and underscores, not starting with a digit")
         if not isinstance(spec, dict):

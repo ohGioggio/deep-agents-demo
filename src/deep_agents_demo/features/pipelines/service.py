@@ -56,13 +56,20 @@ class PipelineService:
         return found.version, self._raw(found.files), item.removed
 
     def prepare(self, name: str, source: dict | str, *, edit: bool) -> Candidate:
-        if not isinstance(name, str) or not NAME_RE.match(name):
+        if not isinstance(name, str) or not NAME_RE.fullmatch(name):
             raise ValueError(f"Invalid pipeline name {name!r}: it must match {NAME_RULE}")
         base, before = None, None
+        existing = self.store.get(SCOPE, self.user, name)
         if edit:
-            base, before, retired = self.get(name)
-            if retired:
-                raise KeyError(name)
+            if existing is None:
+                raise KeyError(f"No pipeline named {name} (see /pipeline list)")
+            if existing.removed:
+                raise KeyError(f"{name} was deleted; its history is kept but it can't be edited")
+            base, before, _ = self.get(name)
+        elif existing is not None:
+            if existing.removed:
+                raise ValueError(f"{name} was used by a deleted pipeline; pick another name")
+            raise ValueError(f"a pipeline named {name} already exists; use /pipeline edit")
         try:
             raw = parse_definition(source).raw
             diagnostics = validate(raw)

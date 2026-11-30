@@ -92,6 +92,16 @@ class DefinitionTests(unittest.TestCase):
                 diag = self._diag(_base(inputs={"x": spec}))
                 self.assertEqual((diag[0].code, diag[0].path), ("invalid_type", path))
 
+    def test_names_are_matched_whole(self):
+        from deep_agents_demo.features.pipelines.definition import INPUT_NAME_RE, NAME_RE
+        for name in ("abc\n", "abc\r"):
+            self.assertIsNone(NAME_RE.fullmatch(name))
+        self.assertIsNone(INPUT_NAME_RE.fullmatch("a\n"))
+        raw = json.loads(json.dumps(TRIAGE))
+        raw["inputs"]["bad\n"] = {"type": "string"}
+        with self.assertRaises(DefinitionError):
+            parse_definition(raw)
+
     def test_input_defaults_are_checked(self):
         bad = [
             {"type": "integer", "minimum": 0, "default": -1},

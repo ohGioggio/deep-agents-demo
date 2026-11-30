@@ -72,9 +72,26 @@ class ServiceTests(unittest.TestCase):
 
     def test_creating_over_an_existing_name_conflicts(self):
         c = self.svc.prepare("triage", TRIAGE, edit=False)
-        self.svc.save(self.svc.prepare("triage", TRIAGE, edit=False))
+        other = self.svc.prepare("triage", TRIAGE, edit=False)
+        self.svc.save(other)
         with self.assertRaises(RevisionConflict):
             self.svc.save(c)
+
+    def test_a_taken_name_is_refused_before_the_preview(self):
+        self.svc.save(self.svc.prepare("triage", TRIAGE, edit=False))
+        with self.assertRaisesRegex(ValueError, "a pipeline named triage already exists; use /pipeline edit"):
+            self.svc.prepare("triage", TRIAGE, edit=False)
+        self.svc.delete("triage")
+        with self.assertRaisesRegex(ValueError, "triage was used by a deleted pipeline; pick another name"):
+            self.svc.prepare("triage", TRIAGE, edit=False)
+
+    def test_edit_errors_are_readable(self):
+        with self.assertRaisesRegex(KeyError, r"No pipeline named nope \(see /pipeline list\)"):
+            self.svc.prepare("nope", TRIAGE, edit=True)
+        self.svc.save(self.svc.prepare("triage", TRIAGE, edit=False))
+        self.svc.delete("triage")
+        with self.assertRaisesRegex(KeyError, "triage was deleted; its history is kept but it can't be edited"):
+            self.svc.prepare("triage", TRIAGE, edit=True)
 
     def test_invalid_candidate_has_errors_and_cannot_be_saved(self):
         bad = copy.deepcopy(TRIAGE)
@@ -92,7 +109,7 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.svc.list(), [])
 
     def test_bad_name(self):
-        for name in ("Triage", "a_b", "a" * 49, "", "-a"):
+        for name in ("Triage", "a_b", "a" * 49, "", "-a", "abc\n", "abc\r"):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, r"\[a-z0-9\]\[a-z0-9-\]\{0,47\}"):
                 self.svc.prepare(name, TRIAGE, edit=False)
         self.svc.prepare("a" * 48, TRIAGE, edit=False)
@@ -134,7 +151,9 @@ class ServiceTests(unittest.TestCase):
 
 class WiringTests(unittest.TestCase):
     def test_runtime_wiring(self):
-        root = Path(tempfile.mkdtemp())
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
         settings = Settings(
             chat=ChatSettings(api_key="unused", model="unused", base_url=None),
             memory=MemorySettings(enabled=False), rag_enabled=False,
@@ -162,8 +181,15 @@ class WiringTests(unittest.TestCase):
                 config = {"configurable": {"thread_id": thread, "checkpoint_ns": ""}}
                 resources.checkpointer.put(config, empty_checkpoint(),
                                            {"source": "input", "step": -1, "parents": {}}, {})
-            runtime.chats.delete("c1")
+            runtime.chats.rename("c1", "c3")
             self.assertEqual(resources.pipeline_runs.list("alice", "c1"), [])
+            self.assertEqual([r.id for r in resources.pipeline_runs.list("alice", "c3")], ["r1"])
+            threads = sorted(t for (t,) in resources.checkpointer.conn.execute(
+                "SELECT DISTINCT thread_id FROM checkpoints").fetchall())
+            new = thread_id("alice", "c3")
+            self.assertEqual(threads, sorted([new, f"{new}:pipeline:r1:node"]))
+            runtime.chats.delete("c3")
+            self.assertEqual(resources.pipeline_runs.list("alice", "c3"), [])
             left = resources.checkpointer.conn.execute("SELECT DISTINCT thread_id FROM checkpoints").fetchall()
             self.assertEqual(left, [])
 
