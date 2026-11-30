@@ -27,11 +27,11 @@ def chat(name, turns=1, updated="2026-11-10T10:00:00", first="hello"):
 class MenuLogicTests(unittest.TestCase):
     def test_filter_contains_prefix_first(self):
         items = command_items(COMMANDS)
-        self.assertEqual(["/new", "/agents", "/attachments", "/rename"], [i.value for i in filter_items(items, "/n")])
+        self.assertEqual(["/new", "/agents", "/attachments", "/pipeline", "/rename"], [i.value for i in filter_items(items, "/n")])
 
     def test_filter_is_case_insensitive_and_slash_shows_all(self):
         items = command_items(COMMANDS)
-        self.assertEqual(13, len(filter_items(items, "/")))
+        self.assertEqual(14, len(filter_items(items, "/")))
         self.assertEqual(["/new"], [i.value for i in filter_items(items, "/NEW")])
 
     def test_files_entry_mentions_diff(self):

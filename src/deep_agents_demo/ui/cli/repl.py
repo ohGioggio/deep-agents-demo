@@ -149,6 +149,7 @@ class ChatSession:
         self.attachments = attachments  # the Attachments service: stores files in the chat
         self.outputs = outputs  # the OutputStore, for /files
         self.tables = tables  # RichTables: /threads, /files, /agents as tables when given
+        self.pipeline = None  # (arg) -> runs a /pipeline command (set in run_chat)
         self.room = room  # (participants, question, format) -> runs a room and tells the agent
         self.pending = []  # (image or None, file record or None) attached with /attach or /image, sent with the next message
         self.reload_skills = True  # reload once per chat, on its first turn this session
@@ -320,6 +321,14 @@ class ChatSession:
             self.say("Rooms can't run here.")
         else:
             self.room(names, question, room_format)
+
+    @command("pipeline", usage="/pipeline list|show|create|edit|delete|run|runs|trace|resume|stop ...",
+             summary="your pipelines: manage, run and inspect them")
+    def pipeline_command(self, arg):
+        if self.pipeline is None:
+            self.say("Pipelines can't run here.")
+        else:
+            self.pipeline(arg)
 
     @command("help", usage="/help", summary="show this help")
     def help(self, arg):
@@ -530,6 +539,16 @@ def run_chat(settings: Settings, user: str, thread: str, prompt: str | None = No
                         stream_turn(runtime.agent, room_followup(question, names, outcome), session.config,
                                     approver=approver, runners=active, quiet=quiet, sink=sink)
                 session.room = run_room
+                from deep_agents_demo.ui.cli.pipeline_command import PipelineCommands, parse_pipeline_command
+                pipeline_commands = PipelineCommands(runtime, session, interaction)
+
+                def run_pipeline(arg):
+                    parsed = parse_pipeline_command(arg)
+                    if isinstance(parsed, str):
+                        say(parsed)
+                    else:
+                        pipeline_commands.handle(parsed)
+                session.pipeline = run_pipeline
                 approver = Approvals(runtime.preview, interaction, interactive=prompt is None)
                 while True:
                     try:
