@@ -52,7 +52,7 @@ class FakeBackend:
         words = shlex.split(command)
         if "ln" in words:
             i = words.index("ln")
-            source, target = self._abs(words[i + 2]), self._abs(words[i + 3])
+            source, target = self._abs(words[i + 3]), self._abs(words[i + 4])
             if self.before_ln:
                 self.before_ln(target)
             if target in self.files:
@@ -112,6 +112,12 @@ class LocalFolderTests(unittest.TestCase):
         with self.assertRaises(PathError):
             self.folder.move("inbox/m.txt", "link/sub")
 
+    def test_local_move_refuses_a_folder(self):
+        with self.assertRaises(NodeFailed) as caught:
+            self.folder.move("inbox", "billing")
+        self.assertEqual(caught.exception.code, "not_a_file")
+        self.assertTrue((self.root / "inbox" / "m.txt").exists())
+
     def test_local_move_never_overwrites(self):
         (self.root / "billing").mkdir()
         (self.root / "billing" / "m.txt").write_text("old")
@@ -167,7 +173,7 @@ class RemoteFolderTests(unittest.TestCase):
         backend.files["/w/c/inbox/m.txt"] = b"x"
         folder = ChatFolder(backend, "/w/c", "sandbox")
         self.assertEqual(folder.move("inbox/m.txt", "billing"), "billing/m.txt")
-        self.assertIn(f"ln -- {shlex.quote('inbox/m.txt')} {shlex.quote('billing/m.txt')}", backend.commands[-1])
+        self.assertIn(f"ln -T -- {shlex.quote('inbox/m.txt')} {shlex.quote('billing/m.txt')}", backend.commands[-1])
         self.assertNotIn("cd ", backend.commands[-1])
         self.assertNotIn("/w/c/inbox/m.txt", backend.files)
         self.assertEqual(backend.files["/w/c/billing/m.txt"], b"x")
@@ -230,6 +236,36 @@ class RemoteFolderTests(unittest.TestCase):
                     self.assertFalse(Path(tmp, name).exists())
             self.assertFalse(Path(tmp, "PWNED").exists())
             self.assertEqual([p.name for p in Path(tmp).iterdir() if p.name.startswith(".pipeline-")], [])
+
+    @unittest.skipUnless(shutil.which("sh"), "needs a POSIX sh")
+    def test_a_folder_at_the_target_name_counts_as_taken(self):
+        class Shell:
+            def __init__(self, cwd):
+                self.cwd = cwd
+
+            def execute(self, command, timeout=None):
+                done = subprocess.run(["sh", "-c", command], cwd=self.cwd, capture_output=True, text=True)
+                return reply(done.returncode, done.stdout + done.stderr)
+
+            def upload_files(self, items):
+                for path, data in items:
+                    Path(path).parent.mkdir(parents=True, exist_ok=True)
+                    Path(path).write_bytes(data)
+                return [FileUploadResponse(path=p, error=None) for p, _ in items]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = ChatFolder(Shell(tmp), Path(tmp).as_posix(), "sandbox")
+            Path(tmp, "reports").mkdir()
+            self.assertEqual(folder.write_new("reports", b"data"), "reports-2")
+            self.assertEqual(Path(tmp, "reports-2").read_bytes(), b"data")
+            self.assertEqual(list(Path(tmp, "reports").iterdir()), [])
+            Path(tmp, "in").mkdir()
+            Path(tmp, "in", "m.txt").write_bytes(b"mine")
+            Path(tmp, "to", "m.txt").mkdir(parents=True)
+            self.assertEqual(folder.move("in/m.txt", "to"), "to/m-2.txt")
+            self.assertEqual(Path(tmp, "to", "m-2.txt").read_bytes(), b"mine")
+            self.assertFalse(Path(tmp, "in", "m.txt").exists())
+            self.assertEqual(list(Path(tmp, "to", "m.txt").iterdir()), [])
 
     def test_names_with_control_characters_are_refused(self):
         folder = ChatFolder(FakeBackend(), "/b", "sandbox")

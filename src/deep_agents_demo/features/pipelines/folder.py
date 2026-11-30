@@ -110,7 +110,7 @@ class ChatFolder:
         ``source`` when ``remove_source``; the name used."""
         for candidate in rels:
             code, output = self._run(
-                f"if ln -- {shlex.quote(source)} {shlex.quote(candidate)} 2>/dev/null; then "
+                f"if ln -T -- {shlex.quote(source)} {shlex.quote(candidate)} 2>/dev/null; then "
                 f"{'rm -f -- ' + shlex.quote(source) + '; ' if remove_source else ''}exit 0; "
                 f"elif [ -e {shlex.quote(candidate)} ]; then exit {EXISTS}; else exit 1; fi")
             if code == 0:
@@ -156,6 +156,9 @@ class ChatFolder:
         wanted = f"{to_folder}/{posixpath.basename(rel)}"
         if self.mode == "local":
             source = self._host(rel)
+            if source.is_dir():
+                from . import ops
+                raise ops.NodeFailed("not_a_file", f"{rel} is a folder, not a file")
             for candidate in self._candidates(wanted):
                 destination = self._host(candidate)
                 destination.parent.mkdir(parents=True, exist_ok=True)
