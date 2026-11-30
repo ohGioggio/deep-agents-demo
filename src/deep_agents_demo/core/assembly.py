@@ -7,6 +7,7 @@ feature in its own module (memory, documents, catalog, sandbox), and
 ``build_agent`` only puts them together. Adding a capability means writing one
 more feature, not editing this file.
 """
+import logging
 from dataclasses import dataclass, replace
 
 from deepagents import create_deep_agent
@@ -87,29 +88,37 @@ def _skip_blocked(config, off):
 # Tools only the main agent may use: a subagent starting plans or rooms would nest.
 MAIN_ONLY = ("run_plan", "start_room", "run_swarm", "send_file")
 
+log = logging.getLogger(__name__)
 
-def _spec(agent, *, model, model_for, tools, skill_sources, access, max_calls) -> dict:
+
+def _spec(agent, *, model, model_for, tools, skill_sources, access, max_calls,
+          extra_tools=(), extra_prompt="", specialist_names=frozenset()) -> dict:
     """A Deep Agents subagent spec for one agent definition.
 
     Its own limits (tools, read-only, denylist) come on top of everything the main
     agent has: DISABLED_TOOLS, skill gates and, since ``interrupt_on`` isn't set
     here, the main agent's approvals. ``permissionMode`` can't loosen any of that.
     """
+    if agent.read_only:  # read-only wins over specialist tools
+        extra_tools = ()
+    extras = frozenset(tool_name(tool) for tool in extra_tools)
     allowed = (frozenset(READ_ONLY) if agent.read_only
-               else None if agent.tools is None else frozenset(agent.tools))
+               else None if agent.tools is None else frozenset(agent.tools) | extras)
     # Deep Agents gives subagents no to-do list; ToolAccess still applies the allowlist.
     middleware = [ToolAccess(*access, allowed=allowed,
-                             denied=frozenset(agent.disallowed) | frozenset(MAIN_ONLY)),
+                             denied=(frozenset(agent.disallowed) | frozenset(MAIN_ONLY) | specialist_names) - extras),
                   SubagentCallCap(min(max_calls, agent.max_turns or max_calls))]
     if allowed is None or "write_todos" in allowed:  # its prompt would mention an unusable tool
         middleware.insert(0, TodoListMiddleware())
     if agent.skills:
         middleware.append(PinSkills(agent.skills))
-    spec = {"name": agent.name, "description": agent.description, "system_prompt": agent.prompt,
+    spec = {"name": agent.name, "description": agent.description, "system_prompt": agent.prompt + extra_prompt,
             "model": model_for(agent.model) if agent.model and model_for else model,
             "skills": skill_sources, "middleware": middleware}
     if allowed is not None:  # otherwise it inherits the main agent's tools
-        spec["tools"] = [tool for tool in tools if tool_name(tool) in allowed]
+        spec["tools"] = [tool for tool in (*tools, *extra_tools) if tool_name(tool) in allowed]
+    elif extra_tools:  # all the main tools, and the specialist's own
+        spec["tools"] = [*tools, *extra_tools]
     return spec
 
 
@@ -126,6 +135,7 @@ class _Assembly:
     access: tuple
     permissions: list
     subagents: list
+    specialist: dict  # agent name -> its extra tools
 
 
 def _assemble(model, features, *, skills_prefix, disabled_tools, agents, model_for,
@@ -140,7 +150,21 @@ def _assemble(model, features, *, skills_prefix, disabled_tools, agents, model_f
                     if name not in off}
     if "execute" in interrupt_on and off:
         interrupt_on["execute"] = _skip_blocked(interrupt_on["execute"], off)
-    tools = [tool for f in features for tool in f.tools if tool_name(tool) not in off]
+    tools = [tool for f in features if not f.only_for for tool in f.tools if tool_name(tool) not in off]
+    # Specialist-only tools: agent name -> its extra tools and prompt sections.
+    specialist, specialist_prompt, specialist_names = {}, {}, set()
+    known = {agent.name for agent in agents}
+    for f in features:
+        for agent_name in dict.fromkeys(f.only_for):
+            if agent_name not in known:
+                log.warning("feature %r: only_for names an unknown agent %r", f.name, agent_name)
+                continue
+            specialist.setdefault(agent_name, []).extend(
+                tool for tool in f.tools if tool_name(tool) not in off)
+            specialist_prompt[agent_name] = specialist_prompt.get(agent_name, "") + f.prompt
+        if f.only_for:
+            specialist_names.update(tool_name(tool) for tool in f.tools)
+    specialist_names = frozenset(specialist_names)
     lookups = [tool for f in features for tool in f.lookups if tool_name(tool) not in off]
     memory_sources = [source for f in features for source in f.memory_sources]
     # Our own general-purpose subagent: the default one is built without caller
@@ -149,7 +173,7 @@ def _assemble(model, features, *, skills_prefix, disabled_tools, agents, model_f
     access = (off, registry.skill_only(), registry.requirements())
     general_purpose = {**GENERAL_PURPOSE_SUBAGENT, "model": model, "skills": skill_sources,
                        "middleware": [TodoListMiddleware(),
-                                      ToolAccess(*access, denied=frozenset(MAIN_ONLY)),
+                                      ToolAccess(*access, denied=frozenset(MAIN_ONLY) | specialist_names),
                                       SubagentCallCap(max_calls)]}
     researcher = [{
         "name": "researcher",
@@ -161,10 +185,13 @@ def _assemble(model, features, *, skills_prefix, disabled_tools, agents, model_f
         "tools": lookups,
         "model": model,
         # Its lookups are its purpose, so only disabled tools are kept from it.
-        "middleware": [ToolAccess(off, denied=frozenset(MAIN_ONLY)), SubagentCallCap(max_calls)],
+        "middleware": [ToolAccess(off, denied=frozenset(MAIN_ONLY) | specialist_names), SubagentCallCap(max_calls)],
     }] if lookups else []
     own = [_spec(agent, model=model, model_for=model_for, tools=tools, skill_sources=skill_sources,
-                 access=access, max_calls=max_calls) for agent in agents]
+                 access=access, max_calls=max_calls,
+                 extra_tools=specialist.get(agent.name, ()),
+                 extra_prompt=specialist_prompt.get(agent.name, ""),
+                 specialist_names=specialist_names) for agent in agents]
     replaced = {spec["name"] for spec in own}
     subagents = [spec for spec in (general_purpose, *researcher) if spec["name"] not in replaced]
     # Skills change only through approved tools: the file tools may read skill folders
@@ -173,8 +200,9 @@ def _assemble(model, features, *, skills_prefix, disabled_tools, agents, model_f
     permissions = [FilesystemPermission(operations=["write"], mode="deny",
                                         paths=[*(f"{source}**" for source in skill_sources),
                                                f"{skills_prefix}/agents/**"])]
-    return _Assembly(_without_prompts_for_off_tools(features, off), registry, off, skill_sources, interrupt_on, tools, memory_sources,
-                     access, permissions, [*subagents, *own])
+    main_features = tuple(replace(f, prompt="") if f.only_for else f for f in features)
+    return _Assembly(_without_prompts_for_off_tools(main_features, off), registry, off, skill_sources, interrupt_on, tools, memory_sources,
+                     access, permissions, [*subagents, *own], specialist)
 
 
 def build_agent(model, checkpointer, backend, features=(), *, skills_prefix="", disabled_tools=(),

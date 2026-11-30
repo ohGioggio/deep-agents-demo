@@ -1,0 +1,87 @@
+"""Specialist-only tools: Feature.only_for gives tools and prompt to named agents alone."""
+import unittest
+
+from deep_agents_demo.core.assembly import _assemble, system_prompt
+from deep_agents_demo.core.feature import Feature
+from deep_agents_demo.core.middleware import ToolAccess
+from deep_agents_demo.core.tools import tool_name
+from deep_agents_demo.models.agents import AgentDefinition
+
+
+def special_tool():
+    """A tool only the editor gets."""
+    return "ok"
+
+
+def main_tool():
+    """A tool everybody gets."""
+    return "ok"
+
+
+NAME = tool_name(special_tool)
+
+
+def build(*, editor_tools=None, read_only=False, disabled=(), only_for=("editor",), approvals=()):
+    feature = Feature("docs", prompt="DOCS", tools=(special_tool,), only_for=only_for, approvals=approvals)
+    agents = [AgentDefinition("editor", "edits", "You edit.", tools=editor_tools, read_only=read_only),
+              AgentDefinition("other", "others", "You other.")]
+    return _assemble(None, [Feature("base", tools=(main_tool,)), feature], skills_prefix="",
+                     disabled_tools=disabled, agents=agents, model_for=None, max_calls=5)
+
+
+def spec(a, name):
+    return next(s for s in a.subagents if s["name"] == name)
+
+
+def denied(s):
+    return next(m for m in s["middleware"] if isinstance(m, ToolAccess)).denied
+
+
+def names(tools):
+    return {tool_name(t) for t in tools}
+
+
+class SpecialistToolTests(unittest.TestCase):
+    def test_main_agent_does_not_get_only_for_tool(self):
+        a = build()
+        self.assertNotIn(NAME, names(a.tools))
+        self.assertNotIn("DOCS", system_prompt(a.features))
+
+    def test_named_agent_gets_tool_even_with_tool_list(self):
+        a = build(editor_tools=("main_tool",))
+        s = spec(a, "editor")
+        self.assertEqual(names(s["tools"]), {"main_tool", NAME})
+        self.assertIn("DOCS", s["system_prompt"])
+        self.assertNotIn(NAME, denied(s))
+
+    def test_named_agent_without_list_gets_tool(self):
+        a = build()
+        self.assertEqual(names(spec(a, "editor")["tools"]), {"main_tool", NAME})
+        self.assertEqual(a.specialist, {"editor": [special_tool]})
+
+    def test_other_subagents_denied(self):
+        a = build()
+        self.assertIn(NAME, denied(spec(a, "general-purpose")))
+        self.assertIn(NAME, denied(spec(a, "other")))
+
+    def test_read_only_wins(self):
+        a = build(read_only=True)
+        self.assertNotIn(NAME, names(spec(a, "editor")["tools"]))
+
+    def test_disabled_only_for_tool_reaches_nobody(self):
+        a = build(disabled=(NAME,))
+        self.assertTrue(all(NAME not in names(s.get("tools", ())) for s in a.subagents))
+
+    def test_unknown_agent_name_warns_once(self):
+        with self.assertLogs("deep_agents_demo.core.assembly", level="WARNING") as logs:
+            build(only_for=("nobody",))
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn("nobody", logs.output[0])
+
+    def test_approval_still_applies(self):
+        a = build(approvals=(NAME,))
+        self.assertIn(NAME, a.interrupt_on)
+
+
+if __name__ == "__main__":
+    unittest.main()
