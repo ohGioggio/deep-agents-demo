@@ -672,7 +672,8 @@ Example:
 
 ## 8. Common errors
 
-`/pipeline create` and `/pipeline check` print each problem as `path: message (hint)`. The
+`/pipeline create` and `/pipeline check` print each problem as `path: message (hint) [code]`; the
+code is the last thing on the line, in square brackets, and the hint is left out when there is none. The
 codes:
 
 <!-- generated:errors -->
@@ -699,10 +700,10 @@ codes:
 | `missing_arg` | a node leaves out a required argument | add the argument; the reference lists which ones each op requires |
 | `missing_field` | a required field is missing from the definition, a node, an input or the control block | add the field the path points at |
 | `no_terminal` | no path from `start` ends at a terminal node | make at least one node have no outgoing edge; this usually means a cycle or a missing last node |
-| `not_ready` | a value uses a node that has not surely run by then on every path | wrap it in `one_of` with its sibling branches, or use a node that always runs earlier |
+| `not_ready` | a value uses a node that has not surely run by then on every path | wrap it in `one_of` with the alternatives that could have run, plus `else` if none may have, or use a node that always runs earlier |
 | `not_supported` | the definition uses something this version does not have, such as `for_each` | remove it; use `data.filter` or write the steps out |
 | `not_terminal` | a `finish` entry names a node that has outgoing edges, or a `switch` | put `finish` on a node where a path ends |
-| `one_of_not_exclusive` | a `one_of` lists nodes that can run on the same path, or lists a node twice | use `one_of` only for alternatives on different branches of one `switch` |
+| `one_of_not_exclusive` | a `one_of` lists nodes that can run on the same path, or lists a node twice | list only nodes that can never run together (usually different branches of a `switch`); one alternative with `else` is fine |
 | `switch_without_otherwise` | the last route of a `switch` is not `{"otherwise": ID}` | end the routes with an `otherwise` route |
 | `too_complex` | the graph has too many `switch` paths (more than 10,000) to check | split the pipeline or use fewer switches in a row |
 | `too_large` | the definition is larger than 64 KB | shorten it: fewer nodes, shorter text, smaller examples |
@@ -878,7 +879,7 @@ and `finish` attaches the delivered file to the end of the path.
    plus what this chat can do now (for example, whether it may deliver files). It saves
    nothing and asks for nothing. On success it prints
    `OK: N nodes, R routes, model in M nodes, changes files in F`. Otherwise it prints each
-   problem as `path: message (hint)`; the [error table](#8-common-errors) says what to do.
+   problem as `path: message (hint) [code]`; the [error table](#8-common-errors) says what to do.
 2. **Import it.** `/pipeline create NAME --from FILE.json` shows a preview. You approve it
    once and it is saved.
 3. **Run it.** `/pipeline run NAME key=value ...` runs it in this chat. A `file` input takes

@@ -18,7 +18,9 @@ def definitions(name: str) -> list[dict]:
     for block in _FENCE.findall((EXAMPLES / name).read_text(encoding="utf-8")):
         try:
             value = json.loads(block)
-        except ValueError:
+        except ValueError as error:
+            if '"schema_version"' in block:
+                raise AssertionError(f"{name}: a definition block does not parse: {error}") from error
             continue
         if isinstance(value, dict) and "schema_version" in value:
             out.append(value)
@@ -39,8 +41,15 @@ class DocExamplesTest(unittest.TestCase):
                 self.assertEqual(problems, [], f"{name}: {definition.get('description')}")
 
     def test_llm_file_size(self):
-        size = (EXAMPLES / "PIPELINE-LLM.md").stat().st_size
+        size = len((EXAMPLES / "PIPELINE-LLM.md").read_bytes().replace(b"\r\n", b"\n"))  # LF, whatever autocrlf did
         self.assertLessEqual(size, 24 * 1024, f"PIPELINE-LLM.md is {size} bytes")
+
+    def test_unparsable_definition_block_fails(self):
+        from unittest import mock
+        text = '```json\n{"schema_version": 1,\n```\n'
+        with mock.patch.object(Path, "read_text", return_value=text):
+            with self.assertRaises(AssertionError):
+                definitions("GUIDE.md")
 
     def test_examples_validate(self):
         files = sorted(EXAMPLES.glob("*/pipeline.json"))

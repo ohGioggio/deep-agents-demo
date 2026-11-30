@@ -47,7 +47,11 @@ def settings_from_env() -> Settings:
 
 
 def reply_text(reply) -> str:
-    return reply.text if hasattr(reply, "text") and not callable(reply.text) else str(reply.content)
+    """The reply's text; on langchain-core 1.x ``.text`` is a str that is also callable, and joins text blocks."""
+    text = getattr(reply, "text", None)
+    if callable(text) and not isinstance(text, str):
+        text = text()
+    return str(text) if isinstance(text, str) else str(reply.content)
 
 
 def judge(text: str) -> dict:

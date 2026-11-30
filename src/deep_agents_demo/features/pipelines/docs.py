@@ -93,7 +93,7 @@ ERRORS: dict[str, tuple[str, str]] = {
         "make at least one node have no outgoing edge; this usually means a cycle or a missing last node"),
     "not_ready": (
         "a value uses a node that has not surely run by then on every path",
-        "wrap it in `one_of` with its sibling branches, or use a node that always runs earlier"),
+        "wrap it in `one_of` with the alternatives that could have run, plus `else` if none may have, or use a node that always runs earlier"),
     "not_supported": (
         "the definition uses something this version does not have, such as `for_each`",
         "remove it; use `data.filter` or write the steps out"),
@@ -102,7 +102,7 @@ ERRORS: dict[str, tuple[str, str]] = {
         "put `finish` on a node where a path ends"),
     "one_of_not_exclusive": (
         "a `one_of` lists nodes that can run on the same path, or lists a node twice",
-        "use `one_of` only for alternatives on different branches of one `switch`"),
+        "list only nodes that can never run together (usually different branches of a `switch`); one alternative with `else` is fine"),
     "switch_without_otherwise": (
         "the last route of a `switch` is not `{\"otherwise\": ID}`",
         "end the routes with an `otherwise` route"),
@@ -310,13 +310,16 @@ def refresh(path: Path, required: tuple[str, ...] = REQUIRED["GUIDE.md"]) -> boo
                              f"<!-- /generated:{name} --> (found {opens} and {closes})")
         if text.index(f"<!-- generated:{name} -->") > text.index(f"<!-- /generated:{name} -->"):
             raise ValueError(f"{path.name}: the markers of generated:{name} are in the wrong order")
+    before = text
     for name, render in _BLOCKS.items():
-        pattern = re.compile(rf"(<!-- generated:{name} -->)\n.*?\n?(<!-- /generated:{name} -->)", re.S)
+        pattern = re.compile(rf"(<!-- generated:{name} -->)[ \t]*\n?.*?\n?(<!-- /generated:{name} -->)", re.S)
         body = render()
-        text = pattern.sub(lambda m: f"{m.group(1)}\n{body}\n{m.group(2)}", text)
-    out = text.replace("\n", "\r\n") if crlf else text
-    if out == raw:
+        text, count = pattern.subn(lambda m: f"{m.group(1)}\n{body}\n{m.group(2)}", text)
+        if count == 0 and name in required:
+            raise ValueError(f"{path.name}: the block generated:{name} could not be refreshed")
+    if text == before:
         return False
+    out = text.replace("\n", "\r\n") if crlf else text
     with open(path, "w", encoding="utf-8", newline="") as handle:
         handle.write(out)
     return True

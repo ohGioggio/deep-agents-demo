@@ -36,9 +36,21 @@ class Candidate:
     request: ApprovalRequest | None = None
 
 
-def _line(d: Diagnostic) -> str:
+def format_diagnostic(d: Diagnostic) -> str:
+    """`path: message (hint) [code]`; the code is what the guide's error table is keyed by."""
     text = f"{d.path or '$'}: {d.message}"
-    return f"{text} ({d.hint})" if d.hint else text
+    if d.hint:
+        text += f" ({d.hint})"
+    return f"{text} [{d.code}]"
+
+
+def _count(n: int, word: str) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def format_ok(result: CheckResult) -> str:
+    return (f"OK: {_count(result.nodes, 'node')}, {_count(result.routes, 'route')}, "
+            f"model in {_count(result.model, 'node')}, changes files in {result.effects}")
 
 
 class PipelineService:
@@ -107,7 +119,7 @@ class PipelineService:
         request = ApprovalRequest(
             title="pipeline edit" if edit else "pipeline create",
             summary=describe(raw) if raw else "", diff=diff, full=full,
-            errors=tuple(_line(d) for d in diagnostics))
+            errors=tuple(format_diagnostic(d) for d in diagnostics))
         return Candidate(name, base, raw, diagnostics, request)
 
     def save(self, candidate: Candidate) -> int:
@@ -116,7 +128,7 @@ class PipelineService:
         diagnostics = validate(candidate.raw) if candidate.raw else \
             candidate.diagnostics or [Diagnostic("invalid", "", "the definition is empty")]
         if diagnostics:
-            raise ValueError("the pipeline is not valid: " + "; ".join(_line(d) for d in diagnostics))
+            raise ValueError("the pipeline is not valid: " + "; ".join(format_diagnostic(d) for d in diagnostics))
         creating = candidate.base_revision is None
         return self.store.save(SCOPE, self.user, candidate.name, {FILE: canonical_json(candidate.raw)},
                                "create" if creating else "update",

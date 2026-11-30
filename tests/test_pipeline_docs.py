@@ -25,6 +25,7 @@ class DocsTest(unittest.TestCase):
         codes = emitted_codes()
         self.assertGreater(len(codes), 25)
         self.assertEqual(sorted(codes - set(docs.ERRORS)), [])
+        self.assertEqual(sorted(set(docs.ERRORS) - codes), [], "documented but never emitted")
         for code, (cause, fix) in docs.ERRORS.items():
             self.assertTrue(cause and fix, code)
 
@@ -77,6 +78,39 @@ class DocsTest(unittest.TestCase):
             data = path.read_bytes()
             self.assertEqual(data.count(b"\n"), data.count(b"\r\n"))
             self.assertFalse(docs.refresh(path, required=("errors",)))
+
+    def test_marker_variants_are_refreshed_or_rejected(self):
+        block = "<!-- generated:errors -->{}<!-- /generated:errors -->"
+        cases = {
+            "trailing space": "a\n<!-- generated:errors --> \nstale\n<!-- /generated:errors -->\nb\n",
+            "one line": "a\n" + block.format(" stale ") + "\nb\n",
+            "adjacent": "a\n" + block.format("") + "\nb\n",
+        }
+        for label, content in cases.items():
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "f.md"
+                path.write_text(content, encoding="utf-8", newline="")
+                self.assertTrue(docs.refresh(path, required=("errors",)))
+                text = path.read_text(encoding="utf-8")
+                self.assertIn("| Code | What it means | How to fix it |", text)
+                self.assertNotIn("stale", text)
+                self.assertFalse(docs.refresh(path, required=("errors",)))
+
+    def test_mixed_line_endings_that_are_fresh_stay_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "f.md"
+            path.write_bytes(b"<!-- generated:errors -->\n<!-- /generated:errors -->\n")
+            docs.refresh(path, required=("errors",))
+            data = path.read_bytes().replace(b"\n", b"\r\n", 1)
+            path.write_bytes(data)
+            self.assertFalse(docs.refresh(path, required=("errors",)))
+            self.assertEqual(path.read_bytes(), data)
+
+    def test_fixes_state_the_one_of_rule_correctly(self):
+        text = " ".join(" ".join(v) for v in docs.ERRORS.values())
+        self.assertNotIn("sibling", text)
+        self.assertNotIn("different branches of one", text)
+        self.assertIn("never run together", docs.ERRORS["one_of_not_exclusive"][1])
 
     def test_default_column_is_filled(self):
         lines = docs.render_ops().splitlines()

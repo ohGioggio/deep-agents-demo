@@ -26,11 +26,11 @@ import.
 - **Regenerate command:** `uv run python -m deep_agents_demo.features.pipelines.docs`.
 - **Files:**
   - `examples/pipelines/GUIDE.md`;
-  - `examples/pipelines/PIPELINE-LLM.md` (at most 20 KB);
+  - `examples/pipelines/PIPELINE-LLM.md` (at most 24 KB; ruled up from 20 KB);
   - `examples/pipelines/summarize-report/pipeline.json`.
 - **`check` output:**
   - on success: `OK: {n} nodes, {r} routes, model in {m} nodes, changes files in {f}`;
-  - on problems: one `path: message (hint)` line per diagnostic;
+  - on problems: one `path: message (hint) [code]` line per diagnostic (also used by `create`/`edit`; ruling after the final review);
   - it saves nothing and asks for no approval.
 - **No `.env`, no network in tests.**
 
@@ -44,7 +44,7 @@ import.
    it must report `capability_unavailable` (Task 2, `test_check_reports_capabilities`).
 4. **JSON examples in the docs that don't validate:** every whole-definition `json` block
    must pass (Task 3, `test_doc_examples_validate`).
-5. **The LLM file growing past its size budget:** a test checks 20 KB (Task 3).
+5. **The LLM file growing past its size budget:** a test checks 24 KB (ruled up from 20 KB) (Task 3).
 
 ---
 
@@ -116,7 +116,7 @@ def test_committed_docs_are_fresh(self):   # skipped until Task 3 creates the fi
 
 ```python
 def test_check_valid_file_prints_ok_counts(self):   # triage -> "OK: 12 nodes, 3 routes, model in 5 nodes, changes files in 4"
-def test_check_invalid_file_prints_diagnostics(self):   # one "path: message (hint)" line each
+def test_check_invalid_file_prints_diagnostics(self):   # one "path: message (hint) [code]" line each
 def test_check_reports_capabilities(self):   # capabilities without file_output -> capability_unavailable line
 def test_check_saves_nothing_and_asks_nothing(self):   # store empty; interaction.decide never called
 def test_check_file_errors_match_create(self):   # missing / not UTF-8 / > 1 MB / directory: same messages as create
@@ -161,7 +161,7 @@ def test_check_file_errors_match_create(self):   # missing / not UTF-8 / > 1 MB 
      `inbox-triage/pipeline.json`).
   10. **Testing your pipeline:** `/pipeline check`, `create`, `run`, `trace`.
   11. **Writing one with an LLM:** point to `PIPELINE-LLM.md`.
-- **`PIPELINE-LLM.md`**, at most 20 KB, written as instructions to a model:
+- **`PIPELINE-LLM.md`**, at most 24 KB (ruled up from 20 KB), written as instructions to a model:
   - **Role and output contract:** return exactly one JSON object, no prose, no code fence.
     The pipeline name is not in the JSON.
   - **The format in compact, exact terms:** each key and allowed value.

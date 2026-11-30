@@ -109,18 +109,27 @@ class CommandTests(unittest.TestCase):
         self.run_cmd(f"check --from {shlex.quote(str(bad))}")
         self.assertNotIn("OK", self.text())
         for line in self.out[0].splitlines():
-            self.assertRegex(line, r"^\S+: .+")
+            self.assertRegex(line, r"^\S+: .+ \[[a-z_]+\]$")
         notjson = Path(self.tmp.name) / "nj.json"
         notjson.write_text("{nope", encoding="utf-8")
         self.out.clear()
         self.run_cmd(f"check --from {shlex.quote(str(notjson))}")
         self.assertEqual(len(self.out[0].splitlines()), 1)
         self.assertIn("not valid JSON", self.text())
+        self.assertTrue(self.text().endswith("[invalid_json]"), self.text())
+
+    def test_ok_line_pluralises(self):
+        from deep_agents_demo.features.pipelines.service import CheckResult, format_ok
+        self.assertEqual(format_ok(CheckResult([], 1, 1, 1, 1)),
+                         "OK: 1 node, 1 route, model in 1 node, changes files in 1")
+        self.assertEqual(format_ok(CheckResult([], 2, 0, 0, 2)),
+                         "OK: 2 nodes, 0 routes, model in 0 nodes, changes files in 2")
 
     def test_check_reports_capabilities(self):
         self.service = PipelineService(self.store, "alice", capabilities=frozenset({"model"}))
         self.run_cmd(f"check --from {shlex.quote(str(TRIAGE_PATH))}")
         self.assertIn("file_output", self.text())
+        self.assertIn("[capability_unavailable]", self.text())
         self.assertNotIn("OK", self.text())
 
     def test_check_saves_nothing_and_asks_nothing(self):

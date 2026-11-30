@@ -10,6 +10,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "evals"))
 import pipeline_authoring  # noqa: E402
 
 
+class ReplyTextTests(unittest.TestCase):
+    def test_list_of_blocks_joins_text_parts(self):
+        from langchain_core.messages import AIMessage
+        reply = AIMessage(content=[{"type": "text", "text": '{"a":'}, {"type": "text", "text": " 1}"}])
+        self.assertEqual(pipeline_authoring.reply_text(reply), '{"a": 1}')
+        self.assertEqual(pipeline_authoring.reply_text(AIMessage(content="x")), "x")
+
+
 class DryRunTests(unittest.TestCase):
     def test_dry_run_lists_requests_and_finds_the_file(self):
         out = io.StringIO()

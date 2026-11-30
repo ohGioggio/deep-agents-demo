@@ -119,9 +119,17 @@ class ServiceTests(unittest.TestCase):
         text = self.svc.prepare("triage", "{not json", edit=False)
         self.assertTrue(text.request.errors)
         self.assertIn("not valid JSON", text.request.errors[0])
+        self.assertTrue(text.request.errors[0].endswith("[invalid_json]"), text.request.errors[0])
+
         with self.assertRaises(ValueError):
             self.svc.save(text)
         self.assertEqual(self.svc.list(), [])
+
+    def test_format_diagnostic_shows_hint_and_code(self):
+        from deep_agents_demo.features.pipelines.definition import Diagnostic
+        from deep_agents_demo.features.pipelines.service import format_diagnostic
+        self.assertEqual(format_diagnostic(Diagnostic("cycle", "a.b", "bad", "fix it")), "a.b: bad (fix it) [cycle]")
+        self.assertEqual(format_diagnostic(Diagnostic("cycle", "", "bad")), "$: bad [cycle]")
 
     def test_bad_name(self):
         for name in ("Triage", "a_b", "a" * 49, "", "-a", "abc\n", "abc\r"):

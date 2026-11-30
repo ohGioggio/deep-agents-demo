@@ -274,7 +274,7 @@ Comparison is typed: numbers compare with numbers and strings with strings. `lt`
 
 ## Rules
 
-- Reference only nodes that surely ran before the node that uses them, on every path. A node on one switch branch is not safe after the join: use `one_of` with its sibling branches.
+- Reference only nodes that surely ran before the node that uses them, on every path. A node on one switch branch is not safe after the join: use `one_of` over the alternatives; they must be nodes that can never run together, and one alternative with `else` is fine.
 - Two parallel `next` edges never lead into one node; use `after_all`. An `after_all` waits only for nodes that always run together, never for nodes on different branches.
 - Every switch ends with `{"otherwise": ID}`; routes run in order, the first true `when` wins.
 - No cycles, no `for_each`. Every node is reachable from `start`. Every path ends at a node with no outgoing edge.
@@ -282,7 +282,7 @@ Comparison is typed: numbers compare with numbers and strings with strings. `lt`
 - Paths (`file.write`, `to_folder`, a `file` value) are checked when the node runs, not by `/pipeline check`: relative, inside the chat folder, no leading `/`, no `..`, no backslash.
 - At most 50 nodes, 20 inputs and 64 KB of JSON. Schemas nest at most 3 levels.
 
-Error codes and their fixes:
+Each problem is reported as `path: message (hint) [code]`. The code is in square brackets at the end of the line. Error codes and their fixes:
 
 <!-- generated:errors-compact -->
 - `barrier_across_branches`: put the barrier after the branches have joined, and wait only for nodes that always run together
@@ -306,10 +306,10 @@ Error codes and their fixes:
 - `missing_arg`: add the argument; the reference lists which ones each op requires
 - `missing_field`: add the field the path points at
 - `no_terminal`: make at least one node have no outgoing edge; this usually means a cycle or a missing last node
-- `not_ready`: wrap it in `one_of` with its sibling branches, or use a node that always runs earlier
+- `not_ready`: wrap it in `one_of` with the alternatives that could have run, plus `else` if none may have, or use a node that always runs earlier
 - `not_supported`: remove it; use `data.filter` or write the steps out
 - `not_terminal`: put `finish` on a node where a path ends
-- `one_of_not_exclusive`: use `one_of` only for alternatives on different branches of one `switch`
+- `one_of_not_exclusive`: list only nodes that can never run together (usually different branches of a `switch`); one alternative with `else` is fine
 - `switch_without_otherwise`: end the routes with an `otherwise` route
 - `too_complex`: split the pipeline or use fewer switches in a row
 - `too_large`: shorten it: fewer nodes, shorter text, smaller examples

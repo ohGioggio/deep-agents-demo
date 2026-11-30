@@ -30,7 +30,7 @@ code, and errors only show up at `/pipeline create`. The user wants:
    - a self-check list.
 3. **`/pipeline check --from FILE.json`:** it validates the file without saving it.
    - It runs the same checks as `create`, plus the current capabilities (e.g. `FILE_OUTPUT`).
-   - It prints each problem as `path: message (hint)`.
+   - It prints each problem as `path: message (hint) [code]` (no `(hint)` when there is none). `create` and `edit` use the same line.
    - On success it prints `OK: N nodes, R routes, model in M nodes, changes files in F`.
    - It stores nothing and asks for no approval.
 

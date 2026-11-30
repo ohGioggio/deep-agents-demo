@@ -11,7 +11,7 @@ from pathlib import Path
 
 from deep_agents_demo.features.pipelines.definition import canonical_json, parse_definition
 from deep_agents_demo.features.pipelines.values import InputError, bind_inputs
-from deep_agents_demo.features.pipelines.service import _line
+from deep_agents_demo.features.pipelines.service import format_diagnostic, format_ok
 from deep_agents_demo.features.pipelines.view import describe
 from deep_agents_demo.persistence.versioned_store import RevisionConflict
 
@@ -211,10 +211,9 @@ class PipelineCommands:
     def _check(self, cmd) -> None:
         result = self.runtime.pipelines.check(self._read(cmd.from_path))
         if result.diagnostics:
-            self.say("\n".join(_line(d) for d in result.diagnostics))
+            self.say("\n".join(format_diagnostic(d) for d in result.diagnostics))
             return
-        self.say(f"OK: {result.nodes} nodes, {result.routes} routes, model in {result.model} nodes, "
-                 f"changes files in {result.effects}")
+        self.say(format_ok(result))
 
     def _delete(self, cmd) -> None:
         if self.runtime.pipelines.get(cmd.name)[2]:  # KeyError if unknown

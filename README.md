@@ -844,7 +844,7 @@ It works like an n8n workflow:
 | `/pipeline show NAME [--revision N] [--json]` | inputs, nodes and routes in reading order, or the JSON |
 | `/pipeline create NAME --from FILE.json` | import a file: preview, then approve to save |
 | `/pipeline edit NAME --from FILE.json` | a new revision: diff, then approve |
-| `/pipeline check --from FILE.json` | validate a file without saving it |
+| `/pipeline check --from FILE.json` | validate a file without saving it; unlike `create` it also checks what this chat can do (capabilities); problems print as `path: message (hint) [code]` |
 | `/pipeline delete NAME` | retire it (`[y/N]`); history is kept and the name stays taken |
 | `/pipeline run NAME [key=value ...]` | run it in this chat |
 | `/pipeline runs [NAME]` | this chat's runs, newest first |
