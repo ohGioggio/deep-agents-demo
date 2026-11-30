@@ -70,4 +70,5 @@ def capabilities(settings) -> frozenset[str]:
 
 
 from . import data  # noqa: E402,F401
-from . import files  # noqa: E402,F401  (llm is added by a later task)
+from . import files  # noqa: E402,F401
+from . import llm  # noqa: E402,F401

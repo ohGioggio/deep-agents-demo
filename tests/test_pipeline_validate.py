@@ -53,6 +53,9 @@ class ValidateTest(unittest.TestCase):
     def test_triage_example_is_valid(self):
         self.assertEqual(validate(TRIAGE, catalog=CATALOG), [])
 
+    def test_real_catalog_validates_triage(self):
+        self.assertEqual(validate(TRIAGE), [])
+
     def test_accepts_a_json_string(self):
         self.assertEqual(validate(json.dumps(TRIAGE), catalog=CATALOG), [])
 
