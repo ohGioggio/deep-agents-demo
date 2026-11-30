@@ -200,13 +200,18 @@ def _parse_inputs(value: Any, diags: _Diags) -> dict[str, InputSpec]:
             diags.add("invalid_input_type", f"{path}.type", f"unknown input type {spec['type']!r}",
                       hint="one of: " + ", ".join(INPUT_TYPES))
             continue
-        out[name] = InputSpec(
-            name=name, type=spec["type"], required=bool(spec.get("required", False)),
+        if not _check_input_fields(path, spec, diags):
+            continue
+        item = InputSpec(
+            name=name, type=spec["type"], required=spec.get("required", False),
             default=spec.get("default", MISSING), minimum=spec.get("minimum"),
             maximum=spec.get("maximum"), min_length=spec.get("min_length"),
-            max_length=spec.get("max_length"), values=tuple(spec.get("values", ()) or ()),
+            max_length=spec.get("max_length"), values=tuple(spec.get("values", ())),
             items=spec.get("items"), max_items=spec.get("max_items"),
-            description=spec.get("description", "") or "")
+            description=spec.get("description", ""))
+        if item.default is not MISSING:
+            _check_default(path, item, diags)
+        out[name] = item
     return out
 
 
@@ -299,3 +304,49 @@ def _parse_control(value: Any, diags: _Diags):
                 else:
                     after.append((tuple(entry["from"]), entry["to"]))
     return start, nxt, tuple(after)
+
+
+def _is_int(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _check_input_fields(path: str, spec: dict, diags: _Diags) -> bool:
+    ok = True
+
+    def bad(key: str, want: str) -> None:
+        nonlocal ok
+        ok = False
+        diags.add("invalid_type", f"{path}.{key}", f"'{key}' must be {want}")
+
+    if "required" in spec and not isinstance(spec["required"], bool):
+        bad("required", "true or false")
+    if "description" in spec and not isinstance(spec["description"], str):
+        bad("description", "a string")
+    for key in ("minimum", "maximum"):
+        if key in spec and (isinstance(spec[key], bool) or not isinstance(spec[key], (int, float))):
+            bad(key, "a number")
+    for key in ("min_length", "max_length", "max_items"):
+        if key in spec and (not _is_int(spec[key]) or spec[key] < 0):
+            bad(key, "a non-negative integer")
+    if "values" in spec and not isinstance(spec["values"], list):
+        bad("values", "a list")
+    if spec["type"] == "enum" and not spec.get("values"):
+        ok = False
+        diags.add("missing_field", f"{path}.values", "an enum input needs 'values'")
+    if "items" in spec and spec["items"] not in ("string", "integer", "number", "boolean"):
+        bad("items", "one of string, integer, number, boolean")
+    if spec["type"] == "list" and "items" not in spec:
+        ok = False
+        diags.add("missing_field", f"{path}.items", "a list input needs 'items'")
+    return ok
+
+
+def _check_default(path: str, item: InputSpec, diags: _Diags) -> None:
+    from .values import InputError, check_input
+    if item.type == "file":
+        diags.add("invalid_default", f"{path}.default", "a file input cannot have a default")
+        return
+    try:
+        check_input(item, item.default)
+    except InputError as exc:
+        diags.add("invalid_default", f"{path}.default", str(exc))

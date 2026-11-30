@@ -75,6 +75,36 @@ class DefinitionTests(unittest.TestCase):
             diag = self._diag("{not json")
             self.assertEqual(diag[0].code, "invalid_json")
 
+    def test_input_fields_are_type_checked(self):
+        cases = [
+            ({"type": "enum", "values": 5}, "inputs.x.values"),
+            ({"type": "integer", "minimum": "a"}, "inputs.x.minimum"),
+            ({"type": "number", "maximum": True}, "inputs.x.maximum"),
+            ({"type": "string", "min_length": 1.5}, "inputs.x.min_length"),
+            ({"type": "string", "max_length": "9"}, "inputs.x.max_length"),
+            ({"type": "list", "items": "string", "max_items": "2"}, "inputs.x.max_items"),
+            ({"type": "string", "description": 3}, "inputs.x.description"),
+            ({"type": "string", "required": "yes"}, "inputs.x.required"),
+            ({"type": "list", "items": "date"}, "inputs.x.items"),
+        ]
+        for spec, path in cases:
+            with self.subTest(path):
+                diag = self._diag(_base(inputs={"x": spec}))
+                self.assertEqual((diag[0].code, diag[0].path), ("invalid_type", path))
+
+    def test_input_defaults_are_checked(self):
+        bad = [
+            {"type": "integer", "minimum": 0, "default": -1},
+            {"type": "enum", "values": ["a"], "default": "b"},
+            {"type": "file", "default": "a1"},
+            {"type": "list", "items": "string", "default": [1]},
+        ]
+        for spec in bad:
+            with self.subTest(spec):
+                diag = self._diag(_base(inputs={"x": spec}))
+                self.assertEqual((diag[0].code, diag[0].path), ("invalid_default", "inputs.x.default"))
+        parse_definition(_base(inputs={"x": {"type": "integer", "minimum": 0, "default": 0}}))
+
     def test_canonical_json_is_sorted_and_stable(self):
         text = canonical_json({"b": 1, "a": "é"})
         self.assertEqual(text, '{\n  "a": "é",\n  "b": 1\n}\n')

@@ -29,7 +29,7 @@ def _check_scalar(name: str, kind: str, value: Any) -> None:
         raise InputError(f"input '{name}' must be a {kind}, got {value!r}")
 
 
-def _check_input(spec: InputSpec, value: Any) -> None:
+def check_input(spec: InputSpec, value: Any) -> None:
     name, kind = spec.name, spec.type
     if kind in ("string", "file"):
         if not isinstance(value, str):
@@ -69,7 +69,7 @@ def bind_inputs(definition: Definition, given: dict) -> dict:
     bound: dict[str, Any] = {}
     for name, spec in definition.inputs.items():
         if name in given:
-            _check_input(spec, given[name])
+            check_input(spec, given[name])
             bound[name] = given[name]
         elif spec.default is not MISSING:
             bound[name] = copy.deepcopy(spec.default)
