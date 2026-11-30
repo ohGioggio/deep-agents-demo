@@ -10,6 +10,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from deep_agents_demo.core.quiet import install_quiet_at_exit
 from deep_agents_demo.models.events import FileEvent, StepFinished, StepStarted
 
 from .compile import compile_pipeline
@@ -26,6 +27,7 @@ ERROR_TEXT = 300
 # until they end, so two copies of a node never run at once.
 _ABANDONED: dict[tuple, list[threading.Thread]] = {}
 _ABANDONED_LOCK = threading.Lock()
+install_quiet_at_exit()  # a stopped node's late traceback at exit stays off the terminal
 LOST = {"code": "lost_lease", "message": "another process took this run over"}
 
 

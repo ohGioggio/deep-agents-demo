@@ -488,6 +488,21 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(len([e for e in self.sink.events if isinstance(e, FileEvent)]), 1)
         self.assertEqual(self.outputs.list("u", "c")[0].version, 1)
 
+    def test_the_late_shutdown_traceback_is_kept_quiet(self):
+        import logging
+        from deep_agents_demo.core.quiet import _QuietAtExit, install_quiet_at_exit
+        logger = logging.getLogger("concurrent.futures")
+        install_quiet_at_exit()
+        install_quiet_at_exit()
+        self.assertEqual(len([f for f in logger.filters if isinstance(f, _QuietAtExit)]), 1)
+
+        def record(error):
+            return logging.LogRecord("concurrent.futures", logging.ERROR, "f", 1, "x", None,
+                                     (type(error), error, None))
+        self.assertFalse(logger.filter(record(RuntimeError("cannot schedule new futures after shutdown"))))
+        self.assertTrue(logger.filter(record(RuntimeError("something else"))))
+        self.assertTrue(logger.filter(record(ValueError("new futures after shutdown"))))
+
     def test_merge_disjoint_refuses_a_duplicate(self):
         self.assertEqual(merge_disjoint({"a": 1}, {"b": 2}), {"a": 1, "b": 2})
         with self.assertRaises(ValueError):
