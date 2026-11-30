@@ -4,6 +4,7 @@ Each check returns the problem in words the agent can act on ("... is not valid
 JSON: ..."), or None. Images are checked by content, never by name; text must be
 UTF-8 and free of credentials (the same scanner as memory and skills).
 """
+import bisect
 import csv
 import html
 import io
@@ -33,13 +34,19 @@ MAX_SHEET_NAME = 64
 DESCRIBE_READ = 1024 * 1024  # the most of any ZIP entry that is ever inflated
 PART_READ = 8 * 1024 * 1024  # the most of one checked Office part (content types, relationships)
 MAX_CHECKED = 32 * 1024 * 1024  # all an Office file's checked parts together
-MAX_PDF_INFLATED = 256 * 1024 * 1024  # all a PDF's Flate streams together, inflated to be checked
-MAX_PDF_STREAM = 64 * 1024 * 1024  # one stream inflated (each layer)
-MAX_PDF_LAYERS = 3  # Flate on Flate: how deep a stream is inflated
+MAX_PDF_INFLATED = 256 * 1024 * 1024  # all a PDF's object streams together, inflated to be checked
+MAX_PDF_STREAM = 64 * 1024 * 1024  # one object stream inflated
 MAX_PDF_TOKENS = 4_000_000  # tokens outside streams: past this a PDF is too complex to check
-# PDF actions that run something or reach another machine (a //host path leaks the Windows
-# login hash, as an Office link does). Matched as whole names, #xx escapes undone.
-PDF_ACTIONS = {b"JavaScript", b"JS", b"Launch", b"GoToR", b"GoToE", b"SubmitForm", b"ImportData"}
+MAX_PDF_STREAMS = 500_000  # "stream" keywords anywhere in the bytes
+# PDF names that run something or reach another machine (a //host path leaks the Windows
+# login hash, as an Office link does): action types, a script, an XFA form (its scripts run
+# on open). Matched as whole names, #xx escapes undone.
+#
+# The PDF check is best effort: a blocklist over a format this flexible can't be complete
+# (a reader may also decode filters or encryption this check doesn't). It refuses what the
+# PDFs an agent makes (reportlab, matplotlib, LibreOffice) never contain.
+PDF_ACTIONS = {b"JavaScript", b"JS", b"Launch", b"GoToR", b"GoToE", b"SubmitForm", b"ImportData",
+               b"Rendition", b"XFA"}
 _PDF_ESCAPE = re.compile(rb"#([0-9A-Fa-f]{2})")
 # The PDF tokens that matter, outside strings: a comment, << or >>, a hex string, a name,
 # the start of a literal string (read by _skip_string), [ or ], and the keywords obj and
@@ -47,12 +54,20 @@ _PDF_ESCAPE = re.compile(rb"#([0-9A-Fa-f]{2})")
 _PDF_TOKEN = re.compile(rb"%[^\r\n]*|<<|>>|<[^<>]*>|/[^\x00\t\n\f\r /<>\[\]()%{}]*|\(|[\[\]]|"
                         rb"(?<![A-Za-z])(?:obj|stream)(?![A-Za-z])")
 _PDF_STRING_PART = re.compile(rb"[()\\]")
-# An action dictionary's "/S /JavaScript" (or another action) anywhere in the bytes: readers
-# reach objects through the xref offsets, so one can sit where a front-to-back read sees
-# stream data. Comments may stand between the two names; quantifiers are possessive.
-_PDF_ACTION_RAW = re.compile(rb"/S(?:[\x00\t\n\f\r ]++|%[^\r\n]*+)*+/(?:" + b"|".join(sorted(PDF_ACTIONS))
-                             + rb")(?![^\x00\t\n\f\r /<>\[\]()%{}])")
+# Anywhere in the bytes (readers reach objects through the xref offsets, so one can sit
+# where a front-to-back read sees stream data or nothing): an action type that runs
+# something; an action type written unusually (a comment after /S, or an indirect /S),
+# which no generator does; a /JS script; an /XFA form. Linear: possessive, no nesting.
+_WS = rb"[\x00\t\n\f\r ]"
+_NAME_END = rb"(?![^\x00\t\n\f\r /<>\[\]()%{}])"
+_REFERENCE = rb"\d++" + _WS + rb"++\d++" + _WS + rb"++R"
+_PDF_ACTION_RAW = re.compile(
+    rb"/S" + _WS + rb"*+(?:/(?:" + b"|".join(sorted(PDF_ACTIONS)) + rb")" + _NAME_END + rb"|%|" + _REFERENCE + rb")"
+    rb"|/JS" + _WS + rb"*+(?:[(<]|" + _REFERENCE + rb")|/XFA" + _NAME_END)
 _PDF_ANY_STREAM = re.compile(rb"stream\r?\n")
+_PDF_OBJECT_STREAM = re.compile(rb"/(?:ObjStm|First)" + _NAME_END)  # /N and /First make one
+_PDF_PLAIN_FLATE = re.compile(rb"/Filter" + _WS + rb"*+(?:/FlateDecode" + _NAME_END + rb"|\[" + _WS
+                              + rb"*+/FlateDecode" + _WS + rb"*+\])")
 # the file a ZIP must hold to be this kind of Office file, and what to call it
 OFFICE = {"docx": ("word/document.xml", "a Word document"),
           "xlsx": ("xl/workbook.xml", "an Excel workbook"),
@@ -289,7 +304,7 @@ class _PdfScan:
         if end < 0:
             raise _PdfProblem("can't be read as a PDF (a stream never ends)")
         start = at + (2 if data[at:at + 2] == b"\r\n" else 1 if data[at:at + 1] in (b"\n", b"\r") else 0)
-        if b"/ObjStm" in dictionary:
+        if b"/ObjStm" in dictionary or b"/First" in dictionary:
             self.scan(self._inflate(dictionary, memoryview(data)[start:end]), streams=False)
         return end + len(b"endstream")
 
@@ -322,33 +337,44 @@ class _PdfScan:
                 return None
         self.inflated += len(content)
         if len(content) > limit:
-            raise _PdfProblem(f"is too large to check (its streams inflate to over {_size(limit)})")
+            what = (f"one is over {_size(MAX_PDF_STREAM)}" if limit == MAX_PDF_STREAM
+                    else f"together they are over {_size(MAX_PDF_INFLATED)}")
+            raise _PdfProblem(f"is too large to check (its object streams inflate too far: {what})")
         return bytes(content) if content else None
 
     def raw(self, data: bytes) -> None:
-        """The second read: "/S /<action>" anywhere in the bytes and in every stream that
-        inflates as Flate (Flate on Flate too), since a reader may reach an object through
-        the xref where the first read saw stream data or no object at all."""
+        """The second read, for what a reader may reach through the xref where the first read
+        saw stream data or no object at all: the actions in ``_PDF_ACTION_RAW`` anywhere in
+        the bytes, and inside every object stream found by its dictionary's /ObjStm or /First
+        (it must be plain Flate or unfiltered). Other streams (images, fonts) are not inflated."""
         self._match(data)
-        for found in _PDF_ANY_STREAM.finditer(data):
-            head = data[found.end():found.end() + 2]
-            if len(head) < 2 or head[0] & 0x0F != 8 or (head[0] << 8 | head[1]) % 31:
-                continue  # not a zlib header: nothing to inflate
-            end = data.find(b"endstream", found.end())
-            layer = memoryview(data)[found.end():len(data) if end < 0 else end]
-            for _ in range(MAX_PDF_LAYERS):
-                layer = self._flate(layer)
-                if layer is None:
-                    break
-                self._match(layer)
+        starts = [found.end() for found in _PDF_ANY_STREAM.finditer(data)]
+        if len(starts) > MAX_PDF_STREAMS:
+            raise _PdfProblem("is too complex to check (too many streams)")
+        ends = [found.start() for found in re.finditer(rb"endstream", data)]
+        for start in starts:
+            window = data[max(0, start - 1024):start]
+            head = _unescape(window[window.rfind(b"obj") + 3:] if b"obj" in window else window)
+            if not _PDF_OBJECT_STREAM.search(head):
+                continue
+            if b"/Filter" not in head:
+                continue  # unfiltered: its bytes were matched with the whole file
+            if (head.count(b"/Filter") > 1 or b"/DecodeParms" in head or b"/DP" in head
+                    or not _PDF_PLAIN_FLATE.search(head)):
+                raise _PdfProblem("has an object stream it can't check (only plain /FlateDecode is read)")
+            after = bisect.bisect_left(ends, start)
+            content = self._flate(memoryview(data)[start:ends[after] if after < len(ends) else len(data)],
+                                  strict=True)
+            if content is None:
+                raise _PdfProblem("has an object stream it can't check (it is damaged)")
+            self._match(content)
 
     @staticmethod
     def _match(data) -> None:
         found = _PDF_ACTION_RAW.search(_unescape(bytes(data)))
         if found:
-            action = found.group().rsplit(b"/", 1)[-1].decode("latin-1")
-            raise _PdfProblem(f"contains scripts, launch or remote actions (/S /{action}); "
-                              "build the PDF without them")
+            raise _PdfProblem(f"contains scripts, launch or remote actions "
+                              f"({found.group()[:40].decode('latin-1')!r}); build the PDF without them")
 
 
 def _check_pdf(name: str, data: bytes) -> str | None:

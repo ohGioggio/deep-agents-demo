@@ -310,9 +310,43 @@ class BinaryFileTests(unittest.TestCase):
         twice = zlib.compress(zlib.compress(b"2 0 <</S %c\n/J#61vaScript /JS(x)>>"))
         double = b"4 0 obj<</N 1/First 4/Filter[/FlateDecode/FlateDecode]>>stream\n" + twice + b"\nendstream endobj\n"
         for label, body in {"inside a stream": inside, "after a stray stream": stray,
-                            "untyped object stream": untyped, "compressed twice": double}.items():
+                            "untyped object stream": untyped}.items():
             with self.subTest(label):
                 self.assertRefused("a.pdf", PDF.replace(b"%%EOF", body + b"%%EOF"), "scripts, launch or remote actions")
+        self.assertRefused("a.pdf", PDF.replace(b"%%EOF", double + b"%%EOF"), "object stream it can't check")
+
+    def test_more_hidden_pdf_scripts_are_refused(self):
+        hidden = {
+            "a rendition with a script": b"stream\n2 0 obj<</S/Rendition/JS(app.alert(1))>>endobj\nendstream\n",
+            "an indirect action type": b"stream\n2 0 obj<</S 9 0 R>>endobj 9 0 obj/JavaScript endobj\nendstream\n",
+            "an xfa form": b"1 0 obj<</AcroForm<</XFA 7 0 R>>>>endobj\n",
+            "a comment after /S": b"stream\n2 0 obj<</S%c\n/JavaScript/JS 3 0 R>>endobj\nendstream\n",
+        }
+        for label, body in hidden.items():
+            with self.subTest(label):
+                self.assertRefused("a.pdf", PDF.replace(b"%%EOF", body + b"%%EOF"), "scripts, launch or remote actions")
+        packed = b"2 0 <</S/Launch/F(cmd.exe)>>".hex().encode() + b">"
+        untyped = b"4 0 obj<</N 1/First 4/Filter/ASCIIHexDecode>>stream\n" + packed + b"\nendstream endobj\n"
+        for body in (untyped, b"stream\n" + untyped + b"endstream\n"):
+            with self.subTest(body=body[:20]):
+                self.assertRefused("a.pdf", PDF.replace(b"%%EOF", body + b"%%EOF"), "object stream")
+
+    def test_hostile_pdfs_are_checked_quickly(self):
+        import time
+        for data in (b"%PDF-1.4\n%" + b"/S%" * 300_000,
+                     b"%PDF-1.4\n1 0 obj<</Length 9>>stream\n" + (b"stream\n\x78\x9c" + b"A" * 50) * 100_000 + b"\nendstream",
+                     b"%PDF-1.4\n" + b"/First stream\n\x78\x9c" * 200_000):
+            started = time.monotonic()
+            validate("a.pdf", data)
+            self.assertLess(time.monotonic() - started, 5)
+
+    def test_pdfs_with_large_images_pass(self):
+        import zlib
+        image = zlib.compress(bytes(4000 * 3000 * 3))
+        objects = b"".join(b"%d 0 obj<</Type/XObject/Subtype/Image/Width 4000/Height 3000/ColorSpace/DeviceRGB"
+                           b"/BitsPerComponent 8/Filter/FlateDecode/Length %d>>stream\n" % (i, len(image))
+                           + image + b"\nendstream endobj\n" for i in range(10, 18))
+        self.assertIsNone(validate("a.pdf", PDF.replace(b"%%EOF", objects + b"%%EOF")))
 
     def test_only_the_objects_own_filter_counts(self):
         import zlib
