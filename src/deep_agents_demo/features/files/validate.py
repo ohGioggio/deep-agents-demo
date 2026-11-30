@@ -30,6 +30,7 @@ BINARY_LIMIT = 50 * 1024 * 1024
 MAX_PARTS = 10_000  # entries in an Office ZIP
 MAX_DIRECTORY = 4 * 1024 * 1024  # bytes of an Office ZIP's central directory
 MAX_SHEETS_SHOWN = 20
+OUTSIDE_LINK = "links to an outside file"  # in the refusal; send_file removes what it can
 MAX_SHEET_NAME = 64
 DESCRIBE_READ = 1024 * 1024  # the most of any ZIP entry that is ever inflated
 PART_READ = 8 * 1024 * 1024  # the most of one checked Office part (content types, relationships)
@@ -224,7 +225,7 @@ def _check_parts(name: str, archive: zipfile.ZipFile, names: list) -> str | None
                 # Word fetches a remote template (or a linked image, a frame...) as soon as
                 # the file opens, which can leak the Windows login hash. Hyperlinks are
                 # external too, but they are only followed when clicked.
-                return (f"{name} links to an outside file that opens with it (in {entry}); "
+                return (f"{name} {OUTSIDE_LINK} that opens with it (in {entry}); "
                         "remove the attached template or linked file")
     return None
 

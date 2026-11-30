@@ -553,7 +553,8 @@ class SendFileTests(FilesBase):
         from unittest.mock import patch
         self.store.save("alice", "parks", "r.docx", b"0123456789")
         (self.workspace / "r.docx").write_bytes(b"0123456789AB")
-        with patch("deep_agents_demo.features.files.feature.validate", return_value=None):
+        with patch("deep_agents_demo.features.files.feature.validate", return_value=None), \
+                patch("deep_agents_demo.features.files.feature.strip_outside_fields", side_effect=lambda d: (d, [])):
             [message] = self.run_turn(call("send_file", {"path": "/r.docx"}, "s1"))
         self.assertEqual(json.loads(message.content)["changes"], "changed from v1: binary: 10 → 12 bytes")
 

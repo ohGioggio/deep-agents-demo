@@ -16,7 +16,8 @@ from langchain.tools import ToolRuntime, tool
 from langchain_core.messages import SystemMessage
 
 from deep_agents_demo.core.feature import Feature
-from deep_agents_demo.features.files.validate import BINARY_KINDS, clean_name, describe, validate
+from deep_agents_demo.features.files.fields import strip_outside_fields
+from deep_agents_demo.features.files.validate import BINARY_KINDS, OUTSIDE_LINK, clean_name, describe, validate
 from deep_agents_demo.models.media import IMAGE_KINDS
 from deep_agents_demo.persistence.outputs import OutputFile, OutputStore, binary_summary, change_summary
 
@@ -78,16 +79,30 @@ def make_send_file(backend, outputs: OutputStore, user: str, chat_of: Callable[[
                     return (f"{why} Use the absolute path you wrote the file to (it starts "
                             "with /), then send it again."), None
                 return f"{why} Write the file first (write_file), then send it.", None
-            problem = validate(name, found.content)
+            content = found.content
+            problem, removed = validate(name, content), []
+            # A Word file's fields and picture links that load an outside file come out (what
+            # they last showed stays), then the file is checked again.
+            if name.endswith(".docx") and (problem is None or OUTSIDE_LINK in problem):
+                try:
+                    content, removed = strip_outside_fields(content)
+                except ValueError as error:
+                    return f"Not sent: {name} can't be checked for outside links ({error}).", None
+                if removed:
+                    problem = validate(name, content)
             if problem:
                 return f"Not sent: {problem}.", None
-            details = describe(name, found.content)  # before saving: a failure here saves nothing
-            saved = outputs.save(user, chat, name, found.content, caption.strip()[:300])
+            details = describe(name, content)  # before saving: a failure here saves nothing
+            saved = outputs.save(user, chat, name, content, caption.strip()[:300])
         except Exception as error:  # a sandbox error, a locked file...: tell the agent, keep the chat
             return f"Not sent: {type(error).__name__}: {error}", None
         result = {"name": saved.name, "version": saved.version, "bytes": saved.bytes,
                   "kind": saved.kind, "details": details}
-        changes = _changes(outputs, user, chat, saved, found.content)
+        if removed:
+            result["removed"] = (f"{len(removed)} link{'' if len(removed) == 1 else 's'} to content outside "
+                                 f"the file ({', '.join(dict.fromkeys(removed))}); the document keeps what "
+                                 "they last showed")
+        changes = _changes(outputs, user, chat, saved, content)
         if changes:
             result["changes"] = changes
         return json.dumps(result), {"saved": True, **saved.to_dict()}
