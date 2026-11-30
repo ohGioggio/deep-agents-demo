@@ -298,6 +298,43 @@ class BinaryFileTests(unittest.TestCase):
         self.assertRefused("a.pdf", objstm(b"/Type /ObjStm /Filter /FlateDecode", b"not zlib"), "object stream")
         self.assertIsNone(validate("a.pdf", objstm(b"/Type /ObjStm /Filter /FlateDecode", zlib.compress(b"1 0 <<>>"))))
 
+    def test_pdf_actions_hidden_where_only_the_xref_finds_them_are_refused(self):
+        """Readers reach objects through the xref offsets, so an action object can sit inside
+        another stream's data, after a stray "stream" keyword, or in an untyped object stream."""
+        import zlib
+        action = b"2 0 obj<</S/JavaScript/JS(app.alert(1))>>endobj\n"
+        inside = b"4 0 obj<</Length 60>>stream\n" + action + b"endstream endobj\n"
+        stray = b"stream\n" + action + b"endstream\n"
+        packed = zlib.compress(b"2 0 <</S /Launch /F (cmd.exe)>>")
+        untyped = b"4 0 obj<</N 1/First 4/Filter/FlateDecode>>stream\n" + packed + b"\nendstream endobj\n"
+        twice = zlib.compress(zlib.compress(b"2 0 <</S %c\n/J#61vaScript /JS(x)>>"))
+        double = b"4 0 obj<</N 1/First 4/Filter[/FlateDecode/FlateDecode]>>stream\n" + twice + b"\nendstream endobj\n"
+        for label, body in {"inside a stream": inside, "after a stray stream": stray,
+                            "untyped object stream": untyped, "compressed twice": double}.items():
+            with self.subTest(label):
+                self.assertRefused("a.pdf", PDF.replace(b"%%EOF", body + b"%%EOF"), "scripts, launch or remote actions")
+
+    def test_only_the_objects_own_filter_counts(self):
+        import zlib
+        twice = zlib.compress(zlib.compress(b"1 0 <<>>"))
+        dictionary = b"<</X<</Filter/FlateDecode>>/Type/ObjStm/N 1/First 4/Filter[/FlateDecode/FlateDecode]>>"
+        body = b"4 0 obj" + dictionary + b"stream\n" + twice + b"\nendstream endobj\n"
+        self.assertRefused("a.pdf", PDF.replace(b"%%EOF", body + b"%%EOF"), "object stream")
+        repeated = b"4 0 obj<</Type/ObjStm/Filter/FlateDecode/Filter/FlateDecode>>stream\n" + zlib.compress(b"1 0 <<>>")
+        self.assertRefused("a.pdf", PDF.replace(b"%%EOF", repeated + b"\nendstream endobj\n%%EOF"), "object stream")
+
+    def test_a_pdf_with_many_links_passes(self):
+        link = b"%d 0 obj<</Type/Annot/Subtype/Link/A<</S/URI/URI(https://example.com/%d)>>>>endobj\n"
+        body = b"".join(link % (i, i) for i in range(10, 150_010))
+        self.assertIsNone(validate("a.pdf", PDF.replace(b"%%EOF", body + b"%%EOF")))
+
+    def test_a_prefixed_relationship_attribute_is_refused(self):
+        rels = ('<Relationships xmlns:p="http://schemas.openxmlformats.org/package/2006/relationships">'
+                '<Relationship Id="r1" Type="x/attachedTemplate" Target="file://h/s/t.dotm" '
+                'p:TargetMode="External"/></Relationships>')
+        self.assertRefused("a.docx", zipped("[Content_Types].xml", "word/document.xml",
+                                            ("word/_rels/settings.xml.rels", rels)), "links to an outside file")
+
     def test_ordinary_pdfs_that_mention_javascript_pass(self):
         def pdf(body):
             return b"%PDF-1.4\n1 0 obj<</Type /Catalog " + body + b">>endobj\n%%EOF"

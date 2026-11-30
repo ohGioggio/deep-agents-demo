@@ -33,17 +33,26 @@ MAX_SHEET_NAME = 64
 DESCRIBE_READ = 1024 * 1024  # the most of any ZIP entry that is ever inflated
 PART_READ = 8 * 1024 * 1024  # the most of one checked Office part (content types, relationships)
 MAX_CHECKED = 32 * 1024 * 1024  # all an Office file's checked parts together
-MAX_PDF_INFLATED = 32 * 1024 * 1024  # all a PDF's object streams together, inflated to be checked
-MAX_PDF_TOKENS = 2_000_000  # tokens outside streams: past this a PDF is too complex to check
+MAX_PDF_INFLATED = 256 * 1024 * 1024  # all a PDF's Flate streams together, inflated to be checked
+MAX_PDF_STREAM = 64 * 1024 * 1024  # one stream inflated (each layer)
+MAX_PDF_LAYERS = 3  # Flate on Flate: how deep a stream is inflated
+MAX_PDF_TOKENS = 4_000_000  # tokens outside streams: past this a PDF is too complex to check
 # PDF actions that run something or reach another machine (a //host path leaks the Windows
 # login hash, as an Office link does). Matched as whole names, #xx escapes undone.
 PDF_ACTIONS = {b"JavaScript", b"JS", b"Launch", b"GoToR", b"GoToE", b"SubmitForm", b"ImportData"}
 _PDF_ESCAPE = re.compile(rb"#([0-9A-Fa-f]{2})")
-# One PDF token outside strings: a comment, << or >>, a hex string, a name, a keyword or
-# number, a run of other bytes, or the start of a literal string (read by _skip_string).
-_PDF_TOKEN = re.compile(rb"%[^\r\n]*|<<|>>|<[^<>]*>|/[^\x00\t\n\f\r /<>\[\]()%{}]*|[A-Za-z]+|"
-                        rb"[^%<>/()A-Za-z]+|\(|.", re.DOTALL)
+# The PDF tokens that matter, outside strings: a comment, << or >>, a hex string, a name,
+# the start of a literal string (read by _skip_string), [ or ], and the keywords obj and
+# stream. Everything else (numbers, other keywords, spaces) is skipped by the regex itself.
+_PDF_TOKEN = re.compile(rb"%[^\r\n]*|<<|>>|<[^<>]*>|/[^\x00\t\n\f\r /<>\[\]()%{}]*|\(|[\[\]]|"
+                        rb"(?<![A-Za-z])(?:obj|stream)(?![A-Za-z])")
 _PDF_STRING_PART = re.compile(rb"[()\\]")
+# An action dictionary's "/S /JavaScript" (or another action) anywhere in the bytes: readers
+# reach objects through the xref offsets, so one can sit where a front-to-back read sees
+# stream data. Comments may stand between the two names; quantifiers are possessive.
+_PDF_ACTION_RAW = re.compile(rb"/S(?:[\x00\t\n\f\r ]++|%[^\r\n]*+)*+/(?:" + b"|".join(sorted(PDF_ACTIONS))
+                             + rb")(?![^\x00\t\n\f\r /<>\[\]()%{}])")
+_PDF_ANY_STREAM = re.compile(rb"stream\r?\n")
 # the file a ZIP must hold to be this kind of Office file, and what to call it
 OFFICE = {"docx": ("word/document.xml", "a Word document"),
           "xlsx": ("xl/workbook.xml", "an Excel workbook"),
@@ -190,9 +199,13 @@ def _check_parts(name: str, archive: zipfile.ZipFile, names: list) -> str | None
                 return f"{name} is macro-enabled (its content types declare macros); build the file without macros"
             continue
         for tag, attributes in elements:
-            external = attributes.get("TargetMode", "Internal") != "Internal"
-            kind = attributes.get("Type", "").rstrip("/").rsplit("/", 1)[-1]
-            if tag == "Relationship" and external and kind != "hyperlink":
+            # By local name: a prefixed TargetMode or Type counts as much as a plain one.
+            values = {}
+            for key, value in attributes.items():
+                values.setdefault(key.rsplit(" ", 1)[-1], []).append(value)
+            external = any(mode != "Internal" for mode in values.get("TargetMode", []))
+            kinds = {kind.rstrip("/").rsplit("/", 1)[-1] for kind in values.get("Type", [])}
+            if tag == "Relationship" and external and kinds != {"hyperlink"}:
                 # Word fetches a remote template (or a linked image, a frame...) as soon as
                 # the file opens, which can leak the Windows login hash. Hyperlinks are
                 # external too, but they are only followed when clicked.
@@ -234,33 +247,41 @@ class _PdfScan:
         self.inflated = 0
 
     def scan(self, data: bytes, streams: bool = True) -> None:
-        at, dictionary = 0, []  # the significant tokens since the last "obj"
-        while at < len(data):
-            token = _PDF_TOKEN.match(data, at)
-            at, text = token.end(), token.group()
-            self.tokens += 1
-            if self.tokens > MAX_PDF_TOKENS:
-                raise _PdfProblem("is too complex to check (too many objects)")
-            if text.startswith(b"%") or text.startswith(b"<") and text != b"<<":
-                continue  # a comment or a hex string
-            if text == b"(":
-                at = _skip_string(data, at)
-                continue
-            if text.startswith(b"/"):
-                text = b"/" + _unescape(text[1:])
-                if text[1:] in PDF_ACTIONS:
-                    raise _PdfProblem(f"contains scripts, launch or remote actions ({text.decode('latin-1')}); "
-                                      "build the PDF without them")
-            text = text.strip()
-            if not text:
-                continue
-            if text == b"obj":
-                dictionary = []
-            elif text == b"stream" and streams:
-                at = self._stream(data, at, dictionary)
-                dictionary = []
-            else:
-                dictionary.append(text)
+        # The object's own dictionary: its top-level tokens since the last "obj" (a nested
+        # dictionary's /Filter or /Type is not the stream's).
+        dictionary, depth, at = [], 0, 0
+        while at is not None:
+            start, at = at, None  # set again when a string or a stream is jumped over
+            for token in _PDF_TOKEN.finditer(data, start):
+                text = token.group()
+                self.tokens += 1
+                if self.tokens > MAX_PDF_TOKENS:
+                    raise _PdfProblem("is too complex to check (too many objects)")
+                first = text[0]
+                if first == 0x25 or first == 0x3C and text != b"<<":  # % a comment, < a hex string
+                    continue
+                if first == 0x28:  # (
+                    at = _skip_string(data, token.end())
+                    break
+                if first == 0x2F:  # /
+                    if b"#" in text:
+                        text = b"/" + _unescape(text[1:])
+                    if text[1:] in PDF_ACTIONS:
+                        raise _PdfProblem(f"contains scripts, launch or remote actions ({text.decode('latin-1')}); "
+                                          "build the PDF without them")
+                if text == b"obj":
+                    dictionary, depth = [], 0
+                elif text == b"stream":
+                    if streams:
+                        at = self._stream(data, token.end(), dictionary)
+                        dictionary, depth = [], 0
+                        break
+                elif text == b"<<":
+                    depth += 1
+                elif text == b">>":
+                    depth = max(depth - 1, 0)
+                elif depth <= 1:
+                    dictionary.append(text)
 
     def _stream(self, data: bytes, at: int, dictionary: list) -> int:
         """Past the stream that starts at ``at``; an object stream's content is read too."""
@@ -274,29 +295,68 @@ class _PdfScan:
 
     def _inflate(self, dictionary: list, body) -> bytes:
         unsupported = _PdfProblem("has an object stream it can't check (only plain /FlateDecode is read)")
-        if b"/DecodeParms" in dictionary or b"/DP" in dictionary:
+        if b"/DecodeParms" in dictionary or b"/DP" in dictionary or dictionary.count(b"/Filter") > 1:
             raise unsupported
         if b"/Filter" not in dictionary:
             return bytes(body)
         after = dictionary[dictionary.index(b"/Filter") + 1:]
         if after[:1] != [b"/FlateDecode"] and after[:3] != [b"[", b"/FlateDecode", b"]"]:
             raise unsupported
-        left = MAX_PDF_INFLATED - self.inflated
-        try:
-            inflater = zlib.decompressobj()
-            content = inflater.decompress(body, left + 1)
-        except zlib.error:
-            raise _PdfProblem("has an object stream it can't check (it is damaged)") from None
-        self.inflated += len(content)
-        if self.inflated > MAX_PDF_INFLATED:
-            raise _PdfProblem(f"is too large to check (its object streams inflate to over {_size(MAX_PDF_INFLATED)})")
+        content = self._flate(body, strict=True)
+        if content is None:
+            raise _PdfProblem("has an object stream it can't check (it is damaged)")
         return content
+
+    def _flate(self, body, strict: bool = False) -> bytes | None:
+        """``body`` inflated, within the limits. A damaged stream gives what inflated before
+        the damage (readers show that much too), or None when strict or when nothing did."""
+        limit = min(MAX_PDF_STREAM, MAX_PDF_INFLATED - self.inflated)
+        inflater, content = zlib.decompressobj(), bytearray()
+        try:
+            for start in range(0, len(body), 1 << 16):  # max_length stops it once past the limit
+                content += inflater.decompress(body[start:start + (1 << 16)], limit + 1 - len(content))
+                if len(content) > limit or inflater.eof:
+                    break
+        except zlib.error:
+            if strict:
+                return None
+        self.inflated += len(content)
+        if len(content) > limit:
+            raise _PdfProblem(f"is too large to check (its streams inflate to over {_size(limit)})")
+        return bytes(content) if content else None
+
+    def raw(self, data: bytes) -> None:
+        """The second read: "/S /<action>" anywhere in the bytes and in every stream that
+        inflates as Flate (Flate on Flate too), since a reader may reach an object through
+        the xref where the first read saw stream data or no object at all."""
+        self._match(data)
+        for found in _PDF_ANY_STREAM.finditer(data):
+            head = data[found.end():found.end() + 2]
+            if len(head) < 2 or head[0] & 0x0F != 8 or (head[0] << 8 | head[1]) % 31:
+                continue  # not a zlib header: nothing to inflate
+            end = data.find(b"endstream", found.end())
+            layer = memoryview(data)[found.end():len(data) if end < 0 else end]
+            for _ in range(MAX_PDF_LAYERS):
+                layer = self._flate(layer)
+                if layer is None:
+                    break
+                self._match(layer)
+
+    @staticmethod
+    def _match(data) -> None:
+        found = _PDF_ACTION_RAW.search(_unescape(bytes(data)))
+        if found:
+            action = found.group().rsplit(b"/", 1)[-1].decode("latin-1")
+            raise _PdfProblem(f"contains scripts, launch or remote actions (/S /{action}); "
+                              "build the PDF without them")
 
 
 def _check_pdf(name: str, data: bytes) -> str | None:
     """Refuse scripts, launch actions and actions that reach another machine."""
     try:
-        _PdfScan().scan(data)
+        scan = _PdfScan()
+        scan.scan(data)
+        scan.raw(data)
     except _PdfProblem as problem:
         return f"{name} {problem}"
     return None
