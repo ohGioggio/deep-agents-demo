@@ -216,10 +216,14 @@ class OutputStore:
             used = next((r for r in index if key is not None and r.get("key") == key), None)
             if used is not None:
                 kept_copy = folder / ".versions" / f"{used['name']}.v{used['version']}"
-                if used["name"] == name and kept_copy.is_file() and                         hashlib.sha256(kept_copy.read_bytes()).digest() == hashlib.sha256(data).digest():
+                label = f"{used['name']} v{used['version']}"
+                if not kept_copy.is_file():
+                    raise ValueError(f"The delivery key {key!r} was used for {label}, "
+                                     "but that saved version is missing.")
+                if used["name"] == name and kept_copy.read_bytes() == data:
                     return self._file(folder, used)
                 raise ValueError(f"The delivery key {key!r} was already used for "
-                                 f"{used['name']} v{used['version']} with other content or another name.")
+                                 f"{label} with other content or another name.")
             version = 1 + max((r["version"] for r in index if r["name"] == name), default=0)
             kept = folder / ".versions" / f"{name}.v{version}"
             _write(kept, data)
@@ -228,18 +232,22 @@ class OutputStore:
             except BaseException:  # e.g. the latest copy is open in another program
                 kept.unlink(missing_ok=True)
                 raise
-            if key is not None:
-                try:
-                    _write(Path(f"{kept}.key"), key.encode("utf-8"))
-                except BaseException:
-                    kept.unlink(missing_ok=True)
-                    raise
+            sidecar = Path(f"{kept}.key")
             record = {"name": name, "version": version, "bytes": len(data),
                       "kind": Path(name).suffix.lstrip(".").lower(), "caption": _one_line(caption),
                       "saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
-            if key is not None:
-                record["key"] = key
-            _write(folder / INDEX, json.dumps(index + [record], indent=2).encode("utf-8"))
+            try:
+                # The sidecar always says what this save says (a stale one must not outlive it).
+                if key is None:
+                    sidecar.unlink(missing_ok=True)
+                else:
+                    _write(sidecar, key.encode("utf-8"))
+                    record["key"] = key
+                _write(folder / INDEX, json.dumps(index + [record], indent=2).encode("utf-8"))
+            except BaseException:
+                kept.unlink(missing_ok=True)
+                sidecar.unlink(missing_ok=True)
+                raise
             self._own(folder.parent, user)
             self._own(folder, chat)
             return self._file(folder, record)

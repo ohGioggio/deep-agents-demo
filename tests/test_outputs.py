@@ -275,6 +275,42 @@ class DeliveryKeyTests(unittest.TestCase):
         self.store.rename_thread("u", "c", "d")
         self.assertEqual(self.store.save("u", "d", "a.md", b"one", key="r1").version, 1)
 
+    def test_keyless_save_removes_a_stale_sidecar(self):
+        folder = self.store.folder("u", "c")
+        (folder / ".versions").mkdir(parents=True)
+        (folder / ".versions" / "a.md.v1.key").write_text("dead", encoding="utf-8")
+        self.store.save("u", "c", "a.md", b"one")
+        (folder / ".index.json").write_text("garbage", encoding="utf-8")
+        index = self.store._index(folder)
+        self.assertEqual([r.get("key") for r in index], [None])
+
+    def test_failed_index_write_removes_the_sidecar(self):
+        from deep_agents_demo.persistence import outputs
+        real = outputs._write
+
+        def write(target, data):
+            if Path(target).name == ".index.json":
+                raise OSError("disk full")
+            real(target, data)
+        with patch.object(outputs, "_write", side_effect=write), self.assertRaises(OSError):
+            self.store.save("u", "c", "a.md", b"one", key="r1")
+        versions = self.store.folder("u", "c") / ".versions"
+        self.assertEqual(sorted(p.name for p in versions.iterdir()), [])
+
+    def test_invalid_sidecar_text_is_ignored_by_rebuild(self):
+        self.store.save("u", "c", "a.md", b"one", key="r1")
+        folder = self.store.folder("u", "c")
+        (folder / ".versions" / "a.md.v1.key").write_text("not a key!", encoding="utf-8")
+        (folder / ".index.json").write_text("garbage", encoding="utf-8")
+        self.assertEqual([r.get("key") for r in self.store._index(folder)], [None])
+
+    def test_missing_saved_version_is_reported(self):
+        self.store.save("u", "c", "a.md", b"one", key="r1")
+        (self.store.folder("u", "c") / ".versions" / "a.md.v1").unlink()
+        with self.assertRaises(ValueError) as caught:
+            self.store.save("u", "c", "a.md", b"one", key="r1")
+        self.assertIn("missing", str(caught.exception))
+
     def test_concurrent_same_key(self):
         import threading
         results = []
