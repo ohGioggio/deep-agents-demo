@@ -1,6 +1,7 @@
 """Specialist-only tools: Feature.only_for gives tools and prompt to named agents alone."""
 import unittest
 
+from deep_agents_demo.core import assembly
 from deep_agents_demo.core.assembly import _assemble, system_prompt
 from deep_agents_demo.core.feature import Feature
 from deep_agents_demo.core.middleware import ToolAccess
@@ -23,7 +24,8 @@ NAME = tool_name(special_tool)
 
 def build(*, editor_tools=None, read_only=False, disallowed=(), disabled=(), only_for=("editor",), approvals=()):
     feature = Feature("docs", prompt="DOCS", tools=(special_tool,), only_for=only_for, approvals=approvals)
-    agents = [AgentDefinition("editor", "edits", "You edit.", tools=editor_tools, read_only=read_only, disallowed=disallowed),
+    agents = [AgentDefinition("editor", "edits", "You edit.", tools=editor_tools, read_only=read_only,
+                              disallowed=disallowed, source="built-in"),
               AgentDefinition("other", "others", "You other.")]
     return _assemble(None, [Feature("base", tools=(main_tool,)), feature], skills_prefix="",
                      disabled_tools=disabled, agents=agents, model_for=None, max_calls=5)
@@ -42,6 +44,9 @@ def names(tools):
 
 
 class SpecialistToolTests(unittest.TestCase):
+    def setUp(self):
+        assembly._warned.clear()
+
     def test_main_agent_does_not_get_only_for_tool(self):
         a = build()
         self.assertNotIn(NAME, names(a.tools))
@@ -83,7 +88,7 @@ class SpecialistToolTests(unittest.TestCase):
         feature = Feature("look", tools=(main_tool,), lookups=(main_tool,))
         a = _assemble(None, [feature, Feature("docs", tools=(special_tool,), only_for=("editor",))],
                       skills_prefix="", disabled_tools=(), model_for=None, max_calls=5,
-                      agents=[AgentDefinition("editor", "e", "p")])
+                      agents=[AgentDefinition("editor", "e", "p", source="built-in")])
         self.assertIn(NAME, denied(spec(a, "researcher")))
 
     def test_disabled_only_for_tool_reaches_nobody(self):
@@ -97,6 +102,44 @@ class SpecialistToolTests(unittest.TestCase):
         self.assertEqual(len(logs.records), 1)
         self.assertIn("nobody", logs.output[0])
 
+    def test_unknown_agent_name_warns_once_across_builds(self):
+        with self.assertLogs("deep_agents_demo.core.assembly", level="WARNING") as logs:
+            build(only_for=("nobody",))
+            build(only_for=("nobody",))
+            assembly.log.warning("end")  # assertLogs needs one record even if none repeat
+        self.assertEqual(len([r for r in logs.output if "nobody" in r]), 1)
+
+    def test_only_built_in_agents_get_specialist_tools(self):
+        """A user or marketplace agent named like a specialist gets neither its tools nor its prompt."""
+        for source in ("agents/editor.md", "marketplace:acme", ""):
+            with self.subTest(source=source):
+                assembly._warned.clear()
+                feature = Feature("docs", prompt="DOCS", tools=(special_tool,), only_for=("editor",))
+                with self.assertLogs("deep_agents_demo.core.assembly", level="WARNING") as logs:
+                    a = _assemble(None, [Feature("base", tools=(main_tool,)), feature], skills_prefix="",
+                                  disabled_tools=(), model_for=None, max_calls=5,
+                                  agents=[AgentDefinition("editor", "e", "You edit.", source=source)])
+                s = spec(a, "editor")
+                self.assertNotIn(NAME, names(s.get("tools", ())))
+                self.assertIn(NAME, denied(s))
+                self.assertNotIn("DOCS", s["system_prompt"])
+                self.assertIn("not built in", logs.output[0])
+
+    def test_prompt_only_feature_reaches_the_named_agent(self):
+        guide = Feature("guide", prompt="GUIDE", only_for=("editor",))
+        a = _assemble(None, [Feature("base", tools=(main_tool,)), guide], skills_prefix="",
+                      disabled_tools=(), model_for=None, max_calls=5,
+                      agents=[AgentDefinition("editor", "e", "You edit.", source="built-in")])
+        self.assertEqual(spec(a, "editor")["system_prompt"], "You edit.\n\nGUIDE")
+        self.assertNotIn("GUIDE", system_prompt(a.features))
+
+    def test_several_specialist_prompts_are_separated(self):
+        docs = Feature("docs", prompt="DOCS", tools=(special_tool,), only_for=("editor",))
+        guide = Feature("guide", prompt="GUIDE", only_for=("editor",))
+        a = _assemble(None, [docs, guide], skills_prefix="", disabled_tools=(), model_for=None,
+                      max_calls=5, agents=[AgentDefinition("editor", "e", "You edit.", source="built-in")])
+        self.assertEqual(spec(a, "editor")["system_prompt"], "You edit.\n\nDOCS\n\nGUIDE")
+
     def test_approval_still_applies(self):
         a = build(approvals=(NAME,))
         self.assertIn(NAME, a.interrupt_on)
@@ -107,7 +150,8 @@ class SpecialistToolTests(unittest.TestCase):
                 feature = Feature("docs", tools=(special_tool,), only_for=("editor",), skill_only=(NAME,))
                 a = _assemble(None, [Feature("base", tools=(main_tool,)), feature], skills_prefix="",
                               disabled_tools=(), model_for=None, max_calls=5,
-                              agents=[AgentDefinition("editor", "edits", "You edit.", tools=editor_tools)])
+                              agents=[AgentDefinition("editor", "edits", "You edit.", tools=editor_tools,
+                                                    source="built-in")])
                 access = next(m for m in spec(a, "editor")["middleware"] if isinstance(m, ToolAccess))
                 self.assertIn(NAME, access.skill_only)
 

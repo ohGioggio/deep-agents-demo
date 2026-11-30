@@ -247,10 +247,24 @@ class OutputStore:
             except BaseException:
                 kept.unlink(missing_ok=True)
                 sidecar.unlink(missing_ok=True)
+                self._put_back_latest(folder, name, version)
                 raise
             self._own(folder.parent, user)
             self._own(folder, chat)
             return self._file(folder, record)
+
+    @staticmethod
+    def _put_back_latest(folder: Path, name: str, version: int) -> None:
+        """After a failed save: the latest copy as it was (the previous version, or none).
+        Best effort, so the save's own error is the one reported."""
+        try:
+            previous = folder / ".versions" / f"{name}.v{version - 1}"
+            if version > 1 and previous.is_file():
+                _write(folder / name, previous.read_bytes())
+            elif version == 1:
+                (folder / name).unlink(missing_ok=True)
+        except Exception:
+            pass
 
     def list(self, user: str, chat: str) -> list[OutputFile]:
         """The latest version of each file, in the order they were first delivered."""

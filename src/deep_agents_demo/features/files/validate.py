@@ -12,8 +12,10 @@ import re
 import unicodedata
 import xml.etree.ElementTree as ElementTree
 import zipfile
+import zlib
 from html.parser import HTMLParser
 from pathlib import PurePosixPath
+from xml.parsers import expat
 
 from deep_agents_demo.core.media import sniff
 from deep_agents_demo.core.secrets import find_secrets, split_findings
@@ -29,6 +31,19 @@ MAX_DIRECTORY = 4 * 1024 * 1024  # bytes of an Office ZIP's central directory
 MAX_SHEETS_SHOWN = 20
 MAX_SHEET_NAME = 64
 DESCRIBE_READ = 1024 * 1024  # the most of any ZIP entry that is ever inflated
+PART_READ = 8 * 1024 * 1024  # the most of one checked Office part (content types, relationships)
+MAX_CHECKED = 32 * 1024 * 1024  # all an Office file's checked parts together
+MAX_PDF_INFLATED = 32 * 1024 * 1024  # all a PDF's object streams together, inflated to be checked
+MAX_PDF_TOKENS = 2_000_000  # tokens outside streams: past this a PDF is too complex to check
+# PDF actions that run something or reach another machine (a //host path leaks the Windows
+# login hash, as an Office link does). Matched as whole names, #xx escapes undone.
+PDF_ACTIONS = {b"JavaScript", b"JS", b"Launch", b"GoToR", b"GoToE", b"SubmitForm", b"ImportData"}
+_PDF_ESCAPE = re.compile(rb"#([0-9A-Fa-f]{2})")
+# One PDF token outside strings: a comment, << or >>, a hex string, a name, a keyword or
+# number, a run of other bytes, or the start of a literal string (read by _skip_string).
+_PDF_TOKEN = re.compile(rb"%[^\r\n]*|<<|>>|<[^<>]*>|/[^\x00\t\n\f\r /<>\[\]()%{}]*|[A-Za-z]+|"
+                        rb"[^%<>/()A-Za-z]+|\(|.", re.DOTALL)
+_PDF_STRING_PART = re.compile(rb"[()\\]")
 # the file a ZIP must hold to be this kind of Office file, and what to call it
 OFFICE = {"docx": ("word/document.xml", "a Word document"),
           "xlsx": ("xl/workbook.xml", "an Excel workbook"),
@@ -95,7 +110,7 @@ def _check_format(suffix: str, text: str) -> str | None:
 def _directory_size(data: bytes) -> int | None:
     """The size the end-of-central-directory record claims for the directory (None if no record)."""
     tail = data[-(65_535 + 22):]
-    at = tail.rfind(b"PK")
+    at = tail.rfind(b"PK\x05\x06")
     if at < 0 or len(tail) < at + 16:
         return None
     return int.from_bytes(tail[at + 12:at + 16], "little")
@@ -105,7 +120,9 @@ def _check_binary(name: str, kind: str, data: bytes) -> str | None:
     if len(data) > BINARY_LIMIT:
         return f"{name} is larger than {BINARY_LIMIT // (1024 * 1024)} MB"
     if kind == "pdf":
-        return None if data.startswith(b"%PDF-") else f"{name} is not a PDF (checked by its content)"
+        if not data.startswith(b"%PDF-"):
+            return f"{name} is not a PDF (checked by its content)"
+        return _check_pdf(name, data)
     directory = _directory_size(data)
     if directory is not None and directory > MAX_DIRECTORY:
         return f"{name} has too many parts (its directory is {_size(directory)}; at most {_size(MAX_DIRECTORY)})"
@@ -117,6 +134,8 @@ def _check_binary(name: str, kind: str, data: bytes) -> str | None:
         return f"{name} can't be read as a ZIP-based Office file (damaged or truncated)"
     if len(names) > MAX_PARTS:
         return f"{name} has too many parts ({len(names)}; at most {MAX_PARTS})"
+    if len({entry.casefold() for entry in names}) != len(names):  # which copy a reader takes varies
+        return f"{name} has a part stored twice; build the file again"
     if any(info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) for info in infos):
         return f"{name} uses an unsupported compression (only stored and deflated entries are accepted)"
     required, what = OFFICE[kind]
@@ -124,12 +143,162 @@ def _check_binary(name: str, kind: str, data: bytes) -> str | None:
         return f"{name} is not {what} (checked by its content)"
     if any(entry.lower().endswith("vbaproject.bin") or entry.lower().startswith("xl/macrosheets/") for entry in names):
         return f"{name} is macro-enabled (it contains VBA macros); build the file without macros"
+    return _check_parts(name, archive, names)
+
+
+def _xml_elements(raw: bytes) -> list[tuple[str, dict]]:
+    """(local name, attributes) of every element, as an XML parser reads them: any encoding,
+    character references decoded, quoting and prefixes as written. ValueError for broken
+    XML or a DOCTYPE (so no entities, and no entity bombs)."""
+    found = []
+    parser = expat.ParserCreate(namespace_separator=" ")
+
+    def refuse(*_args):
+        raise ValueError("a DOCTYPE is not allowed")
+    parser.StartDoctypeDeclHandler = refuse
+    parser.EntityDeclHandler = refuse
+    parser.StartElementHandler = lambda tag, attributes: found.append((tag.rsplit(" ", 1)[-1], attributes))
     try:
-        types = _inflate(data, "[Content_Types].xml").decode("utf-8", errors="replace").lower()
-    except Exception:
-        return f"{name} can't be read as a ZIP-based Office file (its content types are damaged)"
-    if "macroenabled" in types or "vbaproject" in types:
-        return f"{name} is macro-enabled (its content types declare macros); build the file without macros"
+        parser.Parse(raw, True)
+    except expat.ExpatError as error:
+        raise ValueError(str(error)) from error
+    return found
+
+
+def _check_parts(name: str, archive: zipfile.ZipFile, names: list) -> str | None:
+    """The content types (no macros) and every relationships part (no outside links), each
+    read whole and parsed: a part too large to read whole is refused, not half-checked."""
+    budget = MAX_CHECKED
+    for entry in ["[Content_Types].xml", *(n for n in names if n.lower().endswith(".rels"))]:
+        try:
+            with archive.open(entry) as stream:
+                raw = stream.read(PART_READ + 1)
+        except Exception:
+            return f"{name} can't be read as a ZIP-based Office file (its part {entry} is damaged)"
+        budget -= len(raw)
+        if len(raw) > PART_READ or budget < 0:
+            return f"{name} is too large to check (its part {entry} is over {_size(PART_READ)})"
+        if not raw.strip():
+            continue  # declares nothing
+        try:
+            elements = _xml_elements(raw)
+        except ValueError as error:
+            return f"{name} can't be read as a ZIP-based Office file (its part {entry}: {str(error)[:100]})"
+        if entry == "[Content_Types].xml":
+            values = " ".join(value for _tag, attributes in elements for value in attributes.values()).lower()
+            if "macroenabled" in values or "vbaproject" in values:
+                return f"{name} is macro-enabled (its content types declare macros); build the file without macros"
+            continue
+        for tag, attributes in elements:
+            external = attributes.get("TargetMode", "Internal") != "Internal"
+            kind = attributes.get("Type", "").rstrip("/").rsplit("/", 1)[-1]
+            if tag == "Relationship" and external and kind != "hyperlink":
+                # Word fetches a remote template (or a linked image, a frame...) as soon as
+                # the file opens, which can leak the Windows login hash. Hyperlinks are
+                # external too, but they are only followed when clicked.
+                return (f"{name} links to an outside file that opens with it (in {entry}); "
+                        "remove the attached template or linked file")
+    return None
+
+
+def _unescape(raw: bytes) -> bytes:
+    return _PDF_ESCAPE.sub(lambda m: bytes([int(m[1], 16)]), raw)
+
+
+class _PdfProblem(Exception):
+    """What is wrong with the PDF, worded to follow its name."""
+
+
+def _skip_string(data: bytes, at: int) -> int:
+    """Just past the literal string whose "(" ends at ``at`` (nested parentheses, escapes)."""
+    depth = 1
+    while depth:
+        found = _PDF_STRING_PART.search(data, at)
+        if found is None:
+            raise _PdfProblem("can't be read as a PDF (a string never ends)")
+        at = found.end()
+        if found.group() == b"\\":
+            at += 1
+        else:
+            depth += 1 if found.group() == b"(" else -1
+    return at
+
+
+class _PdfScan:
+    """Reads a PDF's tokens the way a reader does: comments, strings and stream data are
+    skipped, names are matched whole with #xx escapes undone, and each object stream (where
+    objects are packed) is inflated and read too. Raises _PdfProblem."""
+
+    def __init__(self):
+        self.tokens = 0
+        self.inflated = 0
+
+    def scan(self, data: bytes, streams: bool = True) -> None:
+        at, dictionary = 0, []  # the significant tokens since the last "obj"
+        while at < len(data):
+            token = _PDF_TOKEN.match(data, at)
+            at, text = token.end(), token.group()
+            self.tokens += 1
+            if self.tokens > MAX_PDF_TOKENS:
+                raise _PdfProblem("is too complex to check (too many objects)")
+            if text.startswith(b"%") or text.startswith(b"<") and text != b"<<":
+                continue  # a comment or a hex string
+            if text == b"(":
+                at = _skip_string(data, at)
+                continue
+            if text.startswith(b"/"):
+                text = b"/" + _unescape(text[1:])
+                if text[1:] in PDF_ACTIONS:
+                    raise _PdfProblem(f"contains scripts, launch or remote actions ({text.decode('latin-1')}); "
+                                      "build the PDF without them")
+            text = text.strip()
+            if not text:
+                continue
+            if text == b"obj":
+                dictionary = []
+            elif text == b"stream" and streams:
+                at = self._stream(data, at, dictionary)
+                dictionary = []
+            else:
+                dictionary.append(text)
+
+    def _stream(self, data: bytes, at: int, dictionary: list) -> int:
+        """Past the stream that starts at ``at``; an object stream's content is read too."""
+        end = data.find(b"endstream", at)
+        if end < 0:
+            raise _PdfProblem("can't be read as a PDF (a stream never ends)")
+        start = at + (2 if data[at:at + 2] == b"\r\n" else 1 if data[at:at + 1] in (b"\n", b"\r") else 0)
+        if b"/ObjStm" in dictionary:
+            self.scan(self._inflate(dictionary, memoryview(data)[start:end]), streams=False)
+        return end + len(b"endstream")
+
+    def _inflate(self, dictionary: list, body) -> bytes:
+        unsupported = _PdfProblem("has an object stream it can't check (only plain /FlateDecode is read)")
+        if b"/DecodeParms" in dictionary or b"/DP" in dictionary:
+            raise unsupported
+        if b"/Filter" not in dictionary:
+            return bytes(body)
+        after = dictionary[dictionary.index(b"/Filter") + 1:]
+        if after[:1] != [b"/FlateDecode"] and after[:3] != [b"[", b"/FlateDecode", b"]"]:
+            raise unsupported
+        left = MAX_PDF_INFLATED - self.inflated
+        try:
+            inflater = zlib.decompressobj()
+            content = inflater.decompress(body, left + 1)
+        except zlib.error:
+            raise _PdfProblem("has an object stream it can't check (it is damaged)") from None
+        self.inflated += len(content)
+        if self.inflated > MAX_PDF_INFLATED:
+            raise _PdfProblem(f"is too large to check (its object streams inflate to over {_size(MAX_PDF_INFLATED)})")
+        return content
+
+
+def _check_pdf(name: str, data: bytes) -> str | None:
+    """Refuse scripts, launch actions and actions that reach another machine."""
+    try:
+        _PdfScan().scan(data)
+    except _PdfProblem as problem:
+        return f"{name} {problem}"
     return None
 
 

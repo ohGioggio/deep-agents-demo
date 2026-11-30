@@ -182,6 +182,8 @@ class FakeStore:
         self.calls.append(("rename", user, old, new))
         if self.fail_on == "rename" and old == "parks":
             raise OSError("fake store is in use")
+        if self.fail_on == "undo" and new == "parks":
+            raise OSError("fake store undo denied")
 
     def delete_chat(self, user, chat):
         self.calls.append(("delete", user, chat))
@@ -227,6 +229,28 @@ class ChatStoresTests(ChatsTestCase):
         self.assertIn("parks", self.chats.names())
         self.chats.delete("parks")
         self.assertNotIn("parks", self.chats.names())
+
+    def test_delete_and_rename_run_the_stores_in_order(self):
+        """Outputs, attachments, the extra stores, runs last."""
+        stores = {key: FakeStore(self.calls) for key in ("outputs", "attachments", "extra1", "extra2", "runs")}
+        for key, store in stores.items():
+            store.delete_chat = lambda user, chat, key=key: self.calls.append(("delete", key))
+            store.rename_chat = lambda user, old, new, key=key: self.calls.append(("rename", key))
+        chats = Chats(self.saver, self.agent, "alice", outputs=stores["outputs"], runs=stores["runs"],
+                      attachments=stores["attachments"], stores=(stores["extra1"], stores["extra2"]))
+        order = ["outputs", "attachments", "extra1", "extra2", "runs"]
+        chats.rename("parks", "gardens")
+        self.assertEqual(self.calls, [("rename", key) for key in order])
+        self.calls.clear()
+        chats.delete("gardens")
+        self.assertEqual(self.calls, [("delete", key) for key in order])
+
+    def test_a_failed_undo_of_an_extra_store_says_how_to_finish(self):
+        undo_fails = FakeStore(self.calls, fail_on="undo")
+        later_fails = FakeStore(self.calls, fail_on="rename")
+        chats = Chats(self.saver, self.agent, "alice", outputs=self.outputs, stores=(undo_fails, later_fails))
+        with self.assertRaisesRegex(ValueError, "putting it back failed .*fake store undo denied.*/switch gardens"):
+            chats.rename("parks", "gardens")
 
     def test_store_thread_markers_moved_and_deleted(self):
         self.fake.thread_markers = (":pipeline:",)

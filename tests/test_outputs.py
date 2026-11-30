@@ -297,6 +297,23 @@ class DeliveryKeyTests(unittest.TestCase):
         versions = self.store.folder("u", "c") / ".versions"
         self.assertEqual(sorted(p.name for p in versions.iterdir()), [])
 
+    def test_failed_index_write_puts_the_latest_copy_back(self):
+        from deep_agents_demo.persistence import outputs
+        real = outputs._write
+
+        def write(target, data):
+            if Path(target).name == ".index.json":
+                raise OSError("disk full")
+            real(target, data)
+        self.store.save("u", "c", "a.md", b"one")
+        with patch.object(outputs, "_write", side_effect=write), self.assertRaises(OSError):
+            self.store.save("u", "c", "a.md", b"two")
+        folder = self.store.folder("u", "c")
+        self.assertEqual((folder / "a.md").read_bytes(), b"one")
+        with patch.object(outputs, "_write", side_effect=write), self.assertRaises(OSError):
+            self.store.save("u", "c", "new.md", b"first")
+        self.assertFalse((folder / "new.md").exists())
+
     def test_invalid_sidecar_text_is_ignored_by_rebuild(self):
         self.store.save("u", "c", "a.md", b"one", key="r1")
         folder = self.store.folder("u", "c")

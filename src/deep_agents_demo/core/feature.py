@@ -15,7 +15,7 @@ class Feature:
     approvals: tuple = ()            # tools that pause for approval: name, or (name, when)
     skill_only: tuple = ()           # tools hidden until a skill listing them is read
     needs_skill: tuple = ()          # (tool, skill): the skill must be read before the tool runs
-    only_for: tuple = ()             # agent names that alone get these tools (and this prompt)
+    only_for: tuple = ()             # built-in agent names that alone get these tools (and this prompt)
 
 
 def approval_configs(features) -> dict:

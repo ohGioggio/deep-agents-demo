@@ -159,9 +159,153 @@ class BinaryFileTests(unittest.TestCase):
 
     def test_a_central_directory_claiming_too_many_bytes_is_refused_before_parsing(self):
         data = bytearray(DOCX)
-        eocd = data.rindex(b"PK")
+        eocd = data.rindex(b"PK\x05\x06")
         data[eocd + 12:eocd + 16] = (5 * 1024 * 1024).to_bytes(4, "little")
         self.assertRefused("a.docx", bytes(data), "too many parts")
+
+    def test_a_zip_comment_holding_pk_does_not_fool_the_directory_check(self):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("[Content_Types].xml", "")
+            archive.writestr("word/document.xml", "")
+            archive.comment = b"PK" + bytes(10) + (5 * 1024 * 1024).to_bytes(4, "little") + bytes(2)
+        self.assertIsNone(validate("a.docx", buffer.getvalue()))
+
+    def test_a_link_to_an_outside_file_is_refused(self):
+        template = ('<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/'
+                    '2006/relationships/attachedTemplate" Target="file://attacker/share/t.dotm" '
+                    'TargetMode="External"/></Relationships>')
+        docx = zipped("[Content_Types].xml", "word/document.xml", ("word/_rels/settings.xml.rels", template))
+        self.assertRefused("a.docx", docx, "links to an outside file")
+        image = template.replace("attachedTemplate", "image").replace('"External"', '"external"')
+        self.assertRefused("a.pptx", zipped("[Content_Types].xml", "ppt/presentation.xml",
+                                            ("ppt/slides/_rels/slide1.xml.rels", image)), "links to an outside file")
+
+    def test_an_external_hyperlink_is_fine(self):
+        link = ('<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/'
+                '2006/relationships/hyperlink" Target="https://example.com" TargetMode="External"/></Relationships>')
+        self.assertIsNone(validate("a.docx", zipped("[Content_Types].xml", "word/document.xml",
+                                                    ("word/_rels/document.xml.rels", link))))
+
+    def test_parts_too_large_to_check_are_refused(self):
+        from unittest.mock import patch
+        from deep_agents_demo.features.files import validate as module
+        filler = "<!--" + " " * 2000 + "-->"
+        with patch.object(module, "PART_READ", 1000):
+            self.assertRefused("a.docx", zipped(("[Content_Types].xml", filler + '<Override ContentType="x.macroEnabled"/>'),
+                                                "word/document.xml"), "too large to check")
+            self.assertRefused("a.docx", zipped("[Content_Types].xml", "word/document.xml",
+                                                ("word/_rels/document.xml.rels", filler + "<r/>")), "too large to check")
+
+    def test_pdf_scripts_and_launch_actions_are_refused(self):
+        def pdf(body):
+            return b"%PDF-1.4\n1 0 obj<</Type /Catalog " + body + b">>endobj\n%%EOF"
+        for body in (b"/OpenAction <</S /JavaScript /JS (app.alert(1))>>",
+                     b"/OpenAction <</S /Launch /F (cmd.exe)>>",
+                     b"/OpenAction <</S /J#61vaScript /J#53 (x)>>"):
+            with self.subTest(body=body):
+                self.assertRefused("a.pdf", pdf(body), "scripts, launch or remote actions")
+        import zlib
+        hidden = zlib.compress(b"5 0 <</S /JavaScript /JS (app.alert(1))>>")
+        objstm = (b"4 0 obj<</Type /ObjStm /N 1 /First 4 /Filter /FlateDecode /Length " + str(len(hidden)).encode()
+                  + b">>stream\n" + hidden + b"\nendstream endobj\n")
+        self.assertRefused("a.pdf", PDF.replace(b"%%EOF", objstm + b"%%EOF"), "scripts, launch or remote actions")
+
+    def test_pdf_stream_bytes_are_not_read_as_actions(self):
+        """Binary stream data (fonts, images) can hold "/JS" by chance; only dictionaries count."""
+        stream = b"5 0 obj<</Length 9>>stream\n" + bytes([0]) + b"/JS " + bytes([1, 2]) + b"\nendstream endobj\n"
+        self.assertIsNone(validate("a.pdf", PDF.replace(b"%%EOF", stream + b"%%EOF")))
+
+    def test_outside_links_are_found_however_the_xml_is_written(self):
+        kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/attachedTemplate"
+        variants = {
+            "a > inside a value": f'<Relationships><Relationship Id="r1" Target="file://h/s/a>b.dotm" Type="{kind}" TargetMode="External"/></Relationships>',
+            "a character reference": f'<Relationships><Relationship Id="r1" Type="{kind}" Target="file://h/s/t.dotm" TargetMode="&#69;xternal"/></Relationships>',
+            "hyperlink text inside the target": f'<Relationships><Relationship Id="r1" Type="{kind}" Target="file://h/s/x Type=\'y/hyperlink\'" TargetMode="External"/></Relationships>',
+            "a prefix with a dash": f'<a-b:Relationships xmlns:a-b="urn:x"><a-b:Relationship Id="r1" Type="{kind}" Target="file://h/s/t.dotm" TargetMode="External"/></a-b:Relationships>',
+            "any mode but Internal": f'<Relationships><Relationship Id="r1" Type="{kind}" Target="file://h/s/t.dotm" TargetMode="external"/></Relationships>',
+        }
+        for label, rels in variants.items():
+            with self.subTest(label):
+                self.assertRefused("a.docx", zipped("[Content_Types].xml", "word/document.xml",
+                                                    ("word/_rels/settings.xml.rels", rels)), "links to an outside file")
+        utf16 = variants["any mode but Internal"].replace("external", "External")
+        utf16 = '<?xml version="1.0" encoding="UTF-16"?>' + utf16
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("[Content_Types].xml", "")
+            z.writestr("word/document.xml", "")
+            z.writestr("word/_rels/settings.xml.rels", utf16.encode("utf-16"))
+        self.assertRefused("a.docx", archive.getvalue(), "links to an outside file")
+
+    def test_xml_with_a_doctype_or_broken_xml_is_refused(self):
+        bomb = '<!DOCTYPE r [<!ENTITY a "aaaa">]><Relationships/>'
+        self.assertRefused("a.docx", zipped("[Content_Types].xml", "word/document.xml",
+                                            ("word/_rels/document.xml.rels", bomb)), "can't be read")
+        self.assertRefused("a.docx", zipped("[Content_Types].xml", "word/document.xml",
+                                            ("word/_rels/document.xml.rels", "<Relationship " * 40000)), "can't be read")
+
+    def test_hostile_parts_are_checked_quickly(self):
+        import time
+        many = zipped("[Content_Types].xml", "word/document.xml", *[f"p{i}.rels" for i in range(3000)])
+        started = time.monotonic()
+        self.assertIsNone(validate("a.docx", many))
+        self.assertLess(time.monotonic() - started, 3)
+
+    def test_duplicate_part_names_are_refused(self):
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # zipfile warns about the duplicate
+            data = zipped("[Content_Types].xml", "word/document.xml", ("word/_rels/a.rels", "<x/>"),
+                          ("Word/_rels/A.rels", "<x/>"))
+        self.assertRefused("a.docx", data, "twice")
+
+    def test_a_large_hyperlink_part_is_fine(self):
+        link = ('<Relationship Id="r{}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+                'hyperlink" Target="https://example.com/{}" TargetMode="External"/>')
+        rels = "<Relationships>" + "".join(link.format(i, i) for i in range(20000)) + "</Relationships>"
+        self.assertGreater(len(rels), 2 * 1024 * 1024)
+        self.assertIsNone(validate("a.xlsx", zipped("[Content_Types].xml", "xl/workbook.xml",
+                                                    ("xl/worksheets/_rels/sheet1.xml.rels", rels))))
+
+    def test_pdf_actions_hidden_from_a_text_search_are_found(self):
+        def pdf(body):
+            return b"%PDF-1.4\n1 0 obj<</Type /Catalog " + body + b">>endobj\n%%EOF"
+        hidden = {
+            "behind a comment": b"%stream\n/OpenAction <</S /JavaScript /JS (x)>> %endstream\n",
+            "between strings": b"/T(stream\n) /OpenAction<</S/JavaScript/JS(x)>> /U(endstream)",
+            "remote go-to": b"/OpenAction <</S /GoToR /F (//host/share/a.pdf)>>",
+        }
+        for label, body in hidden.items():
+            with self.subTest(label):
+                self.assertRefused("a.pdf", pdf(body), "scripts, launch or remote actions")
+        self.assertRefused("a.pdf", b"%PDF-1.4\n1 0 obj<</Length 5>>stream\nabc /JS (x)", "can't be read")
+
+    def test_pdf_object_streams_are_found_and_must_be_plain_flate(self):
+        import zlib
+        action = b"5 0 <</S /JavaScript /JS (x)>>"
+
+        def objstm(dictionary, body):
+            return PDF.replace(b"%%EOF", b"4 0 obj<<" + dictionary + b">>stream\n" + body + b"\nendstream endobj\n%%EOF")
+        self.assertRefused("a.pdf", objstm(b"/X(obj) /Type /ObjStm /Filter /FlateDecode", zlib.compress(action)),
+                           "scripts, launch or remote actions")
+        self.assertRefused("a.pdf", objstm(b"/Type /ObjStm", action), "scripts, launch or remote actions")
+        for dictionary in (b"/Type /ObjStm /Filter [/ASCIIHexDecode /FlateDecode]",
+                           b"/Type /ObjStm /Filter /FlateDecode /DecodeParms <</Predictor 12>>",
+                           b"/Type /ObjStm /Filter 7 0 R"):
+            with self.subTest(dictionary=dictionary):
+                self.assertRefused("a.pdf", objstm(dictionary, zlib.compress(b"1 0 <<>>")), "object stream")
+        self.assertRefused("a.pdf", objstm(b"/Type /ObjStm /Filter /FlateDecode", b"not zlib"), "object stream")
+        self.assertIsNone(validate("a.pdf", objstm(b"/Type /ObjStm /Filter /FlateDecode", zlib.compress(b"1 0 <<>>"))))
+
+    def test_ordinary_pdfs_that_mention_javascript_pass(self):
+        def pdf(body):
+            return b"%PDF-1.4\n1 0 obj<</Type /Catalog " + body + b">>endobj\n%%EOF"
+        for body in (b"/URI(https://developer.mozilla.org/en-US/docs/Web/JavaScript)",
+                     b"/Title (HTML/JavaScript/CSS)", b"/BaseFont/JS-Bold", b"/Title <2F4A53>",
+                     b"/Note (a \\) still /JS inside) /Done true"):
+            with self.subTest(body=body):
+                self.assertIsNone(validate("a.pdf", pdf(body)))
 
     def test_long_sheet_names_are_cut_in_describe(self):
         book = zipped("[Content_Types].xml", ("xl/workbook.xml", f'<sheet name="{"n" * 200}"/><sheet name="B"/>'))

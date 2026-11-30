@@ -149,19 +149,19 @@ class Chats:
         try:
             for store in self._stores:
                 store.delete_chat(self.user, name)
-            for extra in self._orchestration_threads(chat):  # its plans', rooms' and swarms' agent runs
+            for extra in self._sub_threads(chat, self.markers()):  # plans', rooms', swarms'... agent runs
                 self.saver.delete_thread(extra)
             self.saver.delete_thread(chat)
         except Exception as error:
             raise ValueError(f"Chat {name!r} may be partly deleted ({_why(error)}); "
                              "run the delete again.") from error
 
-    def _orchestration_threads(self, chat: str) -> list[str]:
-        """Threads of the plans and rooms run in a chat: "<chat thread>:plan:..." and
-        "<chat thread>:room:..." (see orchestration and rooms)."""
+    def _sub_threads(self, chat: str, markers: tuple[str, ...]) -> list[str]:
+        """The agent threads run under a chat: "<chat thread><marker>..." for each marker
+        (":plan:", ":room:", ":swarm:" and the stores' own)."""
         found = []
         with self.saver.cursor() as cur:
-            for marker in self.markers():
+            for marker in markers:
                 prefix = f"{chat}{marker}"
                 cur.execute("SELECT DISTINCT thread_id FROM checkpoints "
                             "WHERE substr(thread_id, 1, ?) = ?", (len(prefix), prefix))
@@ -176,21 +176,20 @@ class Chats:
         if self.exists(new):
             raise ValueError(f"A chat named {new!r} already exists.")
         # The steps run checkpoints, then each store (files, attachment records, extra
-        # stores, runs). A
-        # failing step undoes the ones before it, last first. The runs go last because
-        # their UPDATE is one statement: when it fails nothing has moved, so it needs no undo.
+        # stores, runs). A failing step undoes the ones before it, last first. The last
+        # store (the runs, when there are any) needs no undo: nothing follows it, and the
+        # runs' UPDATE is one statement, so when it fails nothing has moved.
         #
-        # Ruling: two stores (checkpoints and runs are in different SQLite files, the
-        # files are on disk) can't be made atomic together, so an undo can itself
-        # fail. Then the rename is not all-or-nothing, and the rule is that it is
-        # always reported with the exact fix, never silently left split. The chat
-        # is under the new name after either undo can fail: the files undo runs
-        # first, so a failed files undo leaves the checkpoints under the new name,
-        # and a failed checkpoint undo leaves the checkpoints there too.
+        # Ruling: the checkpoints, the runs and the stores' files are in different places
+        # and can't be made atomic together, so an undo can itself fail. Then the rename
+        # is not all-or-nothing, and it is always reported with the exact fix, never
+        # silently left split. The checkpoints are undone last, so whichever undo fails,
+        # the chat is still listed under the new name, as the message says.
+        markers = self.markers()
         undo = []  # the undo steps of the steps that have moved
         try:
-            self._move_checkpoints(old, new)
-            undo.append(lambda: self._move_checkpoints(new, old))
+            self._move_checkpoints(old, new, markers)
+            undo.append(lambda: self._move_checkpoints(new, old, markers))
             stores = self._stores
             for i, store in enumerate(stores):
                 store.rename_chat(self.user, old, new)
@@ -211,7 +210,7 @@ class Chats:
                                  "try again.") from error
             raise
 
-    def _move_checkpoints(self, old: str, new: str) -> None:
+    def _move_checkpoints(self, old: str, new: str, markers: tuple[str, ...]) -> None:
         # SqliteSaver inherits copy_thread from the base class, which raises
         # NotImplementedError, so move the rows: a thread lives in exactly two
         # tables, both keyed by thread_id. One transaction keeps it all-or-nothing.
@@ -219,8 +218,8 @@ class Chats:
         with self.saver.cursor(transaction=True) as cur:
             for table in ("checkpoints", "writes"):
                 cur.execute(f"UPDATE {table} SET thread_id = ? WHERE thread_id = ?", (target, source))
-                # Its plans' and rooms' agent threads move with it.
-                for marker in self.markers():
+                # Its sub-threads (plans, rooms, swarms, the stores' own) move with it.
+                for marker in markers:
                     prefix = f"{source}{marker}"
                     cur.execute(f"UPDATE {table} SET thread_id = ? || substr(thread_id, ?) "
                                 "WHERE substr(thread_id, 1, ?) = ?",

@@ -590,7 +590,7 @@ class ChatStepFailureTests(unittest.TestCase):
         self.assert_chat_under("c1")
 
     def test_a_rename_whose_checkpoint_undo_fails_names_the_fix(self):
-        undo_fails = lambda old, new: (old, new) == ("c2", "c1")
+        undo_fails = lambda old, new, markers: (old, new) == ("c2", "c1")
         with failing(self.store, "rename_chat"), failing(self.chats, "_move_checkpoints", when=undo_fails):
             with self.assertRaisesRegex(ValueError, "switch to it") as caught:
                 self.chats.rename("c1", "c2")
@@ -621,7 +621,7 @@ class ChatStepFailureTests(unittest.TestCase):
         self.assertIn("nothing was changed", said[-1])
 
     def test_a_rename_that_ends_under_the_new_name_moves_the_session_there(self):
-        undo_fails = lambda old, new: (old, new) == ("c2", "c1")
+        undo_fails = lambda old, new, markers: (old, new) == ("c2", "c1")
         said = []
         session = ChatSession(self.chats, "c1", say=said.append)
         with failing(self.store, "rename_chat"), failing(self.chats, "_move_checkpoints", when=undo_fails):
