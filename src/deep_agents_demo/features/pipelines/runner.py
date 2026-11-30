@@ -22,11 +22,18 @@ from .values import InputError, ValueResolutionError, bind_inputs, resolve
 MAX_CONCURRENCY = 4
 RECURSION_LIMIT = 200
 ERROR_TEXT = 300
+# Worker threads left running by stop(), per (user, chat, run_id), for the whole process: a resume waits
+# until they end, so two copies of a node never run at once.
+_ABANDONED: dict[tuple, list[threading.Thread]] = {}
+_ABANDONED_LOCK = threading.Lock()
 LOST = {"code": "lost_lease", "message": "another process took this run over"}
 
 
 @dataclass
 class RunResult:
+    """``status`` is the run's status, or ``"refused"`` when a resume was turned away and nothing changed:
+    then ``error["code"]`` is ``unknown``, ``cancelled``, ``finished``, ``already_running`` or
+    ``capability_unavailable``. Callers should switch on ``error["code"]``."""
     run_id: str
     status: str
     outputs: dict = field(default_factory=dict)
@@ -145,6 +152,7 @@ class PipelineRunner:
         config = {"configurable": {"thread_id": f"{self.chat_thread}:pipeline:{self.run_id}"},
                   "max_concurrency": MAX_CONCURRENCY, "recursion_limit": RECURSION_LIMIT}
         box: dict = {}
+        run_id = self.run_id
         finished, done = threading.Event(), threading.Event()
         abandon = self._abandon
 
@@ -157,6 +165,11 @@ class PipelineRunner:
                 self._halt("failed", node=None, code="internal_error", message=str(error)[:ERROR_TEXT])
             finally:
                 finished.set()
+                with _ABANDONED_LOCK:  # an abandoned worker leaves the registry when it ends
+                    key = (self.user, self.chat, run_id)
+                    _ABANDONED[key] = [t for t in _ABANDONED.get(key, []) if t is not threading.current_thread()]
+                    if not _ABANDONED[key]:
+                        del _ABANDONED[key]
 
         ticker = threading.Thread(target=self._beat, args=(done,), daemon=True)
         ticker.start()
@@ -165,6 +178,9 @@ class PipelineRunner:
         try:
             while not finished.wait(0.02):
                 if abandon.is_set():  # the second Ctrl+C: do not wait for the running nodes
+                    key = (self.user, self.chat, run_id)
+                    with _ABANDONED_LOCK:
+                        _ABANDONED.setdefault(key, []).append(worker)
                     self._halt("stopped")
                     break
         finally:
@@ -184,6 +200,20 @@ class PipelineRunner:
             return refuse("cancelled", "this run was cancelled and cannot be resumed")
         if row.status in ("completed", "failed", "needs_input"):
             return refuse("finished", f"this run already ended {row.status}")
+        key = (self.user, self.chat, run_id)
+        with _ABANDONED_LOCK:
+            alive = [t for t in _ABANDONED.get(key, []) if t.is_alive()]
+            if alive:
+                _ABANDONED[key] = alive
+            else:
+                _ABANDONED.pop(key, None)
+        if alive:
+            return refuse("already_running", "a node stopped by Ctrl+C is still finishing; try again shortly")
+        unavailable = [d for d in validate(json.loads(row.definition), catalog=self.catalog,
+                                           capabilities=self.capabilities)
+                       if d.code == "capability_unavailable"]
+        if unavailable:  # settings change between a stop and a resume
+            return refuse("capability_unavailable", "; ".join(d.message for d in unavailable))
         if not self.store.take_lease(self.user, self.chat, run_id, self.pid, self.host):
             return refuse("already_running", "another process is running this run")
         self._reset(run_id)
@@ -355,6 +385,9 @@ class PipelineRunner:
     def _delivered_file(self, args: dict, output: dict) -> None:
         artifact = output.get("artifact") or {}
         with self._lock:
+            mine = (artifact.get("name"), artifact.get("version"))
+            if any((a.get("name"), a.get("version")) == mine for a in self._delivered):
+                return  # a rerun of deliver after a crash: already listed and announced
             self._delivered.append(artifact)
         self._emit(FileEvent(self.label, artifact.get("name", ""), artifact.get("version", 0),
                              artifact.get("kind", ""), artifact.get("bytes", 0), args.get("caption") or "",

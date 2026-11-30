@@ -16,6 +16,7 @@ from deep_agents_demo.features.files.feature import deliver_file
 from deep_agents_demo.features.pipelines.compile import merge_disjoint
 from deep_agents_demo.features.pipelines.folder import ChatFolder
 from deep_agents_demo.features.pipelines.ops import CATALOG, NodeFailed, OpContext
+from deep_agents_demo.features.pipelines import runner as runner_module
 from deep_agents_demo.features.pipelines.runner import PipelineRunner
 from deep_agents_demo.models.events import FileEvent, StepFinished, StepStarted
 from deep_agents_demo.persistence.outputs import OutputStore
@@ -439,14 +440,53 @@ class EngineTests(unittest.TestCase):
         result = runner.run(start(TRIAGE, {"file": "inbox/m.txt"}))
         self.assertLess(time.monotonic() - started, 5)
         self.assertEqual(result.status, "stopped")
+        early = self.runner(model, catalog).run({"action": "resume", "run_id": result.run_id})
+        self.assertEqual((early.status, early.error["code"]), ("refused", "already_running"))  # still finishing
         gate.set()  # the abandoned node finishes now; its result is discarded
-        time.sleep(0.3)
+        deadline = time.monotonic() + 5
+        while runner_module._ABANDONED and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(runner_module._ABANDONED, {})
         self.assertNotEqual(self.statuses(result.run_id).get("summary"), "ok")
         self.assertEqual(self.store.get("u", "c", result.run_id).status, "stopped")
         again = self.runner(model, catalog).run({"action": "resume", "run_id": result.run_id})
         self.assertEqual(again.status, "completed", again.error)
         self.assertEqual(len(calls), 2)  # the interrupted node ran again
         self.assertEqual(len(self.outputs.list("u", "c")), 1)
+
+    def test_resume_rechecks_capabilities(self):
+        stopped = self._stopped_run(StubModel())
+        result = self.runner(StubModel(), capabilities=frozenset({"model"})).run(
+            {"action": "resume", "run_id": stopped.run_id})
+        self.assertEqual((result.status, result.error["code"]), ("refused", "capability_unavailable"))
+        self.assertEqual(self.store.get("u", "c", stopped.run_id).status, "stopped")  # nothing changed
+
+    def test_a_rerun_deliver_is_listed_and_announced_once(self):
+        first = self.runner(StubModel())
+        real = self.store.finish
+
+        def crash(*args, **kwargs):
+            raise RuntimeError("process died")
+        self.store.finish = crash
+        with self.assertRaises(RuntimeError):
+            first.run(start(TRIAGE, {"file": "inbox/m.txt"}))
+        self.store.finish = real
+        [run] = self.store.list("u", "c")
+        # the crash window: deliver's node_finished is recorded, but the checkpoint lacks its result
+        thread = f"u:c:pipeline:{run.id}"
+        history = list(self.saver.list({"configurable": {"thread_id": thread}}))
+        before = next(i for i, t in enumerate(history) if "deliver" not in t.checkpoint["channel_values"].get("results", {})
+                      and "report" in t.checkpoint["channel_values"].get("results", {}))
+        for t in history[:before]:
+            del self.saver.storage[thread][""][t.config["configurable"]["checkpoint_id"]]
+        for key in [k for k in self.saver.writes if k[0] == thread]:
+            del self.saver.writes[key]
+        self.store.db.execute("UPDATE pipeline_runs SET heartbeat = 0 WHERE id = ?", (run.id,))
+        result = self.runner(StubModel()).run({"action": "resume", "run_id": run.id})
+        self.assertEqual(result.status, "completed", result.error)
+        self.assertEqual(len(result.delivered), 1)
+        self.assertEqual(len([e for e in self.sink.events if isinstance(e, FileEvent)]), 1)
+        self.assertEqual(self.outputs.list("u", "c")[0].version, 1)
 
     def test_merge_disjoint_refuses_a_duplicate(self):
         self.assertEqual(merge_disjoint({"a": 1}, {"b": 2}), {"a": 1, "b": 2})
