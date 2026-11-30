@@ -81,6 +81,20 @@ def feature_of(module: str) -> str | None:
     return parts[1] if parts[0] == "features" and len(parts) > 1 else None
 
 
+def terminal_io_uses(tree) -> list[tuple[int, str]]:
+    """Where a parsed module reaches the terminal: ``print`` (called or passed on, e.g. ``say=print``),
+    a call of ``input()``, or ``signal.<x>``. A field, attribute or keyword named ``input`` is data."""
+    found = []
+    called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and (node.id == "print" or (node.id == "input" and id(node) in called)):
+            found.append((node.lineno, node.id))
+        elif (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                and node.value.id == "signal"):
+            found.append((node.lineno, f"signal.{node.attr}"))
+    return found
+
+
 class LayerTests(unittest.TestCase):
     def test_layers_only_import_downward(self):
         wrong = []
@@ -106,26 +120,22 @@ class LayerTests(unittest.TestCase):
                     wrong.append(f"{module} imports {target}")
         self.assertEqual(wrong, [])
 
+    def test_input_check_flags_calls_not_fields(self):
+        source = ("from dataclasses import dataclass\ndataclass\nclass Row:\n    input: object\n"
+                  "def f(row, input):\n    g(input=input)\n    return row.input\n")
+        self.assertEqual(terminal_io_uses(ast.parse(source)), [])
+        self.assertEqual(terminal_io_uses(ast.parse(source + "def h():\n    return input('?')\n")),
+                         [(9, "input")])
+        self.assertEqual(terminal_io_uses(ast.parse("print('x')")), [(1, "print")])
+
     def test_terminal_io_only_in_ui(self):
         wrong = []
         for path, module in modules():
             top = module.split(".")[0]
             if layer_of(module) is None or top == "ui" or module in IO_PENDING:
                 continue
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-            # a parameter or field named ``input`` (a pipeline node's input) is data, not the builtin
-            own_input = any(isinstance(n, ast.arg) and n.arg == "input" for n in ast.walk(tree)) or any(
-                isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name) and n.target.id == "input"
-                for n in ast.walk(tree))
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Name) and own_input and node.id == "input":
-                    continue
-                if isinstance(node, ast.Name) and node.id in ("print", "input"):
-                    # a call, or the function passed on (e.g. ``say=print`` as a default)
-                    wrong.append(f"{module}:{node.lineno} uses {node.id}")
-                elif (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
-                        and node.value.id == "signal"):
-                    wrong.append(f"{module}:{node.lineno} uses signal.{node.attr}")
+            wrong += [f"{module}:{line} uses {what}"
+                      for line, what in terminal_io_uses(ast.parse(path.read_text(encoding="utf-8")))]
         self.assertEqual(wrong, [])
 
     def test_every_flat_module_is_accounted_for(self):

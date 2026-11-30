@@ -19,6 +19,7 @@ class PipelineRunStoreTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.path = Path(self.tmp.name) / "pipeline_runs.sqlite"
         self.store = PipelineRunStore(self.path)
+        self.me = {"pid": os.getpid(), "host": HOST}
         self.addCleanup(self.tmp.cleanup)
         self.addCleanup(self.store.close)
 
@@ -34,12 +35,12 @@ class PipelineRunStoreTests(unittest.TestCase):
         self.make()
         row = self.store.get("u", "c", "r1")
         self.assertEqual((row.status, row.inputs, row.pipeline, row.revision), ("running", {"a": 1}, "p", 1))
-        self.store.node_started("r1", "n1", {"x": 1})
-        self.store.node_finished("r1", "n1", "completed", output={"y": [1, 2]})
+        self.store.node_started("r1", "n1", {"x": 1}, **self.me)
+        self.store.node_finished("r1", "n1", "completed", output={"y": [1, 2]}, **self.me)
         (node,) = self.store.nodes("r1")
         self.assertEqual((node.node, node.status, node.input, node.output, node.truncated),
                          ("n1", "completed", {"x": 1}, {"y": [1, 2]}, False))
-        self.store.finish("r1", "completed", outputs={"z": 1})
+        self.store.finish("r1", "completed", outputs={"z": 1}, **self.me)
         row = self.store.list("u", "c")[0]
         self.assertEqual((row.status, row.outputs), ("completed", {"z": 1}))
         self.assertIsNotNone(row.finished)
@@ -50,8 +51,8 @@ class PipelineRunStoreTests(unittest.TestCase):
 
     def test_node_data_cut_to_64_kb_with_a_note(self):
         self.make()
-        self.store.node_started("r1", "n", {"t": "é" * 40000})
-        self.store.node_finished("r1", "n", "completed", output="é" * 70000)
+        self.store.node_started("r1", "n", {"t": "é" * 40000}, **self.me)
+        self.store.node_finished("r1", "n", "completed", output="é" * 70000, **self.me)
         (node,) = self.store.nodes("r1")
         self.assertTrue(node.truncated)
         self.assertIsInstance(node.output, str)
@@ -62,8 +63,8 @@ class PipelineRunStoreTests(unittest.TestCase):
 
     def test_small_data_is_not_cut(self):
         self.make()
-        self.store.node_started("r1", "n", {})
-        self.store.node_finished("r1", "n", "failed", error="boom")
+        self.store.node_started("r1", "n", {}, **self.me)
+        self.store.node_finished("r1", "n", "failed", error="boom", **self.me)
         (node,) = self.store.nodes("r1")
         self.assertFalse(node.truncated)
         self.assertEqual((node.error, node.output), ("boom", None))
@@ -89,7 +90,7 @@ class PipelineRunStoreTests(unittest.TestCase):
 
     def test_two_resumes_one_winner(self):
         self.make(pid=0, host="h")
-        self.store.finish("r1", "stopped")
+        self.store.finish("r1", "stopped", pid=0, host="h")
         other = PipelineRunStore(self.path)
         self.addCleanup(other.close)
         barrier = threading.Barrier(2)
@@ -114,9 +115,11 @@ class PipelineRunStoreTests(unittest.TestCase):
         self.age("r1", 700)
         self.assertTrue(self.store.take_lease("u", "c", "r1", 5, "h"))
         for status in ("completed", "failed", "needs_input", "cancelled"):
-            self.store.finish("r1", status)
+            with self.store.lock:
+                self.store.db.execute("UPDATE pipeline_runs SET status = ?", (status,))
             self.assertFalse(self.store.take_lease("u", "c", "r1", 5, "h"), status)
-        self.store.finish("r1", "interrupted")
+        with self.store.lock:
+            self.store.db.execute("UPDATE pipeline_runs SET status = 'interrupted'")
         self.assertTrue(self.store.take_lease("u", "c", "r1", 6, "h"))
         self.assertFalse(self.store.take_lease("x", "c", "r1", 6, "h"))
 
@@ -124,7 +127,7 @@ class PipelineRunStoreTests(unittest.TestCase):
         self.make()
         self.assertEqual(self.store.request_stop("u", "c", "r1"), "stopping")
         self.assertTrue(self.store.stop_requested("r1"))
-        self.store.finish("r1", "stopped")
+        self.store.finish("r1", "stopped", **self.me)
         self.assertEqual(self.store.request_stop("u", "c", "r1"), "cancelled")
         self.assertEqual(self.store.get("u", "c", "r1").status, "cancelled")
         self.assertFalse(self.store.take_lease("u", "c", "r1", 1, "h"))   # cancelled is final
@@ -132,15 +135,38 @@ class PipelineRunStoreTests(unittest.TestCase):
         self.assertEqual(self.store.request_stop("u", "c", "nope"), "unknown")
         self.assertEqual(self.store.request_stop("other", "c", "r1"), "unknown")
 
+    def test_a_run_that_lost_its_lease_cannot_write(self):
+        self.make()
+        self.store.node_started("r1", "n", {}, **self.me)
+        self.store.finish("r1", "stopped", **self.me)
+        self.assertTrue(self.store.take_lease("u", "c", "r1", 99, "h"))
+        self.assertFalse(self.store.finish("r1", "completed", outputs={"x": 1}, **self.me))
+        self.assertFalse(self.store.node_finished("r1", "n", "completed", output=1, **self.me))
+        self.assertFalse(self.store.node_started("r1", "m", {}, **self.me))
+        self.assertFalse(self.store.heartbeat("r1", **self.me))
+        row = self.store.get("u", "c", "r1")
+        self.assertEqual((row.status, row.outputs), ("running", None))
+        (node,) = self.store.nodes("r1")
+        self.assertEqual((node.node, node.status, node.output), ("n", "running", None))
+        self.assertTrue(self.store.node_finished("r1", "n", "completed", output=1, pid=99, host="h"))
+        self.assertTrue(self.store.finish("r1", "completed", pid=99, host="h"))
+
+    def test_finish_on_a_cancelled_run_is_refused(self):
+        self.make()
+        self.store.finish("r1", "stopped", **self.me)
+        self.store.request_stop("u", "c", "r1")
+        self.assertFalse(self.store.finish("r1", "completed", **self.me))
+        self.assertEqual(self.store.get("u", "c", "r1").status, "cancelled")
+
     def test_heartbeat_refreshes(self):
         self.make()
         self.age("r1", 700)
-        self.store.heartbeat("r1")
+        self.store.heartbeat("r1", **self.me)
         self.assertEqual(self.store.get("u", "c", "r1").status, "running")
 
     def test_rename_and_delete_follow_the_chat(self):
         self.make()
-        self.store.node_started("r1", "n", {})
+        self.store.node_started("r1", "n", {}, **self.me)
         self.store.rename_chat("u", "c", "d")
         self.assertIsNone(self.store.get("u", "c", "r1"))
         self.assertIsNotNone(self.store.get("u", "d", "r1"))

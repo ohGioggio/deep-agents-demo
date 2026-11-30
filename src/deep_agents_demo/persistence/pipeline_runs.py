@@ -214,32 +214,42 @@ class PipelineRunStore:
                                    (*args, limit)).fetchall()
         return [self._row(raw) for raw in rows]
 
-    def finish(self, run_id, status, outputs=None, error=None) -> None:
-        with self.lock:
-            self.db.execute("UPDATE pipeline_runs SET status = ?, finished = ?, outputs = ?, error = ? "
-                            "WHERE id = ?",
-                            (status, time.time(), None if outputs is None else json.dumps(outputs, default=str),
-                             error, run_id))
+    _OWNER = "EXISTS (SELECT 1 FROM pipeline_runs WHERE id = ? AND pid = ? AND host = ? AND status = 'running')"
 
-    def heartbeat(self, run_id) -> None:
+    def finish(self, run_id, status, outputs=None, error=None, *, pid, host) -> bool:
+        """Record the end, only if this pid and host still hold the running execution; True if written."""
         with self.lock:
-            self.db.execute("UPDATE pipeline_runs SET heartbeat = ? WHERE id = ?", (time.time(), run_id))
+            cursor = self.db.execute(
+                "UPDATE pipeline_runs SET status = ?, finished = ?, outputs = ?, error = ? "
+                "WHERE id = ? AND pid = ? AND host = ? AND status = 'running'",
+                (status, time.time(), None if outputs is None else json.dumps(outputs, default=str),
+                 error, run_id, pid, host))
+            return cursor.rowcount == 1
 
-    def node_started(self, run_id, node, input: dict) -> None:
+    def heartbeat(self, run_id, *, pid, host) -> bool:
+        with self.lock:
+            cursor = self.db.execute(
+                "UPDATE pipeline_runs SET heartbeat = ? WHERE id = ? AND pid = ? AND host = ? "
+                "AND status = 'running'", (time.time(), run_id, pid, host))
+            return cursor.rowcount == 1
+
+    def node_started(self, run_id, node, input: dict, *, pid, host) -> bool:
         text, cut = _pack(input)
         with self.lock:
-            self.db.execute(
+            cursor = self.db.execute(
                 "INSERT OR REPLACE INTO pipeline_nodes (run_id, node, status, started, finished, input, "
-                "output, error, truncated) VALUES (?,?,?,?,?,?,?,?,?)",
-                (run_id, node, "running", time.time(), None, text, None, None, int(cut)))
+                f"output, error, truncated) SELECT ?,?,?,?,?,?,?,?,? WHERE {self._OWNER}",
+                (run_id, node, "running", time.time(), None, text, None, None, int(cut), run_id, pid, host))
+            return cursor.rowcount == 1
 
-    def node_finished(self, run_id, node, status, output=None, error=None) -> None:
+    def node_finished(self, run_id, node, status, output=None, error=None, *, pid, host) -> bool:
         text, cut = _pack(output)
         with self.lock:
-            self.db.execute(
+            cursor = self.db.execute(
                 "UPDATE pipeline_nodes SET status = ?, finished = ?, output = ?, error = ?, "
-                "truncated = MAX(truncated, ?) WHERE run_id = ? AND node = ?",
-                (status, time.time(), text, error, int(cut), run_id, node))
+                f"truncated = MAX(truncated, ?) WHERE run_id = ? AND node = ? AND {self._OWNER}",
+                (status, time.time(), text, error, int(cut), run_id, node, run_id, pid, host))
+            return cursor.rowcount == 1
 
     def nodes(self, run_id) -> list[NodeRow]:
         with self.lock:
