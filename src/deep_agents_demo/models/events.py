@@ -165,8 +165,9 @@ class _StepEvent(_Event):
 
 @dataclass(frozen=True)
 class StepStarted(_StepEvent):
-    """A plan step or room turn started. ``kind`` is "plan" or "room"
-    (room: ``number`` is the turn and ``total`` the maximum turns)."""
+    """A plan step, room turn or pipeline node started. ``kind`` is "plan", "room" or "pipeline"
+    (room: ``number`` is the turn and ``total`` the maximum turns; pipeline: ``number`` is the
+    node's place in the definition, ``total`` the node count and ``agent`` "NODE (op)")."""
     run_id: str
     kind: str
     number: int
@@ -176,7 +177,7 @@ class StepStarted(_StepEvent):
 
 @dataclass(frozen=True)
 class StepFinished(_StepEvent):
-    """A plan step, room turn or swarm task finished. ``status`` is one of:
+    """A plan step, room turn, swarm task or pipeline node finished. ``status`` is one of:
 
     - plan step: "passed" (the reviewer passed it), "skipped" (the user skipped it after a
       failure), "failed review" (the reviewer's last verdict was FAIL, and the user stopped
@@ -186,7 +187,8 @@ class StepFinished(_StepEvent):
       budget ran out, keeping the partial answer; or the room was stopped mid-turn, with no
       answer kept), "stopped" (the room was stopped while a parallel opening was running);
     - swarm task: "done", "failed", "cut" and "stopped", as for a room turn; the swarm's merge
-      step is "done", "failed" or "stopped".
+      step is "done", "failed" or "stopped";
+    - pipeline node (``kind`` "pipeline"): "ok", "failed" or "skipped".
     """
     run_id: str
     kind: str

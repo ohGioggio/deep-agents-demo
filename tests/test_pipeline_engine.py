@@ -1,0 +1,228 @@
+"""The pipeline compiler and runner: the triage fixture through a real run store, folder and output store."""
+import dataclasses
+import json
+import tempfile
+import threading
+import unittest
+from functools import partial
+from pathlib import Path
+
+from deepagents.backends import FilesystemBackend
+from langchain_core.runnables import RunnableLambda
+from langgraph.checkpoint.memory import InMemorySaver
+
+from deep_agents_demo.features.files.feature import deliver_file
+from deep_agents_demo.features.pipelines.compile import merge_disjoint
+from deep_agents_demo.features.pipelines.folder import ChatFolder
+from deep_agents_demo.features.pipelines.ops import CATALOG, OpContext
+from deep_agents_demo.features.pipelines.runner import PipelineRunner
+from deep_agents_demo.models.events import FileEvent, StepFinished, StepStarted
+from deep_agents_demo.persistence.outputs import OutputStore
+from deep_agents_demo.persistence.pipeline_runs import PipelineRunStore
+
+TRIAGE = json.loads((Path(__file__).parent / "fixtures" / "pipelines" / "triage.json").read_text("utf-8"))
+CAPS = frozenset({"model", "file_output"})
+
+
+class Sink:
+    def __init__(self):
+        self.events = []
+        self.lock = threading.Lock()
+
+    def emit(self, event):
+        with self.lock:
+            self.events.append(event)
+
+
+class StubModel:
+    """Scripted structured replies by schema; thread-safe. ``barrier`` holds the three analyses together."""
+
+    def __init__(self, urgency="normal", confidence=0.9, barrier=None, classify_reply=None):
+        self.urgency, self.confidence, self.barrier = urgency, confidence, barrier
+        self.classify_reply = classify_reply
+        self.lock = threading.Lock()
+        self.calls = []
+
+    def with_structured_output(self, schema):
+        fields = set(schema.model_fields)
+
+        def respond(messages):
+            with self.lock:
+                self.calls.append(fields)
+            if self.barrier is not None and "subject" not in fields:
+                self.barrier.wait()
+            if "category" in fields:
+                if self.classify_reply is not None:
+                    return self.classify_reply
+                return {"category": "billing", "urgency": self.urgency, "confidence": self.confidence,
+                        "reason": "r"}
+            if "keywords" in fields:
+                return {"keywords": ["a", "b"]}
+            if "subject" in fields:
+                return {"subject": "s", "body": "b"}
+            return {"text": "short summary"}
+        return RunnableLambda(respond)
+
+
+def start(definition, inputs):
+    return {"action": "start", "pipeline": "triage", "revision": 1, "definition": definition, "inputs": inputs}
+
+
+class EngineTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        files = self.root / "files"
+        (files / "inbox").mkdir(parents=True)
+        (files / "inbox" / "m.txt").write_text("my invoice is wrong")
+        self.folder = ChatFolder(FilesystemBackend(root_dir=files, virtual_mode=True), "", "local", files)
+        self.files = files
+        self.outputs = OutputStore(self.root / "out")
+        self.store = PipelineRunStore(self.root / "runs.db")
+        self.addCleanup(self.store.close)
+        self.saver = InMemorySaver()
+        self.sink = Sink()
+
+    def runner(self, model, catalog=None, capabilities=CAPS):
+        def context(run_id, node_id):
+            return OpContext(run_id=run_id, node_id=node_id, model=model, folder=self.folder,
+                             deliver=partial(deliver_file, self.outputs, "u", "c"), attachments=None, chat="c")
+        return PipelineRunner(store=self.store, catalog=catalog or CATALOG, checkpointer=self.saver,
+                              context=context, chat_thread="u:c", user="u", chat="c", sink=self.sink,
+                              capabilities=capabilities, pid=4242, host="h")
+
+    def statuses(self, run_id):
+        return {n.node: n.status for n in self.store.nodes(run_id)}
+
+    def test_triage_takes_each_route(self):
+        cases = {
+            "review": (dict(confidence=0.2), {"review": "ok", "urgent_answer": "skipped",
+                                              "normal_answer": "skipped"}, "review/m.txt"),
+            "urgent": (dict(urgency="high"), {"urgent_answer": "ok", "urgent_move": "ok",
+                                              "normal_answer": "skipped", "review": "skipped"},
+                       "billing/urgent/m.txt"),
+            "normal": (dict(urgency="normal"), {"normal_answer": "ok", "normal_move": "ok",
+                                                "urgent_answer": "skipped"}, "billing/m.txt"),
+        }
+        for name, (model_args, expected, moved) in cases.items():
+            with self.subTest(route=name):
+                (self.files / "inbox").mkdir(exist_ok=True)
+                (self.files / "inbox" / "m.txt").write_text("my invoice is wrong")
+                self.sink.events.clear()
+                result = self.runner(StubModel(**model_args)).run(start(TRIAGE, {"file": "inbox/m.txt"}))
+                self.assertEqual(result.status, "completed", result.error)
+                statuses = self.statuses(result.run_id)
+                for node, status in expected.items():
+                    self.assertEqual(statuses[node], status, node)
+                self.assertEqual(len(statuses), len(TRIAGE["nodes"]))
+                self.assertTrue((self.files / moved).exists())
+                self.assertEqual(result.outputs["summary"], "short summary")
+                self.assertIn("report", result.outputs)
+                self.assertEqual(self.store.get("u", "c", result.run_id).status, "completed")
+                self.assertEqual(len(result.delivered), 1)
+                files = [e for e in self.sink.events if isinstance(e, FileEvent)]
+                self.assertEqual(len(files), 1)
+                self.assertEqual(files[0].name, "triage-m.md")
+        self.assertEqual(len(self.outputs.list("u", "c")), 1)  # one name, three versions
+
+    def test_events_cover_every_node(self):
+        result = self.runner(StubModel(urgency="high")).run(start(TRIAGE, {"file": "inbox/m.txt"}))
+        started = [e for e in self.sink.events if isinstance(e, StepStarted)]
+        finished = [e for e in self.sink.events if isinstance(e, StepFinished)]
+        self.assertTrue(all(e.kind == "pipeline" and e.total == len(TRIAGE["nodes"]) for e in started))
+        self.assertIn("read (file.read_text@1)", [e.agent for e in started])
+        self.assertEqual(len(finished), len(TRIAGE["nodes"]))
+        self.assertEqual({e.status for e in finished}, {"ok", "skipped"})
+        self.assertEqual(result.status, "completed")
+
+    def test_the_three_analyses_run_in_parallel(self):
+        model = StubModel(barrier=threading.Barrier(3, timeout=5))
+        result = self.runner(model).run(start(TRIAGE, {"file": "inbox/m.txt"}))
+        self.assertEqual(result.status, "completed", result.error)
+
+    def test_barrier_waits_for_all_three(self):
+        result = self.runner(StubModel()).run(start(TRIAGE, {"file": "inbox/m.txt"}))
+        rows = {n.node: n for n in self.store.nodes(result.run_id)}
+        last = max(rows[n].finished for n in ("summary", "keywords", "classify"))
+        self.assertGreaterEqual(rows["route"].started, last)
+
+    def test_failed_node_fails_the_run_and_skips_the_rest(self):
+        model = StubModel(classify_reply={})
+        result = self.runner(model).run(start(TRIAGE, {"file": "inbox/m.txt"}))
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.error["node"], "classify")
+        self.assertEqual(result.error["code"], "invalid_output")
+        self.assertEqual(result.error["delivered"], [])
+        statuses = self.statuses(result.run_id)
+        self.assertEqual(statuses["classify"], "failed")
+        self.assertEqual(statuses["deliver"], "skipped")
+        self.assertEqual(statuses["route"], "skipped")
+        self.assertEqual(self.store.get("u", "c", result.run_id).status, "failed")
+
+    def test_lt_on_null_fails_the_run(self):
+        def classify(ctx, args):
+            return {"category": "billing", "urgency": "high", "confidence": None, "reason": "r"}
+        catalog = dict(CATALOG)
+        catalog["llm.classify@1"] = dataclasses.replace(CATALOG["llm.classify@1"], run=classify)
+        result = self.runner(StubModel(), catalog).run(start(TRIAGE, {"file": "inbox/m.txt"}))
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.error["node"], "route")
+        self.assertEqual(result.error["code"], "condition_error")
+        self.assertEqual(self.statuses(result.run_id)["deliver"], "skipped")
+
+    def test_other_exceptions_become_internal_error_cut_to_300(self):
+        def boom(ctx, args):
+            raise RuntimeError("x" * 500)
+        catalog = dict(CATALOG)
+        catalog["llm.summarize@1"] = dataclasses.replace(CATALOG["llm.summarize@1"], run=boom)
+        result = self.runner(StubModel(), catalog).run(start(TRIAGE, {"file": "inbox/m.txt"}))
+        self.assertEqual(result.error["code"], "internal_error")
+        self.assertEqual(len(result.error["message"]), 300)
+
+    def test_capability_unavailable_before_anything_runs(self):
+        result = self.runner(StubModel(), capabilities=frozenset({"model"})).run(
+            start(TRIAGE, {"file": "inbox/m.txt"}))
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.error["code"], "invalid_definition")
+        self.assertEqual(self.store.nodes(result.run_id), [])
+        self.assertEqual(self.store.get("u", "c", result.run_id).status, "failed")
+
+    def test_bad_inputs_fail_before_anything_runs(self):
+        result = self.runner(StubModel()).run(start(TRIAGE, {}))
+        self.assertEqual((result.status, result.error["code"]), ("failed", "invalid_inputs"))
+        self.assertEqual(self.store.nodes(result.run_id), [])
+
+    def test_thread_is_under_the_chat(self):
+        result = self.runner(StubModel()).run(start(TRIAGE, {"file": "inbox/m.txt"}))
+        self.assertRegex(result.run_id, r"^[0-9a-f]{8}$")
+        threads = {t.config["configurable"]["thread_id"] for t in self.saver.list(None)}
+        self.assertEqual(threads, {f"u:c:pipeline:{result.run_id}"})
+
+    def test_stop_flag_ends_the_run_stopped_before_a_node(self):
+        runner = self.runner(StubModel())
+        runner.request_pause()
+        result = runner.run(start(TRIAGE, {"file": "inbox/m.txt"}))
+        self.assertEqual(result.status, "stopped")
+        self.assertEqual(self.store.nodes(result.run_id), [])
+        self.assertEqual(self.store.get("u", "c", result.run_id).status, "stopped")
+
+    def test_losing_the_lease_stops_the_run(self):
+        runner = self.runner(StubModel())
+        real = self.store.node_started
+
+        def taken(run_id, node, input, *, pid, host):
+            self.store.db.execute("UPDATE pipeline_runs SET pid = 1 WHERE id = ?", (run_id,))
+            return real(run_id, node, input, pid=pid, host=host)
+        self.store.node_started = taken
+        result = runner.run(start(TRIAGE, {"file": "inbox/m.txt"}))
+        self.assertEqual((result.status, result.error["code"]), ("stopped", "lost_lease"))
+
+    def test_merge_disjoint_refuses_a_duplicate(self):
+        self.assertEqual(merge_disjoint({"a": 1}, {"b": 2}), {"a": 1, "b": 2})
+        with self.assertRaises(ValueError):
+            merge_disjoint({"a": 1}, {"a": 2})
+
+
+if __name__ == "__main__":
+    unittest.main()
