@@ -3,6 +3,7 @@ folder, deepagents' offload files are per chat, and --tidy-sandbox."""
 import contextlib
 import hashlib
 import io
+import shutil
 import tempfile
 import unittest
 from dataclasses import replace
@@ -338,6 +339,35 @@ class RuntimeTests(unittest.TestCase):
         scope.chat = "c2"
         self.assertEqual(folder(), "/sandbox/alice/c2")
         self.assertIsNone(runtime_module.working_folder(shared, setup, scope))
+
+
+class PinnedScopeTests(unittest.TestCase):
+    def test_pinned_refuses_changes(self):
+        live = ChatScope("u", "a")
+        p = live.pinned()
+        self.assertIsInstance(p, ChatScope)
+        with self.assertRaises(AttributeError):
+            p.chat = "b"
+        with self.assertRaises(AttributeError):
+            p.user = "v"
+        live.chat = "b"
+        self.assertEqual(p.chat, "a")
+        self.assertEqual(p.folder("/sandbox"), ChatScope("u", "a").folder("/sandbox"))
+        self.assertIs(p.pinned(), p)
+
+    def test_runtime_backend_for(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        settings = Settings(
+            chat=ChatSettings(api_key="unused", model="unused", base_url=None),
+            memory=MemorySettings(enabled=False), rag_enabled=False,
+            paths=Paths(data=root / "data", workspace=root / "ws",
+                        checkpoints=root / "data" / "checkpoints.sqlite"))
+        prepare_workspace(settings)
+        with patch.object(runtime_module, "chat_model", return_value=Model(responses=[AIMessage(content="hi")])),                 Resources.open(settings) as resources:
+            runtime = build_runtime(resources, "alice", chat="parks")
+            self.assertTrue(callable(runtime.backend_for))
+            self.assertIsNotNone(runtime.backend_for(runtime.scope.pinned()))
 
 
 class StartupChatNameTests(unittest.TestCase):

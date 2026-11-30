@@ -670,6 +670,44 @@ class WorkerStackTests(Workspace):
         self.assertIs(made.call_args.args[0], model)
 
 
+class PinnedBackendTests(Workspace):
+    make, run_worker = WorkerTests.make, WorkerTests.run_worker
+
+    def recording_backend_for(self, writes):
+        root = self.root
+
+        def backend_for(scope):
+            class Recording(FilesystemBackend):
+                def write(self, file_path, content):
+                    writes.append(scope.chat)
+                    return super().write(file_path, content)
+            return Recording(root_dir=str(root), virtual_mode=True)
+        return backend_for
+
+    def test_worker_with_pinned_backend_keeps_chat(self):
+        from deep_agents_demo.features.sandbox.scope import ChatScope
+        writes = []
+        live = ChatScope("u", "a")
+        backend = self.recording_backend_for(writes)(live.pinned())
+        make = self.make(call("write_file", {"file_path": "/note.txt", "content": "hi"}, "w1"))
+        worker = make("general-purpose", backend=backend)
+        live.chat = "other"
+        self.run_worker(worker)
+        self.assertEqual(writes, ["a"])
+
+    def test_make_without_backend_uses_shared(self):
+        from deep_agents_demo.core import assembly
+        shared = self.backend()
+        model = Model(responses=[AIMessage(content="x")])
+        make = worker_factory(model, InMemorySaver(), shared)
+        with patch.object(assembly, "FilesystemMiddleware", wraps=assembly.FilesystemMiddleware) as fs:
+            make("general-purpose")
+            self.assertIs(fs.call_args.kwargs["backend"], shared)
+            other = self.backend()
+            make("general-purpose", backend=other)
+            self.assertIs(fs.call_args.kwargs["backend"], other)
+
+
 class ChatCleanupTests(Workspace):
     def test_deleting_a_chat_removes_its_plan_threads(self):
         from langgraph.checkpoint.sqlite import SqliteSaver

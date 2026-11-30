@@ -55,3 +55,19 @@ class ChatScope:
 
     def folder(self, root: str) -> str:
         return chat_folder(root, self.user, self.chat)
+
+    def pinned(self) -> "ChatScope":
+        """A frozen copy: a /switch or /rename on this scope never moves it."""
+        return PinnedScope(self.user, self.chat)
+
+
+class PinnedScope(ChatScope):
+    """A ChatScope that refuses assignment once built (for work that must stay in one chat)."""
+
+    def __setattr__(self, name, value):
+        if "chat" in self.__dict__:
+            raise AttributeError(f"A pinned scope can't change {name!r}")
+        super().__setattr__(name, value)
+
+    def pinned(self) -> "ChatScope":
+        return self

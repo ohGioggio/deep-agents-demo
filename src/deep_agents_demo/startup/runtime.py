@@ -62,6 +62,7 @@ class Runtime:
     say: object = _quiet    # notes for the user outside a turn
     make_worker: object = None  # (name, extra_middleware) -> a standalone agent, for plan runners
     outputs: object = None  # the OutputStore: files the agent delivered, for front ends to list
+    backend_for: object = None  # (ChatScope) -> this user's backend working for that scope, e.g. a pinned one
     scope: object = None    # the ChatScope: the current user and chat, which the backend reads on each call
     folders: object = None  # the ChatFolders: moves or removes a chat's folders on rename and delete
     attachments_store: object = None  # the AttachmentStore: records of the files attached to chats
@@ -269,6 +270,7 @@ def build_runtime(resources: Resources, user: str, notify=None, chat: str = "def
                       uploads=Uploads(settings.paths.workspace, user, setup.skills_prefix),
                       agents=agents, agent_manager=my_agents, rebuild=make_agent, say=say,
                       make_worker=make, outputs=resources.outputs, scope=scope,
+                      backend_for=lambda s: user_backend(setup, user, s),
                       attachments_store=resources.attachments, attachments=attachments,
                       folders=chat_folders(settings, setup, user),
                       lookup_tools=frozenset(tool_name(tool) for f in enabled for tool in f.lookups)

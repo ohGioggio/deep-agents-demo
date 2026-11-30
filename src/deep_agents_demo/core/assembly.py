@@ -258,7 +258,7 @@ def build_agent(model, checkpointer, backend, features=(), *, skills_prefix="", 
 
 def worker_factory(model, checkpointer, backend, features=(), *, skills_prefix="", disabled_tools=(),
                    agents=(), model_for=None, max_calls=25, builtins=()):
-    """``make(name, extra_middleware=())``: one agent as a standalone graph, for runners
+    """``make(name, extra_middleware=(), backend=None)``: one agent as a standalone graph, for runners
     on the chat loop's thread (plan workers and reviewers). It gets exactly what the
     same agent gets as a subagent: its tools and limits, DISABLED_TOOLS, skill gates,
     the call cap, the deny rules and the main agent's approvals. Returns None for an
@@ -269,11 +269,13 @@ def worker_factory(model, checkpointer, backend, features=(), *, skills_prefix="
                   agents=list(by_name.values()), model_for=model_for, max_calls=max_calls)
     specs = {spec["name"]: spec for spec in a.subagents}
     shared_tools = [tool for tool in a.tools if tool_name(tool) not in MAIN_ONLY]
+    shared_backend = backend
 
-    def make(name, extra_middleware=()):
+    def make(name, extra_middleware=(), backend=None):
         spec = specs.get(name)
         if spec is None:
             return None
+        backend = backend or shared_backend  # a runner can bind the worker to a pinned chat's backend
         # The stack Deep Agents gives a subagent: files, summarizing long contexts, patched
         # tool calls, the agent's own limits, skills, then refusal handling and approvals.
         middleware = [FilesystemMiddleware(backend=backend, permissions=a.permissions),
