@@ -315,8 +315,19 @@ class EngineTests(unittest.TestCase):
         self.addCleanup(other.close)
         real = CATALOG["llm.summarize@1"].run
         box = {}
+        started, all_started = set(), threading.Event()
+        emit = self.sink.emit
+
+        def watch(event):
+            emit(event)
+            if isinstance(event, StepStarted):
+                started.add(event.agent.split(" ")[0])
+                if {"summary", "keywords", "classify"} <= started:
+                    all_started.set()
+        self.sink.emit = watch
 
         def summary(ctx, args):
+            self.assertTrue(all_started.wait(5))  # stop only once the three analyses are all running
             if how == "flag":
                 other.request_stop("u", "c", ctx.run_id)
             else:
