@@ -1,0 +1,99 @@
+"""The user's pipelines: list, read, prepare a change for approval, save it, delete."""
+from __future__ import annotations
+
+import difflib
+import json
+from dataclasses import dataclass, field
+
+from deep_agents_demo.models.approvals import ApprovalRequest
+from deep_agents_demo.persistence.versioned_store import NEW, VersionedStore
+
+from .definition import NAME_RE, DefinitionError, Diagnostic, canonical_json, parse_definition
+from .validate import validate
+from .view import describe
+
+SCOPE = "user"
+FILE = "pipeline.json"
+NAME_RULE = "[a-z0-9][a-z0-9-]{0,47}"
+
+
+@dataclass
+class Candidate:
+    name: str
+    base_revision: int | None   # None: a new pipeline
+    raw: dict
+    diagnostics: list = field(default_factory=list)
+    request: ApprovalRequest | None = None
+
+
+def _line(d: Diagnostic) -> str:
+    text = f"{d.path or '$'}: {d.message}"
+    return f"{text} ({d.hint})" if d.hint else text
+
+
+class PipelineService:
+    def __init__(self, store: VersionedStore, user: str):
+        self.store, self.user = store, user
+
+    @staticmethod
+    def _raw(files: dict) -> dict:
+        return json.loads(files[FILE])
+
+    def list(self) -> list[tuple[str, int, str]]:
+        return [(i.name, i.version, str(self._raw(i.files).get("description", "")))
+                for i in self.store.list_current(SCOPE, self.user)]
+
+    def get(self, name: str, revision: int | None = None) -> tuple[int, dict, bool]:
+        """(revision, definition, retired); KeyError for an unknown name or revision."""
+        item = self.store.get(SCOPE, self.user, name)
+        if item is None:
+            raise KeyError(name)
+        if revision is None or revision == item.version:
+            return item.version, self._raw(item.files), item.removed
+        found = self.store.version(SCOPE, self.user, name, revision)
+        if found is None:
+            raise KeyError(f"{name} revision {revision}")
+        return found.version, self._raw(found.files), item.removed
+
+    def prepare(self, name: str, source: dict | str, *, edit: bool) -> Candidate:
+        if not isinstance(name, str) or not NAME_RE.match(name):
+            raise ValueError(f"Invalid pipeline name {name!r}: it must match {NAME_RULE}")
+        base, before = None, None
+        if edit:
+            base, before, retired = self.get(name)
+            if retired:
+                raise KeyError(name)
+        try:
+            raw = parse_definition(source).raw
+            diagnostics = validate(raw)
+        except DefinitionError as error:
+            raw, diagnostics = {}, list(error.diagnostics)
+        full = canonical_json(raw) if raw else (source if isinstance(source, str) else "")
+        diff = ""
+        if before is not None:
+            diff = "".join(difflib.unified_diff(canonical_json(before).splitlines(keepends=True),
+                                                full.splitlines(keepends=True),
+                                                f"revision {base}", "candidate"))
+        request = ApprovalRequest(
+            title="pipeline edit" if edit else "pipeline create",
+            summary=describe(raw) if raw else "", diff=diff, full=full,
+            errors=tuple(_line(d) for d in diagnostics))
+        return Candidate(name, base, raw, diagnostics, request)
+
+    def save(self, candidate: Candidate) -> int:
+        """Re-validate, then save. ValueError for an invalid candidate; RevisionConflict when the
+        pipeline changed since it was prepared."""
+        diagnostics = validate(candidate.raw) if candidate.raw else \
+            candidate.diagnostics or [Diagnostic("invalid", "", "the definition is empty")]
+        if diagnostics:
+            raise ValueError("the pipeline is not valid: " + "; ".join(_line(d) for d in diagnostics))
+        creating = candidate.base_revision is None
+        return self.store.save(SCOPE, self.user, candidate.name, {FILE: canonical_json(candidate.raw)},
+                               "create" if creating else "update",
+                               expect=NEW if creating else candidate.base_revision)
+
+    def delete(self, name: str) -> int:
+        item = self.store.get(SCOPE, self.user, name)
+        if item is None or item.removed:
+            raise KeyError(name)
+        return self.store.remove(SCOPE, self.user, name, expect=item.version)

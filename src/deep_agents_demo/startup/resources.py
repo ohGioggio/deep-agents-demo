@@ -18,8 +18,9 @@ from deep_agents_demo.features.memory.service import close_memory, make_memory
 from deep_agents_demo.features.sandbox.providers import BackendSetup, make_backend
 from deep_agents_demo.persistence.attachments import AttachmentStore
 from deep_agents_demo.persistence.outputs import OutputStore
+from deep_agents_demo.persistence.pipeline_runs import PipelineRunStore
 from deep_agents_demo.persistence.runs import RunStore
-from deep_agents_demo.persistence.versioned_store import AGENT_TABLES, VersionedStore
+from deep_agents_demo.persistence.versioned_store import AGENT_TABLES, PIPELINE_TABLES, VersionedStore
 from deep_agents_demo.providers.embeddings import CompatibleEmbeddings
 from deep_agents_demo.providers.rate_limit import rate_limiter
 
@@ -58,6 +59,8 @@ class Resources:
     outputs: OutputStore | None = None       # files the agent delivered (data/outputs)
     runs: RunStore | None = None             # each chat turn as a run (data/runs.sqlite)
     attachments: AttachmentStore | None = None  # records of the files attached to chats (data/attachments)
+    pipelines: VersionedStore | None = None  # the users' pipeline definitions (data/pipelines.sqlite)
+    pipeline_runs: PipelineRunStore | None = None  # pipeline executions (data/pipeline_runs.sqlite)
     stack: ExitStack = field(default_factory=ExitStack, repr=False)
 
     @classmethod
@@ -76,6 +79,10 @@ class Resources:
             stack.callback(agent_store.close)
             runs = RunStore(data / "runs.sqlite")
             stack.callback(runs.close)
+            pipelines = VersionedStore(data / "pipelines.sqlite", PIPELINE_TABLES)
+            stack.callback(pipelines.close)
+            pipeline_runs = PipelineRunStore(data / "pipeline_runs.sqlite")
+            stack.callback(pipeline_runs.close)
             memory = None
             if settings.memory.enabled:
                 memory = make_memory(data, settings.memory, settings.embeddings, embeddings(settings, warn))
@@ -89,7 +96,7 @@ class Resources:
             raise
         return cls(settings, checkpointer, sandbox, skill_store, agent_store, memory, documents,
                    OutputStore(settings.paths.data / "outputs"), runs,
-                   AttachmentStore(settings.paths.data / "attachments"), stack)
+                   AttachmentStore(settings.paths.data / "attachments"), pipelines, pipeline_runs, stack)
 
     def close(self) -> None:
         self.stack.close()

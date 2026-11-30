@@ -62,7 +62,7 @@ class StartupTests(unittest.TestCase):
                 patch.object(resources_module, "make_memory", side_effect=RuntimeError("qdrant locked")):
             with self.assertRaisesRegex(RuntimeError, "qdrant locked"):
                 Resources.open(self.settings)
-        self.assertEqual(len(stores), 2)
+        self.assertEqual(len(stores), 3)  # skills, agents, pipelines
         for opened in stores:
             with self.assertRaises(sqlite3.ProgrammingError):
                 opened.db.execute("SELECT 1")
@@ -72,7 +72,7 @@ class StartupTests(unittest.TestCase):
         build_runtime(resources, "alice")
         resources.close()
         self.assertEqual(self.closed, [self.memory])
-        for store in (resources.skill_store, resources.agent_store):
+        for store in (resources.skill_store, resources.agent_store, resources.pipelines, resources.pipeline_runs):
             with self.assertRaises(sqlite3.ProgrammingError):
                 store.db.execute("SELECT 1")
 

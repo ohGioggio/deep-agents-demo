@@ -5,6 +5,7 @@ wired (which model, memory, documents and sandbox an agent gets), read this
 module and ``resources.py`` (what is shared by every user); to change the wiring,
 change it here. A new feature is one more line in ``features()``.
 """
+import functools
 import threading
 from contextlib import ExitStack
 from dataclasses import dataclass, field
@@ -23,7 +24,7 @@ from deep_agents_demo.features.attachments.feature import attachments_feature
 from deep_agents_demo.features.attachments.service import Attachments
 from deep_agents_demo.features.catalog.feature import catalog_feature
 from deep_agents_demo.features.documents.feature import documents_feature
-from deep_agents_demo.features.files.feature import files_feature
+from deep_agents_demo.features.files.feature import deliver_file, files_feature
 from deep_agents_demo.features.guardrails.feature import Guardrails
 from deep_agents_demo.features.images.feature import images_feature
 from deep_agents_demo.features.images.uploads import Uploads
@@ -33,13 +34,18 @@ from deep_agents_demo.features.memory.service import (
 )
 from deep_agents_demo.features.memory.updates import MemoryDecider
 from deep_agents_demo.features.orchestration.feature import orchestration_feature
+from deep_agents_demo.features.pipelines.folder import folder_for
+from deep_agents_demo.features.pipelines.ops import CATALOG, OpContext, capabilities
+from deep_agents_demo.features.pipelines.runner import PipelineRunner
+from deep_agents_demo.features.pipelines.service import PipelineService
 from deep_agents_demo.features.sandbox.chat_files import CHAT_FILES, ChatFolders, local_chat_folder
 from deep_agents_demo.features.sandbox.feature import chat_folder_feature
 from deep_agents_demo.features.sandbox.scope import ChatScope, chat_folder, user_folder
 from deep_agents_demo.features.skills.manager import SkillManager
-from deep_agents_demo.persistence.chats import Chats
+from deep_agents_demo.persistence.chats import Chats, thread_id
 from deep_agents_demo.persistence.attachments import AttachmentStore
 from deep_agents_demo.persistence.outputs import OutputStore
+from deep_agents_demo.persistence.pipeline_runs import PipelineRunStore
 from deep_agents_demo.persistence.runs import RunStore
 from deep_agents_demo.providers.chat import chat_model, memory_chat_model
 from deep_agents_demo.startup.resources import Resources
@@ -67,6 +73,8 @@ class Runtime:
     folders: object = None  # the ChatFolders: moves or removes a chat's folders on rename and delete
     attachments_store: object = None  # the AttachmentStore: records of the files attached to chats
     attachments: object = None  # the Attachments service: attaches a file to the current chat
+    pipelines: object = None  # the PipelineService: this user's pipelines
+    pipeline_runner: object = None  # (sink) -> a PipelineRunner bound to the current chat when called
     lookup_tools: frozenset = frozenset()  # the enabled lookup tools (swarm workers may use them too)
     lock: object = field(default_factory=threading.RLock, repr=False, compare=False)  # one rebuild at a time
     rebuild_failed: bool = field(default=False, repr=False, compare=False)  # the last rebuild raised
@@ -265,7 +273,8 @@ def build_runtime(resources: Resources, user: str, notify=None, chat: str = "def
         return skills.plan(name, args) or my_agents.plan(name, args) or guardrails.preview(name, args)
 
     runtime = Runtime(agent=agent, chats=Chats(saver, agent, user, outputs=resources.outputs, runs=resources.runs,
-                                               attachments=resources.attachments),
+                                               attachments=resources.attachments,
+                                               stores=(resources.pipeline_runs,)),
                       preview=preview,
                       uploads=Uploads(settings.paths.workspace, user, setup.skills_prefix),
                       agents=agents, agent_manager=my_agents, rebuild=make_agent, say=say,
@@ -275,8 +284,26 @@ def build_runtime(resources: Resources, user: str, notify=None, chat: str = "def
                       folders=chat_folders(settings, setup, user),
                       lookup_tools=frozenset(tool_name(tool) for f in enabled for tool in f.lookups)
                       - frozenset(settings.disabled_tools))
+    runtime.pipelines = PipelineService(resources.pipelines, user)
+    runtime.pipeline_runner = lambda sink: pipeline_runner(resources, runtime, user, sink)
     my_agents.refresh = runtime.refresh  # list_agents shows an agent approved in this message
     return runtime
+
+
+def pipeline_runner(resources: Resources, runtime: Runtime, user: str, sink) -> PipelineRunner:
+    """A runner for the chat the user is in right now: it stays in that chat even after a /switch."""
+    settings = resources.settings
+    pinned = runtime.scope.pinned()
+    model = chat_model(settings)
+
+    def context(run_id: str, node_id: str) -> OpContext:
+        return OpContext(run_id, node_id, model=model, folder=folder_for(runtime.attachments, pinned),
+                         deliver=functools.partial(deliver_file, resources.outputs, user, pinned.chat),
+                         attachments=runtime.attachments, chat=pinned.chat)
+
+    return PipelineRunner(store=resources.pipeline_runs, catalog=CATALOG, checkpointer=resources.checkpointer,
+                          context=context, chat_thread=thread_id(user, pinned.chat), user=user,
+                          chat=pinned.chat, sink=sink, capabilities=capabilities(settings))
 
 
 def history_runtime(settings: Settings, user: str, stack: ExitStack) -> Runtime:
@@ -289,5 +316,8 @@ def history_runtime(settings: Settings, user: str, stack: ExitStack) -> Runtime:
     runs = RunStore(settings.paths.data / "runs.sqlite")
     stack.callback(runs.close)
     attachments = AttachmentStore(settings.paths.data / "attachments")
-    return Runtime(agent=agent, chats=Chats(saver, agent, user, outputs=outputs, runs=runs, attachments=attachments),
+    pipeline_runs = PipelineRunStore(settings.paths.data / "pipeline_runs.sqlite")  # so a delete clears them too
+    stack.callback(pipeline_runs.close)
+    return Runtime(agent=agent, chats=Chats(saver, agent, user, outputs=outputs, runs=runs, attachments=attachments,
+                                            stores=(pipeline_runs,)),
                    outputs=outputs, attachments_store=attachments)
