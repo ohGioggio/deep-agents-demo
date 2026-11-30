@@ -285,7 +285,7 @@ def build_runtime(resources: Resources, user: str, notify=None, chat: str = "def
                       folders=chat_folders(settings, setup, user),
                       lookup_tools=frozenset(tool_name(tool) for f in enabled for tool in f.lookups)
                       - frozenset(settings.disabled_tools))
-    runtime.pipelines = PipelineService(resources.pipelines, user)
+    runtime.pipelines = PipelineService(resources.pipelines, user, capabilities=capabilities(settings))
     runtime.pipeline_runs = resources.pipeline_runs
     runtime.pipeline_runner = lambda sink: pipeline_runner(resources, runtime, user, sink)
     my_agents.refresh = runtime.refresh  # list_agents shows an agent approved in this message

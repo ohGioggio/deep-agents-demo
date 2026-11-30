@@ -340,8 +340,8 @@ class ChatSession:
         else:
             self.room(names, question, room_format)
 
-    @command("pipeline", usage="/pipeline list|show|create|edit|delete|run|runs|trace|resume|stop ...",
-             summary="your pipelines: manage, run and inspect them")
+    @command("pipeline", usage="/pipeline list|show|create|edit|check|delete|run|runs|trace|resume|stop ...",
+             summary="your pipelines: manage, check, run and inspect them")
     def pipeline_command(self, arg):
         if self.pipeline is None:
             self.say("Pipelines can't run here.")

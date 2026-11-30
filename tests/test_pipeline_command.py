@@ -93,6 +93,54 @@ class CommandTests(unittest.TestCase):
             self.assertIsInstance(result, str, bad)
             self.assertIn("/pipeline list", result)
 
+    def test_check_parses(self):
+        self.assertEqual(parse_pipeline_command("check --from x.json"),
+                         PipelineCommand("check", from_path="x.json"))
+        for bad in ["check", "check a --from x.json", "check --from", "check --from x.json -- hi"]:
+            self.assertIsInstance(parse_pipeline_command(bad), str, bad)
+
+    def test_check_valid_file_prints_ok_counts(self):
+        self.run_cmd(f"check --from {shlex.quote(str(TRIAGE_PATH))}")
+        self.assertEqual(self.text(), "OK: 12 nodes, 3 routes, model in 5 nodes, changes files in 4")
+
+    def test_check_invalid_file_prints_diagnostics(self):
+        bad = Path(self.tmp.name) / "bad.json"
+        bad.write_text("{}", encoding="utf-8")
+        self.run_cmd(f"check --from {shlex.quote(str(bad))}")
+        self.assertNotIn("OK", self.text())
+        for line in self.out[0].splitlines():
+            self.assertRegex(line, r"^\S+: .+")
+        notjson = Path(self.tmp.name) / "nj.json"
+        notjson.write_text("{nope", encoding="utf-8")
+        self.out.clear()
+        self.run_cmd(f"check --from {shlex.quote(str(notjson))}")
+        self.assertEqual(len(self.out[0].splitlines()), 1)
+        self.assertIn("not valid JSON", self.text())
+
+    def test_check_reports_capabilities(self):
+        self.service = PipelineService(self.store, "alice", capabilities=frozenset({"model"}))
+        self.run_cmd(f"check --from {shlex.quote(str(TRIAGE_PATH))}")
+        self.assertIn("file_output", self.text())
+        self.assertNotIn("OK", self.text())
+
+    def test_check_saves_nothing_and_asks_nothing(self):
+        self.run_cmd(f"check --from {shlex.quote(str(TRIAGE_PATH))}")
+        self.assertEqual(self.service.list(), [])
+        self.assertEqual(self.interaction.requests, [])
+
+    def test_check_file_errors_match_create(self):
+        big = Path(self.tmp.name) / "big.json"
+        big.write_bytes(b" " * 1_000_001)
+        latin = Path(self.tmp.name) / "latin.json"
+        latin.write_bytes(b"\xff\xfe\x00")
+        for path in (big, latin, Path(self.tmp.name), Path(self.tmp.name) / "nope.json"):
+            self.out.clear()
+            self.run_cmd(f"create a --from {shlex.quote(str(path))}")
+            created = self.text()
+            self.out.clear()
+            self.run_cmd(f"check --from {shlex.quote(str(path))}")
+            self.assertEqual(self.text(), created)
+
     def test_values_keep_equals_quotes_and_unicode(self):
         self.assertEqual(parse_values(shlex.split('x="a=b c" n=3 l=\'["a"]\' s="3" u=città q=\'{"k": 1}\'')),
                          {"x": "a=b c", "n": 3, "l": ["a"], "s": 3, "u": "città", "q": {"k": 1}})

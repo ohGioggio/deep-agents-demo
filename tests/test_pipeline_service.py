@@ -39,6 +39,21 @@ class ServiceTests(unittest.TestCase):
         self.addCleanup(lambda: self.store.close())
         self.svc = PipelineService(self.store, "alice")
 
+    def test_check_counts_and_never_saves(self):
+        result = self.svc.check(TRIAGE)
+        self.assertEqual((result.diagnostics, result.nodes, result.routes, result.model, result.effects),
+                         ([], 12, 3, 5, 4))
+        self.assertEqual(self.svc.list(), [])
+
+    def test_check_uses_the_service_capabilities(self):
+        svc = PipelineService(self.store, "alice", capabilities=frozenset({"model"}))
+        self.assertIn("capability_unavailable", [d.code for d in svc.check(TRIAGE).diagnostics])
+
+    def test_check_bad_definition_has_diagnostics_and_zero_counts(self):
+        result = self.svc.check("{")
+        self.assertEqual(result.diagnostics[0].code, "invalid_json")
+        self.assertEqual((result.nodes, result.routes, result.model, result.effects), (0, 0, 0, 0))
+
     def test_create_list_get_history_across_reopen(self):
         c = self.svc.prepare("triage", TRIAGE, edit=False)
         self.assertEqual(c.diagnostics, [])

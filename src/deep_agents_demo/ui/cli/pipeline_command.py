@@ -11,11 +11,12 @@ from pathlib import Path
 
 from deep_agents_demo.features.pipelines.definition import canonical_json, parse_definition
 from deep_agents_demo.features.pipelines.values import InputError, bind_inputs
+from deep_agents_demo.features.pipelines.service import _line
 from deep_agents_demo.features.pipelines.view import describe
 from deep_agents_demo.persistence.versioned_store import RevisionConflict
 
 USAGE = ("/pipeline list | show NAME [--revision N] [--json] | create NAME --from FILE.json | "
-         "edit NAME --from FILE.json | delete NAME | run NAME [key=value ...] | runs [NAME] | "
+         "edit NAME --from FILE.json | check --from FILE.json | delete NAME | run NAME [key=value ...] | runs [NAME] | "
          "trace RUN [NODE] | resume RUN | stop RUN\n"
          "In key=value a value is read as JSON when it is valid JSON (n=3, l='[\"a\"]'), else as text; "
          "to keep \"3\" as text write s='\"3\"'.")
@@ -67,6 +68,10 @@ def parse_pipeline_command(arg: str) -> PipelineCommand | str:
     sub, rest = words[0], words[1:]
     if sub == "list" and not rest and not description:
         return PipelineCommand("list")
+    if sub == "check":
+        if len(rest) == 2 and rest[0] == "--from" and not description:
+            return PipelineCommand("check", from_path=rest[1])
+        return usage
     if sub in {"show", "create", "edit", "delete"}:
         opts = {"revision": None, "json": False, "from_path": ""}
         positional, i = [], 0
@@ -202,6 +207,14 @@ class PipelineCommands:
             self.say(f"{cmd.name} changed since this preview (now revision {now}); run the edit again.")
             return
         self.say(f"Saved {cmd.name} revision {revision}.")
+
+    def _check(self, cmd) -> None:
+        result = self.runtime.pipelines.check(self._read(cmd.from_path))
+        if result.diagnostics:
+            self.say("\n".join(_line(d) for d in result.diagnostics))
+            return
+        self.say(f"OK: {result.nodes} nodes, {result.routes} routes, model in {result.model} nodes, "
+                 f"changes files in {result.effects}")
 
     def _delete(self, cmd) -> None:
         if self.runtime.pipelines.get(cmd.name)[2]:  # KeyError if unknown

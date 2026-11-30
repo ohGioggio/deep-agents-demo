@@ -9,12 +9,22 @@ from deep_agents_demo.models.approvals import ApprovalRequest
 from deep_agents_demo.persistence.versioned_store import NEW, VersionedStore
 
 from .definition import NAME_RE, DefinitionError, Diagnostic, canonical_json, parse_definition
+from .ops import CATALOG
 from .validate import validate
 from .view import describe
 
 SCOPE = "user"
 FILE = "pipeline.json"
 NAME_RULE = "[a-z0-9][a-z0-9-]{0,47}"
+
+
+@dataclass
+class CheckResult:
+    diagnostics: list
+    nodes: int = 0
+    routes: int = 0   # over all switch nodes, "otherwise" included
+    model: int = 0    # nodes whose op calls the model
+    effects: int = 0  # nodes whose op changes files or sends something
 
 
 @dataclass
@@ -32,8 +42,21 @@ def _line(d: Diagnostic) -> str:
 
 
 class PipelineService:
-    def __init__(self, store: VersionedStore, user: str):
-        self.store, self.user = store, user
+    def __init__(self, store: VersionedStore, user: str, capabilities: frozenset[str] | None = None):
+        self.store, self.user, self.capabilities = store, user, capabilities
+
+    def check(self, source: dict | str, capabilities: frozenset[str] | None = None) -> CheckResult:
+        """Validate a definition against the current capabilities and count what it does. Saves nothing."""
+        caps = self.capabilities if capabilities is None else capabilities
+        try:
+            definition = parse_definition(source)
+        except DefinitionError as error:
+            return CheckResult(list(error.diagnostics))
+        diagnostics = validate(definition.raw, capabilities=caps)
+        nodes = list(definition.nodes.values())
+        kinds = [CATALOG[n.op].kind if n.op in CATALOG else "" for n in nodes]
+        return CheckResult(diagnostics, len(nodes), sum(len(n.routes) for n in nodes),
+                           kinds.count("model"), kinds.count("effect"))
 
     @staticmethod
     def _raw(files: dict) -> dict:
