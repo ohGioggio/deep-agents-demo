@@ -64,7 +64,7 @@ _REFERENCE = rb"\d++" + _WS + rb"++\d++" + _WS + rb"++R"
 _PDF_ACTION_RAW = re.compile(
     rb"/S" + _WS + rb"*+(?:/(?:" + b"|".join(sorted(PDF_ACTIONS)) + rb")" + _NAME_END + rb"|%|" + _REFERENCE + rb")"
     rb"|/JS" + _WS + rb"*+(?:[(<]|" + _REFERENCE + rb")|/XFA" + _NAME_END)
-_PDF_ANY_STREAM = re.compile(rb"stream\r?\n")
+_PDF_ANY_STREAM = re.compile(rb"(?<!end)stream\r?\n")  # "endstream" ends one, it starts none
 _PDF_OBJECT_STREAM = re.compile(rb"/(?:ObjStm|First)" + _NAME_END)  # /N and /First make one
 _PDF_PLAIN_FLATE = re.compile(rb"/Filter" + _WS + rb"*+(?:/FlateDecode" + _NAME_END + rb"|\[" + _WS
                               + rb"*+/FlateDecode" + _WS + rb"*+\])")

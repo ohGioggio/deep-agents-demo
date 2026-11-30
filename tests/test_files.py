@@ -340,6 +340,14 @@ class BinaryFileTests(unittest.TestCase):
             validate("a.pdf", data)
             self.assertLess(time.monotonic() - started, 5)
 
+    def test_an_object_stream_ending_with_crlf_passes(self):
+        """As Word writes them: "endstream\\r\\n" ends the object stream; it starts nothing."""
+        import zlib
+        packed = zlib.compress(b"5 0 <</Type/Font>>")
+        objstm = (b"4 0 obj\r\n<</Type/ObjStm/N 1/First 4/Filter/FlateDecode/Length %d>>\r\nstream\r\n" % len(packed)
+                  + packed + b"\r\nendstream\r\nendobj\r\n")
+        self.assertIsNone(validate("a.pdf", PDF.replace(b"%%EOF", objstm + b"%%EOF")))
+
     def test_pdfs_with_large_images_pass(self):
         import zlib
         image = zlib.compress(bytes(4000 * 3000 * 3))
