@@ -16,6 +16,18 @@ from pathlib import Path
 
 SKILL_TABLES = ("skills", "skill_versions", "installs")
 AGENT_TABLES = ("agents", "agent_versions", "agent_installs")
+PIPELINE_TABLES = ("pipelines", "pipeline_versions", "pipeline_installs")
+
+NEW = "new"   # ``expect=NEW``: save only if the name has never been used (a retired name counts as used)
+
+
+class RevisionConflict(Exception):
+    """The item is not at the version the caller expected. ``current`` is its version now:
+    None if the name is unused, otherwise the current version (a retired name included)."""
+
+    def __init__(self, current: int | None):
+        super().__init__(f"item is at version {current}")
+        self.current = current
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS {items} (
@@ -83,7 +95,7 @@ class VersionedStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
         self.tables = dict(zip(("items", "versions", "installs"), tables))
-        self.db = sqlite3.connect(str(self.path), check_same_thread=False)
+        self.db = sqlite3.connect(str(self.path), check_same_thread=False, timeout=10)
         self.db.executescript(self._sql(SCHEMA))
 
     def _sql(self, text: str) -> str:
@@ -137,17 +149,16 @@ class VersionedStore:
         return [self.get(scope, owner, name) for name in names]
 
     @locked
-    def save(self, scope, owner, name, files: dict, action: str) -> int:
-        """Add a version (``action``: create, update, import, restore). Returns its number."""
-        return self._add_version(scope, owner, name, files, action, removed=False)
+    def save(self, scope, owner, name, files: dict, action: str, expect: int | str | None = None) -> int:
+        """Add a version (``action``: create, update, import, restore). Returns its number.
+        ``expect``: None saves unconditionally; ``NEW`` requires an unused name; an int requires
+        that to be the current version. Otherwise raises ``RevisionConflict``."""
+        return self._add_version(scope, owner, name, files, action, removed=False, expect=expect)
 
     @locked
-    def remove(self, scope, owner, name) -> int:
+    def remove(self, scope, owner, name, expect: int | None = None) -> int:
         """Mark the skill removed, keeping its files in a new "remove" version."""
-        current = self.get(scope, owner, name)
-        if current is None or current.removed:
-            raise KeyError(name)
-        return self._add_version(scope, owner, name, current.files, "remove", removed=True)
+        return self._add_version(scope, owner, name, None, "remove", removed=True, expect=expect)
 
     # marketplace installs: which catalogue skills a user has activated
     @locked
@@ -167,10 +178,21 @@ class VersionedStore:
         with self.db:
             self.db.execute(self._sql("DELETE FROM {installs} WHERE owner=? AND name=?"), (owner, name))
 
-    def _add_version(self, scope, owner, name, files, action, removed):
+    def _add_version(self, scope, owner, name, files, action, removed, expect=None):
+        """``files`` None (a removal) keeps the current files. The check and the write share one
+        ``BEGIN IMMEDIATE`` transaction, so another connection or process cannot slip in between."""
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        with self.db:  # one transaction
+        if not self.db.in_transaction:   # else join one the caller opened with its own writes
+            self.db.execute("BEGIN IMMEDIATE")
+        try:
             row = self._row(scope, owner, name)
+            current = row[1] if row else None
+            if expect == NEW and row is not None or isinstance(expect, int) and expect != current:
+                raise RevisionConflict(current)
+            if files is None:
+                if row is None or row[2]:
+                    raise KeyError(name)
+                files = self.version(scope, owner, name, current).files
             if row is None:
                 cursor = self.db.execute(
                     self._sql("INSERT INTO {items} (scope, owner, name, current_version, removed) VALUES (?,?,?,?,?)"),
@@ -183,4 +205,8 @@ class VersionedStore:
             self.db.execute(
                 self._sql("INSERT INTO {versions} (skill_id, version, action, files, created_at) "
                           "VALUES (?,?,?,?,?)"), (skill_id, version, action, json.dumps(files), now))
+        except BaseException:
+            self.db.rollback()
+            raise
+        self.db.commit()
         return version
