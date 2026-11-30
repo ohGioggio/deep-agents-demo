@@ -34,7 +34,8 @@ from deep_agents_demo.persistence.files import safe_folder_name
 INDEX = ".index.json"  # a delivered file can't be named this (clean_name refuses leading dots)
 OWNER = ".owner"
 _RECORD_KEYS = {"name": str, "version": int, "bytes": int, "kind": str, "caption": str, "saved_at": str}
-_VERSION = re.compile(r"^(?P<name>.+)\.v(?P<version>\d+)$")
+_VERSION = re.compile(r"^(?P<name>.+)\.v(?P<version>\d+)$")  # not a ".key" sidecar: it ends in digits
+_KEY = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 DIFF_MAX_LINES = 10_000  # longer versions are not compared line by line (the matcher is slow on them)
 
 
@@ -174,6 +175,14 @@ class OutputStore:
             if match and kept.is_file():
                 stat = kept.stat()
                 found.append((stat.st_mtime_ns, match["name"], int(match["version"]), stat.st_size))
+        keys = {}
+        for _mtime, name, version, _size in found:
+            try:
+                text = (folder / ".versions" / f"{name}.v{version}.key").read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            if _KEY.fullmatch(text):
+                keys[(name, version)] = text
         first = {}
         for mtime, name, _version, _size in sorted(found):
             first.setdefault(name, mtime)
@@ -181,6 +190,9 @@ class OutputStore:
                   "kind": Path(name).suffix.lstrip(".").lower(), "caption": "",
                   "saved_at": datetime.fromtimestamp(mtime / 1e9, timezone.utc).isoformat(timespec="seconds")}
                  for mtime, name, version, size in sorted(found, key=lambda f: (first[f[1]], f[1], f[2]))]
+        for record in index:
+            if (record["name"], record["version"]) in keys:
+                record["key"] = keys[(record["name"], record["version"])]
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
         os.replace(folder / INDEX, folder / f"{INDEX}.broken-{stamp}")
         _write(folder / INDEX, json.dumps(index, indent=2).encode("utf-8"))
@@ -190,13 +202,24 @@ class OutputStore:
         return OutputFile(record["name"], record["version"], record["bytes"], record["kind"],
                           _one_line(record["caption"]), record["saved_at"], folder / record["name"])
 
-    def save(self, user: str, chat: str, name: str, data: bytes, caption: str = "") -> OutputFile:
-        """Store ``data`` as the next version of ``name`` in this chat."""
+    def save(self, user: str, chat: str, name: str, data: bytes, caption: str = "",
+             key: str | None = None) -> OutputFile:
+        """Store ``data`` as the next version of ``name`` in this chat. With a ``key``, saving
+        again under the same key (and name and bytes) returns the version already saved."""
+        if key is not None and not _KEY.fullmatch(key):
+            raise ValueError("A delivery key is 1 to 128 letters, digits or . _ : - characters.")
         with self.lock:
             folder = self.folder(user, chat)
             index = self._index(folder)
             # The name it was first delivered under, if it differs only in case.
             name = next((r["name"] for r in index if r["name"].casefold() == name.casefold()), name)
+            used = next((r for r in index if key is not None and r.get("key") == key), None)
+            if used is not None:
+                kept_copy = folder / ".versions" / f"{used['name']}.v{used['version']}"
+                if used["name"] == name and kept_copy.is_file() and                         hashlib.sha256(kept_copy.read_bytes()).digest() == hashlib.sha256(data).digest():
+                    return self._file(folder, used)
+                raise ValueError(f"The delivery key {key!r} was already used for "
+                                 f"{used['name']} v{used['version']} with other content or another name.")
             version = 1 + max((r["version"] for r in index if r["name"] == name), default=0)
             kept = folder / ".versions" / f"{name}.v{version}"
             _write(kept, data)
@@ -205,9 +228,17 @@ class OutputStore:
             except BaseException:  # e.g. the latest copy is open in another program
                 kept.unlink(missing_ok=True)
                 raise
+            if key is not None:
+                try:
+                    _write(Path(f"{kept}.key"), key.encode("utf-8"))
+                except BaseException:
+                    kept.unlink(missing_ok=True)
+                    raise
             record = {"name": name, "version": version, "bytes": len(data),
                       "kind": Path(name).suffix.lstrip(".").lower(), "caption": _one_line(caption),
                       "saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+            if key is not None:
+                record["key"] = key
             _write(folder / INDEX, json.dumps(index + [record], indent=2).encode("utf-8"))
             self._own(folder.parent, user)
             self._own(folder, chat)

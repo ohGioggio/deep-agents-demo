@@ -223,6 +223,71 @@ class OutputStoreTests(unittest.TestCase):
         self.assertEqual([f.version for f in self.store.list("alice", "parks")], [1])
 
 
+class DeliveryKeyTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp()) / "outputs"
+        self.store = OutputStore(self.root)
+
+    def versions(self):
+        return sorted(p.name for p in (self.store.folder("u", "c") / ".versions").glob("a.md.v*")
+                      if not p.name.endswith(".key"))
+
+    def test_same_key_same_bytes_returns_existing(self):
+        first = self.store.save("u", "c", "a.md", b"one", key="r1")
+        second = self.store.save("u", "c", "a.md", b"one", key="r1")
+        self.assertEqual((first.version, second.version), (1, 1))
+        self.assertEqual(self.versions(), ["a.md.v1"])
+
+    def test_same_key_other_bytes_raises(self):
+        self.store.save("u", "c", "a.md", b"one", key="r1")
+        with self.assertRaises(ValueError) as caught:
+            self.store.save("u", "c", "a.md", b"two", key="r1")
+        self.assertIn("already used for a.md v1", str(caught.exception))
+
+    def test_same_key_other_name_raises(self):
+        self.store.save("u", "c", "a.md", b"one", key="r1")
+        with self.assertRaises(ValueError) as caught:
+            self.store.save("u", "c", "b.md", b"one", key="r1")
+        self.assertIn("already used for a.md v1", str(caught.exception))
+
+    def test_bad_key_raises(self):
+        for key in ("a b", "x" * 129, ""):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.store.save("u", "c", "a.md", b"one", key=key)
+
+    def test_no_key_has_no_key_field(self):
+        self.store.save("u", "c", "a.md", b"one")
+        index = json.loads((self.store.folder("u", "c") / ".index.json").read_text(encoding="utf-8"))
+        self.assertNotIn("key", index[0])
+        self.assertEqual([f.name for f in self.store.list("u", "c")], ["a.md"])
+
+    def test_key_survives_rebuild(self):
+        self.store.save("u", "c", "a.md", b"one", key="r1")
+        folder = self.store.folder("u", "c")
+        (folder / ".index.json").write_text("garbage", encoding="utf-8")
+        again = self.store.save("u", "c", "a.md", b"one", key="r1")
+        self.assertEqual(again.version, 1)
+        index = json.loads((folder / ".index.json").read_text(encoding="utf-8"))
+        self.assertEqual([(r["version"], r.get("key")) for r in index], [(1, "r1")])
+
+    def test_key_moves_with_a_rename(self):
+        self.store.save("u", "c", "a.md", b"one", key="r1")
+        self.store.rename_thread("u", "c", "d")
+        self.assertEqual(self.store.save("u", "d", "a.md", b"one", key="r1").version, 1)
+
+    def test_concurrent_same_key(self):
+        import threading
+        results = []
+        threads = [threading.Thread(target=lambda: results.append(
+            self.store.save("u", "c", "a.md", b"one", key="r1").version)) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(results, [1] * 8)
+        self.assertEqual(self.versions(), ["a.md.v1"])
+
+
 class DiffTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp()) / "outputs"
