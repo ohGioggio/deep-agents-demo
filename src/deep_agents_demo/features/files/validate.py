@@ -5,13 +5,13 @@ JSON: ..."), or None. Images are checked by content, never by name; text must be
 UTF-8 and free of credentials (the same scanner as memory and skills).
 """
 import csv
-import io
 import html
+import io
 import json
 import re
 import unicodedata
-import zipfile
 import xml.etree.ElementTree as ElementTree
+import zipfile
 from html.parser import HTMLParser
 from pathlib import PurePosixPath
 
@@ -24,6 +24,8 @@ ALLOWED = (".md", ".txt", ".csv", ".html", ".tex", ".svg", ".json", ".png", ".jp
 TEXT_LIMIT = 5 * 1024 * 1024
 IMAGE_LIMIT = 20 * 1024 * 1024
 BINARY_LIMIT = 50 * 1024 * 1024
+MAX_PARTS = 10_000  # entries in an Office ZIP
+MAX_SHEETS_SHOWN = 20
 DESCRIBE_READ = 1024 * 1024  # the most of any ZIP entry that is ever inflated
 # the file a ZIP must hold to be this kind of Office file, and what to call it
 OFFICE = {"docx": ("word/document.xml", "a Word document"),
@@ -94,14 +96,23 @@ def _check_binary(name: str, kind: str, data: bytes) -> str | None:
     if kind == "pdf":
         return None if data.startswith(b"%PDF-") else f"{name} is not a PDF (checked by its content)"
     try:
-        names = zipfile.ZipFile(io.BytesIO(data)).namelist()  # the names only: nothing is inflated
+        archive = zipfile.ZipFile(io.BytesIO(data))
+        names = archive.namelist()  # the names only: nothing is inflated
     except (zipfile.BadZipFile, OSError, ValueError, NotImplementedError):
         return f"{name} can't be read as a ZIP-based Office file (damaged or truncated)"
+    if len(names) > MAX_PARTS:
+        return f"{name} has too many parts ({len(names)}; at most {MAX_PARTS})"
     required, what = OFFICE[kind]
     if "[Content_Types].xml" not in names or required not in names:
         return f"{name} is not {what} (checked by its content)"
-    if any(entry.endswith("vbaProject.bin") for entry in names):
+    if any(entry.lower().endswith("vbaproject.bin") or entry.lower().startswith("xl/macrosheets/") for entry in names):
         return f"{name} is macro-enabled (it contains VBA macros); build the file without macros"
+    try:
+        types = _inflate(data, "[Content_Types].xml").decode("utf-8", errors="replace").lower()
+    except Exception:  # an entry that can't be inflated here is not a reason to refuse the file
+        types = ""
+    if "macroenabled" in types or "vbaproject" in types:
+        return f"{name} is macro-enabled (its content types declare macros); build the file without macros"
     return None
 
 
@@ -174,11 +185,12 @@ def _describe_binary(kind: str, data: bytes) -> str:
             sheets = [html.unescape(n) for n in re.findall(r"<(?:\w+:)?sheet\s[^>]*?\bname=\"([^\"]*)\"", xml)]
             if not sheets:
                 return "workbook"
-            return f"{len(sheets)} sheet{'' if len(sheets) == 1 else 's'}: {', '.join(sheets)}"
+            shown = sheets[:MAX_SHEETS_SHOWN] + ([f"+{len(sheets) - MAX_SHEETS_SHOWN} more"] if len(sheets) > MAX_SHEETS_SHOWN else [])
+            return f"{len(sheets)} sheet{'' if len(sheets) == 1 else 's'}: {', '.join(shown)}"
         if kind == "pptx":
             names = zipfile.ZipFile(io.BytesIO(data)).namelist()
             slides = len([n for n in names if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)])
             return f"{slides} slide{'' if slides == 1 else 's'}" if slides else "presentation"
-    except (zipfile.BadZipFile, KeyError, OSError, ValueError):
+    except Exception:  # describe is a courtesy: a damaged entry (zlib.error, RuntimeError...) never fails a send
         pass
     return {"docx": "document", "xlsx": "workbook", "pptx": "presentation", "pdf": "PDF"}[kind]

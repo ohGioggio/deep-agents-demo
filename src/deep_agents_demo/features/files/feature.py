@@ -81,11 +81,12 @@ def make_send_file(backend, outputs: OutputStore, user: str, chat_of: Callable[[
             problem = validate(name, found.content)
             if problem:
                 return f"Not sent: {problem}.", None
+            details = describe(name, found.content)  # before saving: a failure here saves nothing
             saved = outputs.save(user, chat, name, found.content, caption.strip()[:300])
         except Exception as error:  # a sandbox error, a locked file...: tell the agent, keep the chat
             return f"Not sent: {type(error).__name__}: {error}", None
         result = {"name": saved.name, "version": saved.version, "bytes": saved.bytes,
-                  "kind": saved.kind, "details": describe(saved.name, found.content)}
+                  "kind": saved.kind, "details": details}
         changes = _changes(outputs, user, chat, saved, found.content)
         if changes:
             result["changes"] = changes
