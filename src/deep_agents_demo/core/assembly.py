@@ -99,20 +99,18 @@ def _spec(agent, *, model, model_for, tools, skill_sources, access, max_calls,
     agent has: DISABLED_TOOLS, skill gates and, since ``interrupt_on`` isn't set
     here, the main agent's approvals. ``permissionMode`` can't loosen any of that.
     """
-    if agent.read_only:  # read-only wins over specialist tools
-        extra_tools = ()
     extras = frozenset(tool_name(tool) for tool in extra_tools)
     allowed = (frozenset(READ_ONLY) if agent.read_only
                else None if agent.tools is None else frozenset(agent.tools) | extras)
     # Deep Agents gives subagents no to-do list; ToolAccess still applies the allowlist.
     middleware = [ToolAccess(*access, allowed=allowed,
-                             denied=(frozenset(agent.disallowed) | frozenset(MAIN_ONLY) | specialist_names) - extras),
+                             denied=frozenset(agent.disallowed) | frozenset(MAIN_ONLY) | (specialist_names - extras)),
                   SubagentCallCap(min(max_calls, agent.max_turns or max_calls))]
     if allowed is None or "write_todos" in allowed:  # its prompt would mention an unusable tool
         middleware.insert(0, TodoListMiddleware())
     if agent.skills:
         middleware.append(PinSkills(agent.skills))
-    spec = {"name": agent.name, "description": agent.description, "system_prompt": agent.prompt + extra_prompt,
+    spec = {"name": agent.name, "description": agent.description, "system_prompt": agent.prompt + ("\n\n" + extra_prompt if extra_prompt else ""),
             "model": model_for(agent.model) if agent.model and model_for else model,
             "skills": skill_sources, "middleware": middleware}
     if allowed is not None:  # otherwise it inherits the main agent's tools
@@ -153,15 +151,20 @@ def _assemble(model, features, *, skills_prefix, disabled_tools, agents, model_f
     tools = [tool for f in features if not f.only_for for tool in f.tools if tool_name(tool) not in off]
     # Specialist-only tools: agent name -> its extra tools and prompt sections.
     specialist, specialist_prompt, specialist_names = {}, {}, set()
-    known = {agent.name for agent in agents}
+    known = {agent.name: agent for agent in agents}
     for f in features:
         for agent_name in dict.fromkeys(f.only_for):
-            if agent_name not in known:
+            agent = known.get(agent_name)
+            if agent is None:
                 log.warning("feature %r: only_for names an unknown agent %r", f.name, agent_name)
                 continue
-            specialist.setdefault(agent_name, []).extend(
-                tool for tool in f.tools if tool_name(tool) not in off)
-            specialist_prompt[agent_name] = specialist_prompt.get(agent_name, "") + f.prompt
+            # Its own limits win: read-only, its disallowed list, a disabled tool.
+            got = [tool for tool in f.tools if tool_name(tool) not in off
+                   and tool_name(tool) not in agent.disallowed and not agent.read_only]
+            if got:
+                specialist.setdefault(agent_name, []).extend(got)
+                if f.prompt:
+                    specialist_prompt[agent_name] = specialist_prompt.get(agent_name, "") + f.prompt
         if f.only_for:
             specialist_names.update(tool_name(tool) for tool in f.tools)
     specialist_names = frozenset(specialist_names)

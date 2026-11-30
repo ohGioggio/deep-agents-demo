@@ -21,9 +21,9 @@ def main_tool():
 NAME = tool_name(special_tool)
 
 
-def build(*, editor_tools=None, read_only=False, disabled=(), only_for=("editor",), approvals=()):
+def build(*, editor_tools=None, read_only=False, disallowed=(), disabled=(), only_for=("editor",), approvals=()):
     feature = Feature("docs", prompt="DOCS", tools=(special_tool,), only_for=only_for, approvals=approvals)
-    agents = [AgentDefinition("editor", "edits", "You edit.", tools=editor_tools, read_only=read_only),
+    agents = [AgentDefinition("editor", "edits", "You edit.", tools=editor_tools, read_only=read_only, disallowed=disallowed),
               AgentDefinition("other", "others", "You other.")]
     return _assemble(None, [Feature("base", tools=(main_tool,)), feature], skills_prefix="",
                      disabled_tools=disabled, agents=agents, model_for=None, max_calls=5)
@@ -65,12 +65,31 @@ class SpecialistToolTests(unittest.TestCase):
         self.assertIn(NAME, denied(spec(a, "other")))
 
     def test_read_only_wins(self):
-        a = build(read_only=True)
-        self.assertNotIn(NAME, names(spec(a, "editor")["tools"]))
+        s = spec(build(read_only=True), "editor")
+        self.assertNotIn(NAME, names(s["tools"]))
+        self.assertNotIn("DOCS", s["system_prompt"])
+
+    def test_own_disallowed_wins(self):
+        for tools in (None, ("main_tool",)):
+            s = spec(build(disallowed=(NAME,), editor_tools=tools), "editor")
+            self.assertNotIn(NAME, names(s.get("tools", ())))
+            self.assertIn(NAME, denied(s))
+            self.assertNotIn("DOCS", s["system_prompt"])
+
+    def test_prompt_is_separated(self):
+        self.assertEqual(spec(build(), "editor")["system_prompt"], "You edit.\n\nDOCS")
+
+    def test_researcher_denies_specialist_tool(self):
+        feature = Feature("look", tools=(main_tool,), lookups=(main_tool,))
+        a = _assemble(None, [feature, Feature("docs", tools=(special_tool,), only_for=("editor",))],
+                      skills_prefix="", disabled_tools=(), model_for=None, max_calls=5,
+                      agents=[AgentDefinition("editor", "e", "p")])
+        self.assertIn(NAME, denied(spec(a, "researcher")))
 
     def test_disabled_only_for_tool_reaches_nobody(self):
         a = build(disabled=(NAME,))
         self.assertTrue(all(NAME not in names(s.get("tools", ())) for s in a.subagents))
+        self.assertNotIn("DOCS", spec(a, "editor")["system_prompt"])
 
     def test_unknown_agent_name_warns_once(self):
         with self.assertLogs("deep_agents_demo.core.assembly", level="WARNING") as logs:
