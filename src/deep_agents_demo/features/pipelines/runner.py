@@ -70,10 +70,14 @@ class PipelineRunner:
         self.host = socket.gethostname() if host is None else host
         self._stop_after_running = False
         self._stop_now = False
+        self._epoch = 0
+        self._abandon = threading.Event()
         self._lock = threading.RLock()
         self._reset("")
 
     def _reset(self, run_id: str) -> None:
+        self._epoch += 1  # a node still running from an abandoned run must not write into this one
+        self._abandon = threading.Event()
         self.run_id = run_id
         self._definition: Definition | None = None
         self._order: dict[str, int] = {}
@@ -84,12 +88,15 @@ class PipelineRunner:
 
     # --- controls ---
     def request_pause(self) -> None:
-        """Start no new node; the ones running finish, and the run ends ``stopped``."""
+        """First Ctrl+C: start no new node; the ones running finish, and the run ends ``stopped``."""
         self._stop_after_running = True
 
     def stop(self) -> None:
-        """End the run ``stopped`` at the next node boundary."""
+        """Second Ctrl+C: start no new node and end the run ``stopped`` now. Running nodes (a model call
+        cannot be interrupted) are not waited for: their results are discarded and they run again on
+        resume. ``file.deliver``'s delivery key and ``file.move``'s already-there check make that safe."""
         self._stop_now = True
+        self._abandon.set()
 
     # --- events and records ---
     def _emit(self, event) -> None:
@@ -110,6 +117,8 @@ class PipelineRunner:
 
     # --- the run ---
     def run(self, request: dict) -> RunResult:
+        if request.get("action") == "resume":
+            return self._resume(request["run_id"])
         self._reset(secrets.token_hex(4))
         self._stop_after_running = self._stop_now = False
         run_id, raw = self.run_id, request["definition"]
@@ -126,26 +135,69 @@ class PipelineRunner:
             bound = bind_inputs(definition, given)
         except InputError as error:
             return self._refuse("invalid_inputs", str(error))
+        return self._execute(definition, bound, {"inputs": bound, "results": {}})
+
+    def _execute(self, definition: Definition, bound: dict, payload: dict | None) -> RunResult:
         self._definition = definition
         self._order = {node_id: i for i, node_id in enumerate(definition.nodes, 1)}
         graph = compile_pipeline(definition, catalog=self.catalog, run_node=self._run_node,
                                  checkpointer=self.checkpointer)
-        config = {"configurable": {"thread_id": f"{self.chat_thread}:pipeline:{run_id}"},
+        config = {"configurable": {"thread_id": f"{self.chat_thread}:pipeline:{self.run_id}"},
                   "max_concurrency": MAX_CONCURRENCY, "recursion_limit": RECURSION_LIMIT}
-        state = None
-        done = threading.Event()
+        box: dict = {}
+        finished, done = threading.Event(), threading.Event()
+        abandon = self._abandon
+
+        def work() -> None:
+            try:
+                box["state"] = graph.invoke(payload, config)
+            except _Halt:
+                pass
+            except Exception as error:  # noqa: BLE001 - the graph itself failed: still a recorded failure
+                self._halt("failed", node=None, code="internal_error", message=str(error)[:ERROR_TEXT])
+            finally:
+                finished.set()
+
         ticker = threading.Thread(target=self._beat, args=(done,), daemon=True)
         ticker.start()
+        worker = threading.Thread(target=work, daemon=True)
+        worker.start()
         try:
-            state = graph.invoke({"inputs": bound, "results": {}}, config)
-        except _Halt:
-            pass
-        except Exception as error:  # noqa: BLE001 - the graph itself failed: still a recorded failure
-            self._halt("failed", node=None, code="internal_error", message=str(error)[:ERROR_TEXT])
+            while not finished.wait(0.02):
+                if abandon.is_set():  # the second Ctrl+C: do not wait for the running nodes
+                    self._halt("stopped")
+                    break
         finally:
             done.set()
             ticker.join()
-        return self._conclude(definition, bound, state)
+        if finished.is_set():
+            worker.join()
+        return self._conclude(definition, bound, box.get("state"))
+
+    def _resume(self, run_id: str) -> RunResult:
+        def refuse(code: str, message: str) -> RunResult:
+            return RunResult(run_id, "refused", {}, {"code": code, "message": message}, [])
+        row = self.store.get(self.user, self.chat, run_id)
+        if row is None:
+            return refuse("unknown", f"no run {run_id!r} in this chat")
+        if row.status == "cancelled":
+            return refuse("cancelled", "this run was cancelled and cannot be resumed")
+        if row.status in ("completed", "failed", "needs_input"):
+            return refuse("finished", f"this run already ended {row.status}")
+        if not self.store.take_lease(self.user, self.chat, run_id, self.pid, self.host):
+            return refuse("already_running", "another process is running this run")
+        self._reset(run_id)
+        self._stop_after_running = self._stop_now = False
+        definition = parse_definition(json.loads(row.definition))  # the run's own definition, not the store's
+        bound = bind_inputs(definition, row.inputs or {})
+        for node in self.store.nodes(run_id):  # what is already done is not run again (LangGraph's checkpoint)
+            if node.status in ("ok", "skipped"):
+                self._statuses[node.node] = node.status
+                self._durations[node.node] = max(0.0, (node.finished or node.started) - node.started)
+                artifact = node.output.get("artifact") if isinstance(node.output, dict) else None
+                if node.status == "ok" and definition.nodes[node.node].op == "file.deliver@1" and artifact:
+                    self._delivered.append(artifact)
+        return self._execute(definition, bound, None)
 
     def _beat(self, done: threading.Event) -> None:
         """Keep the lease fresh while nodes run; a refused heartbeat means the lease is gone."""
@@ -179,7 +231,7 @@ class PipelineRunner:
                 self._halt("failed", node=None, code="invalid_outputs", message=str(error)[:ERROR_TEXT])
                 end = self._end
         if end and end["kind"] == "stopped":
-            self._step_events()
+            self._step_events(stopped=True)
             if not self.store.finish(run_id, "stopped", None, None, pid=self.pid, host=self.host):
                 return self._lost()
             return RunResult(run_id, "stopped", {}, None, self._delivered_copy())
@@ -216,19 +268,21 @@ class PipelineRunner:
                 break
         return status, outputs
 
-    def _step_events(self) -> None:
+    def _step_events(self, stopped: bool = False) -> None:
         with self._lock:
             snapshot = list(self._statuses.items())
             durations = dict(self._durations)
         for node_id, status in snapshot:
             if status == "running":
+                if stopped:  # abandoned mid-run: it runs again on resume
+                    continue
                 status = "failed"
             self._emit(StepFinished(self.run_id, "pipeline", self._order[node_id], status, 1,
                                     durations.get(node_id, 0.0), 0, 0))
 
     # --- one node ---
     def _run_node(self, node_id: str, state: dict) -> dict:
-        run_id, definition = self.run_id, self._definition
+        run_id, definition, epoch = self.run_id, self._definition, self._epoch
         with self._lock:
             halted = self._end is not None
         if halted:
@@ -249,20 +303,22 @@ class PipelineRunner:
         self._emit(StepStarted(run_id, "pipeline", self._order[node_id], len(definition.nodes),
                                f"{node_id} ({node.op})"))
         if bad is not None:
-            raise self._failed(node_id, started, "invalid_value", bad)
+            raise self._failed(node_id, started, "invalid_value", bad, epoch)
         try:
             if node.op == "switch":
                 output = self._decide(node, inputs, results)
             else:
                 output = self.catalog[node.op].run(self.context(run_id, node_id), args)
         except ConditionError as error:
-            raise self._failed(node_id, started, "condition_error", str(error)) from None
+            raise self._failed(node_id, started, "condition_error", str(error), epoch) from None
         except ValueResolutionError as error:
-            raise self._failed(node_id, started, "invalid_value", str(error)) from None
+            raise self._failed(node_id, started, "invalid_value", str(error), epoch) from None
         except NodeFailed as error:
-            raise self._failed(node_id, started, error.code, error.message) from None
+            raise self._failed(node_id, started, error.code, error.message, epoch) from None
         except Exception as error:  # noqa: BLE001 - an op bug is a failed node, not a crashed run
-            raise self._failed(node_id, started, "internal_error", str(error)[:ERROR_TEXT]) from None
+            raise self._failed(node_id, started, "internal_error", str(error)[:ERROR_TEXT], epoch) from None
+        if self._discarded(epoch):  # the run was stopped while this node ran: drop its result
+            raise _Halt()
         with self._lock:
             self._durations[node_id] = time.monotonic() - started
             self._statuses[node_id] = "ok"
@@ -272,7 +328,12 @@ class PipelineRunner:
         self._owned(self.store.heartbeat(run_id, pid=self.pid, host=self.host))
         return output
 
-    def _failed(self, node_id: str, started: float, code: str, message: str) -> _Halt:
+    def _discarded(self, epoch: int) -> bool:
+        return epoch != self._epoch or self._abandon.is_set()
+
+    def _failed(self, node_id: str, started: float, code: str, message: str, epoch: int) -> _Halt:
+        if self._discarded(epoch):
+            return _Halt()
         with self._lock:
             self._statuses[node_id] = "failed"
             self._durations[node_id] = time.monotonic() - started

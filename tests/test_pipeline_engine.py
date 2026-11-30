@@ -15,7 +15,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from deep_agents_demo.features.files.feature import deliver_file
 from deep_agents_demo.features.pipelines.compile import merge_disjoint
 from deep_agents_demo.features.pipelines.folder import ChatFolder
-from deep_agents_demo.features.pipelines.ops import CATALOG, OpContext
+from deep_agents_demo.features.pipelines.ops import CATALOG, NodeFailed, OpContext
 from deep_agents_demo.features.pipelines.runner import PipelineRunner
 from deep_agents_demo.models.events import FileEvent, StepFinished, StepStarted
 from deep_agents_demo.persistence.outputs import OutputStore
@@ -221,13 +221,21 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(result.status, "completed", result.error)
 
     def test_a_failure_beats_a_stop(self):
-        runner = self.runner(StubModel(classify_reply={}))
+        paused = threading.Event()
+
+        def classify(ctx, args):
+            self.assertTrue(paused.wait(5))  # fail only once the pause is set
+            raise NodeFailed("boom", "classify failed")
+        catalog = dict(CATALOG)
+        catalog["llm.classify@1"] = dataclasses.replace(CATALOG["llm.classify@1"], run=classify)
+        runner = self.runner(StubModel(), catalog)
         original = self.sink.emit
 
         def pause_at_classify(event):
             original(event)
-            if isinstance(event, StepStarted) and event.agent.startswith("summary "):
+            if isinstance(event, StepStarted) and event.agent.startswith("classify "):
                 runner.request_pause()
+                paused.set()
         self.sink.emit = pause_at_classify
         result = runner.run(start(TRIAGE, {"file": "inbox/m.txt"}))
         self.assertEqual(self.statuses(result.run_id)["classify"], "failed")
@@ -298,6 +306,147 @@ class EngineTests(unittest.TestCase):
         self.store.node_started = taken
         result = runner.run(start(TRIAGE, {"file": "inbox/m.txt"}))
         self.assertEqual((result.status, result.error["code"]), ("stopped", "lost_lease"))
+
+    # --- stop, resume and crash recovery ---
+    def _stopped_run(self, model, how="flag"):
+        """Run triage; the summary node stops it (a flag from another connection, or a pause)."""
+        other = PipelineRunStore(self.root / "runs.db")
+        self.addCleanup(other.close)
+        real = CATALOG["llm.summarize@1"].run
+        box = {}
+
+        def summary(ctx, args):
+            if how == "flag":
+                other.request_stop("u", "c", ctx.run_id)
+            else:
+                box["runner"].request_pause()
+            return real(ctx, args)
+        catalog = dict(CATALOG)
+        catalog["llm.summarize@1"] = dataclasses.replace(CATALOG["llm.summarize@1"], run=summary)
+        box["runner"] = self.runner(model, catalog)
+        return box["runner"].run(start(TRIAGE, {"file": "inbox/m.txt"}))
+
+    def _summary_calls(self, model):
+        return sum(1 for fields in model.calls if fields == {"text"})
+
+    def test_stop_flag_from_another_connection_stops_before_next_node(self):
+        result = self._stopped_run(StubModel())
+        self.assertEqual(result.status, "stopped")
+        statuses = self.statuses(result.run_id)
+        self.assertNotIn("route", statuses)
+        self.assertEqual({statuses[n] for n in ("read", "summary", "keywords", "classify")}, {"ok"})
+        self.assertEqual(self.store.get("u", "c", result.run_id).status, "stopped")
+
+    def test_resume_continues_without_rerunning_finished_nodes(self):
+        model = StubModel()
+        stopped = self._stopped_run(model)
+        self.assertEqual(self._summary_calls(model), 1)
+        self.sink.events.clear()
+        result = self.runner(model).run({"action": "resume", "run_id": stopped.run_id})
+        self.assertEqual(result.status, "completed", result.error)
+        self.assertEqual(self._summary_calls(model), 1)
+        self.assertEqual(result.outputs["summary"], "short summary")
+        self.assertEqual(self.store.get("u", "c", stopped.run_id).status, "completed")
+        finished = [e for e in self.sink.events if isinstance(e, StepFinished)]
+        self.assertEqual(len(finished), len(TRIAGE["nodes"]))  # finished nodes are re-emitted from the record
+        self.assertEqual(len(result.delivered), 1)
+
+    def test_resume_after_delivery_keeps_one_version(self):
+        first = self.runner(StubModel())
+        real = self.store.finish
+
+        def crash(*args, **kwargs):
+            raise RuntimeError("process died")
+        self.store.finish = crash
+        with self.assertRaises(RuntimeError):
+            first.run(start(TRIAGE, {"file": "inbox/m.txt"}))
+        self.store.finish = real
+        [run] = self.store.list("u", "c")
+        self.assertEqual(self.statuses(run.id)["deliver"], "ok")
+        self.store.db.execute("UPDATE pipeline_runs SET heartbeat = 0 WHERE id = ?", (run.id,))
+        self.assertEqual(self.store.get("u", "c", run.id).status, "interrupted")
+        second = PipelineRunner(store=self.store, catalog=CATALOG, checkpointer=self.saver,
+                                context=first.context, chat_thread="u:c", user="u", chat="c", sink=self.sink,
+                                capabilities=CAPS, pid=5151, host="h2")
+        result = second.run({"action": "resume", "run_id": run.id})
+        self.assertEqual(result.status, "completed", result.error)
+        [saved] = self.outputs.list("u", "c")
+        self.assertEqual(saved.version, 1)
+        row = self.store.get("u", "c", run.id)
+        self.assertEqual((row.status, row.pid, row.host), ("completed", 5151, "h2"))
+
+    def test_resume_uses_the_pinned_definition(self):
+        model = StubModel()
+        stopped = self._stopped_run(model)
+        row = self.store.get("u", "c", stopped.run_id)
+        # the runner has no pipeline store; whatever the request carries, the row's definition runs
+        result = self.runner(model).run({"action": "resume", "run_id": stopped.run_id,
+                                         "definition": {"nodes": {}}, "revision": 9})
+        self.assertEqual(result.status, "completed", result.error)
+        after = self.store.get("u", "c", stopped.run_id)
+        self.assertEqual((after.revision, after.definition), (1, row.definition))
+
+    def test_resume_refusals(self):
+        def refused(run_id):
+            return self.runner(StubModel()).run({"action": "resume", "run_id": run_id})
+        self.assertEqual(refused("nope").error["code"], "unknown")
+        done = self.runner(StubModel()).run(start(TRIAGE, {"file": "inbox/m.txt"}))
+        self.assertEqual(refused(done.run_id).error["code"], "finished")
+        failed = self.runner(StubModel(classify_reply={})).run(start(TRIAGE, {"file": "inbox/m.txt"}))
+        self.assertEqual(refused(failed.run_id).error["code"], "finished")
+        (self.files / "inbox" / "m.txt").write_text("my invoice is wrong")  # the first run moved it
+        held = self._stopped_run(StubModel())
+        self.assertTrue(self.store.take_lease("u", "c", held.run_id, 7, "other"))
+        self.assertEqual(refused(held.run_id).error["code"], "already_running")
+
+    def test_cancelled_cannot_resume(self):
+        stopped = self._stopped_run(StubModel())
+        self.assertEqual(self.store.request_stop("u", "c", stopped.run_id), "cancelled")
+        result = self.runner(StubModel()).run({"action": "resume", "run_id": stopped.run_id})
+        self.assertEqual(result.error["code"], "cancelled")
+        self.assertEqual(self.store.get("u", "c", stopped.run_id).status, "cancelled")
+
+    def test_ctrl_c_first_press_stops_after_running_nodes(self):
+        model = StubModel(barrier=threading.Barrier(3, timeout=5))
+        result = self._stopped_run(model, how="pause")
+        self.assertEqual(result.status, "stopped")
+        statuses = self.statuses(result.run_id)
+        self.assertEqual({statuses[n] for n in ("summary", "keywords", "classify")}, {"ok"})
+        self.assertNotIn("route", statuses)
+
+    def test_ctrl_c_second_press_does_not_wait_and_the_node_reruns_on_resume(self):
+        gate = threading.Event()
+        calls = []
+        real = CATALOG["llm.summarize@1"].run
+
+        def slow(ctx, args):
+            calls.append(1)
+            if len(calls) == 1:
+                gate.wait(10)
+            return real(ctx, args)
+        catalog = dict(CATALOG)
+        catalog["llm.summarize@1"] = dataclasses.replace(CATALOG["llm.summarize@1"], run=slow)
+        model = StubModel()
+        runner = self.runner(model, catalog)
+        original = self.sink.emit
+
+        def press(event):
+            original(event)
+            if isinstance(event, StepStarted) and event.agent.startswith("summary "):
+                threading.Timer(0.1, runner.stop).start()
+        self.sink.emit = press
+        started = time.monotonic()
+        result = runner.run(start(TRIAGE, {"file": "inbox/m.txt"}))
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(result.status, "stopped")
+        gate.set()  # the abandoned node finishes now; its result is discarded
+        time.sleep(0.3)
+        self.assertNotEqual(self.statuses(result.run_id).get("summary"), "ok")
+        self.assertEqual(self.store.get("u", "c", result.run_id).status, "stopped")
+        again = self.runner(model, catalog).run({"action": "resume", "run_id": result.run_id})
+        self.assertEqual(again.status, "completed", again.error)
+        self.assertEqual(len(calls), 2)  # the interrupted node ran again
+        self.assertEqual(len(self.outputs.list("u", "c")), 1)
 
     def test_merge_disjoint_refuses_a_duplicate(self):
         self.assertEqual(merge_disjoint({"a": 1}, {"b": 2}), {"a": 1, "b": 2})
