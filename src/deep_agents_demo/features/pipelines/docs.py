@@ -15,6 +15,10 @@ from .ops import CATALOG, Op
 
 EXAMPLES = Path(__file__).resolve().parents[4] / "examples" / "pipelines"
 FILES = ("GUIDE.md", "PIPELINE-LLM.md")
+# The blocks each file needs. PIPELINE-LLM.md is pasted into a model, so it uses the compact blocks:
+# no examples, and errors as short fixes.
+REQUIRED = {"GUIDE.md": ("ops", "switch", "errors"),
+            "PIPELINE-LLM.md": ("ops-compact", "switch-compact", "errors-compact")}
 COMMAND = "uv run python -m deep_agents_demo.features.pipelines.docs"
 
 # code -> (what it means, how to fix it): every code definition.py and validate.py can emit.
@@ -194,10 +198,15 @@ def _arg_notes(spec: dict, op_id: str = "", name: str = "") -> str:
     return "; ".join(notes)
 
 
-_NOTES = {("llm.classify@1", "labels"): "{field: [allowed values]}, for example {\"urgency\": [\"high\", \"low\"]}"}
+_NOTES = {
+    ("llm.classify@1", "labels"): "{field: [allowed values]}, for example {\"urgency\": [\"high\", \"low\"]}",
+    ("report.render@1", "sections"): "items are {\"heading\": string, \"value\": any}; a null shows as a dash, an empty list as (none)",
+    ("file.deliver@1", "name"): "ends in .md .txt .csv .html .tex .svg .json .png .jpg .jpeg .docx .xlsx .pptx or .pdf; "
+                                ".json, .csv, .svg and .html content must be valid",
+}
 
 
-def _render_op(op: Op) -> str:
+def _render_op(op: Op, compact: bool = False) -> str:
     out = [f"### {op.id}", "", f"*{_KINDS.get(op.kind, op.kind)}*. {op.description}", ""]
     if op.needs:
         out += ["Needs: " + ", ".join(f"`{n}`" for n in sorted(op.needs)) + ".", ""]
@@ -216,17 +225,19 @@ def _render_op(op: Op) -> str:
             out += [f"| `{name}` | {_cell(kind)} |" for name, kind in rows]
         else:
             out.append("an object with the names you give it in its arguments")
-    if op.example is not None:
+    if op.example is not None and not compact:
         node = {"id": "NAME", "op": op.id, "args": op.example}
         out += ["", "Example:", "", "```json", json.dumps(node, indent=2, ensure_ascii=False), "```"]
     return "\n".join(out)
 
 
-def render_ops() -> str:
-    return "\n\n".join(_render_op(op) for op in CATALOG.values())
+def render_ops(compact: bool = False) -> str:
+    return "\n\n".join(_render_op(op, compact) for op in CATALOG.values())
 
 
-def render_errors() -> str:
+def render_errors(compact: bool = False) -> str:
+    if compact:
+        return "\n".join(f"- `{code}`: {ERRORS[code][1]}" for code in sorted(ERRORS))
     lines = ["| Code | What it means | How to fix it |", "| --- | --- | --- |"]
     for code in sorted(ERRORS):
         cause, fix = ERRORS[code]
@@ -234,19 +245,20 @@ def render_errors() -> str:
     return "\n".join(lines)
 
 
-def render_switch() -> str:
-    example = {"id": "route", "routes": [
+def render_switch(compact: bool = False) -> str:
+    example = {"id": "route", "op": "switch", "routes": [
         {"when": {"left": {"$ref": "nodes.classify.urgency"}, "op": "eq", "right": "high"}, "go_to": "urgent"},
         {"otherwise": "normal"}]}
     out = [
         "### switch",
         "",
-        "*control*. Chooses the next node. It is a node with `routes` instead of `op` and `args`; it has "
-        "no output, so nothing can reference it.",
+        "*control*. Chooses the next node. It is a node with `\"op\": \"switch\"` and `routes` instead of "
+        "`args`; it has no output, so nothing can reference it.",
         "",
         "| Field | Type | Required | Notes |",
         "| --- | --- | --- | --- |",
         "| `id` | string | yes | the node's name |",
+        "| `op` | string | yes | always `\"switch\"` |",
         "| `routes` | list | yes | `when` routes in order, then one final `otherwise` route |",
         "",
         "Routes, tried in order:",
@@ -269,20 +281,18 @@ def render_switch() -> str:
         "`gte` accept only numbers or strings, and `in` and `not_in` need a list on the right. A "
         "comparison between types that cannot match is rejected when the pipeline is checked "
         "(`type_mismatch`).",
-        "",
-        "Example:",
-        "",
-        "```json",
-        json.dumps(example, indent=2),
-        "```",
     ]
+    if not compact:
+        out += ["", "Example:", "", "```json", json.dumps(example, indent=2), "```"]
     return "\n".join(out)
 
 
-_BLOCKS = {"ops": render_ops, "switch": render_switch, "errors": render_errors}
+_BLOCKS = {"ops": render_ops, "switch": render_switch, "errors": render_errors,
+           "ops-compact": lambda: render_ops(True), "switch-compact": lambda: render_switch(True),
+           "errors-compact": lambda: render_errors(True)}
 
 
-def refresh(path: Path, required: tuple[str, ...] = tuple(_BLOCKS)) -> bool:
+def refresh(path: Path, required: tuple[str, ...] = REQUIRED["GUIDE.md"]) -> bool:
     """Rewrite the generated blocks of ``path``; True when the file changed.
 
     Every block in ``required`` must be present as a balanced marker pair, or ValueError names the file.
@@ -316,7 +326,7 @@ def main() -> None:
     changed = []
     for name in FILES:
         path = EXAMPLES / name
-        if refresh(path):
+        if refresh(path, REQUIRED[name]):
             changed.append(name)
     sys.stdout.write(("updated: " + ", ".join(changed) if changed else "nothing changed") + "\n")
 

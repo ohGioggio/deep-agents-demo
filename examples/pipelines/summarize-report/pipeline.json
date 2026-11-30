@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "description": "Summarise a report, extract its title, author, date and topics, deliver it.",
+  "inputs": {
+    "file": {"type": "file", "required": true}
+  },
+  "nodes": [
+    {"id": "read", "op": "file.read_text@1", "args": {"file": {"$ref": "inputs.file"}}},
+    {"id": "summarize", "op": "llm.summarize@1", "args": {"text": {"$ref": "nodes.read.text"}, "max_chars": 1000}},
+    {"id": "extract", "op": "llm.extract@1", "args": {
+      "text": {"$ref": "nodes.read.text"},
+      "instructions": "The title, author, date and main topics.",
+      "schema": {"type": "object",
+                 "properties": {"title": {"type": "string"}, "author": {"type": "string", "nullable": true},
+                                "date": {"type": "string", "nullable": true},
+                                "topics": {"type": "array", "items": {"type": "string"}, "max_items": 8}},
+                 "required": ["title", "topics"]}}},
+    {"id": "report", "op": "report.render@1", "args": {
+      "format": "markdown", "title": {"$template": "Summary: {nodes.extract.title}"},
+      "sections": [
+        {"heading": "Summary", "value": {"$ref": "nodes.summarize.text"}},
+        {"heading": "Author", "value": {"$ref": "nodes.extract.author"}},
+        {"heading": "Date", "value": {"$ref": "nodes.extract.date"}},
+        {"heading": "Topics", "value": {"$ref": "nodes.extract.topics"}}]}},
+    {"id": "deliver", "op": "file.deliver@1", "args": {
+      "name": {"$template": "summary-{nodes.read.stem}.md"}, "content": {"$ref": "nodes.report.content"}}}
+  ],
+  "control": {
+    "start": "read",
+    "next": {"read": ["summarize", "extract"], "report": ["deliver"]},
+    "after_all": [{"from": ["summarize", "extract"], "to": "report"}]
+  },
+  "outputs": {"summary": {"$ref": "nodes.summarize.text"}, "topics": {"$ref": "nodes.extract.topics"}},
+  "finish": {"deliver": {"status": "completed", "outputs": {"report": {"$ref": "nodes.deliver.artifact"}}}}
+}

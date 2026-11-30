@@ -866,7 +866,12 @@ It then files the message and delivers a Markdown report.
 definition, five sample messages, and the reports, run log and traces of a live run. Its
 README has the results.
 
+- [`examples/pipelines/GUIDE.md`](examples/pipelines/GUIDE.md): how to write a pipeline.
+- [`examples/pipelines/PIPELINE-LLM.md`](examples/pipelines/PIPELINE-LLM.md): paste into any
+  LLM to have it write one.
+
 ```
+/pipeline check --from examples/pipelines/inbox-triage/pipeline.json
 /pipeline create inbox-triage --from examples/pipelines/inbox-triage/pipeline.json
 /pipeline run inbox-triage file=inbox/m.txt
 Run 3f9a1c20: completed

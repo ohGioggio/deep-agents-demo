@@ -82,6 +82,21 @@ class DocsTest(unittest.TestCase):
         lines = docs.render_ops().splitlines()
         self.assertTrue(any(l.startswith("| `max_chars` | integer | no | `800`") for l in lines))
 
+    def test_compact_blocks(self):
+        ops, switch, errors = docs.render_ops(True), docs.render_switch(True), docs.render_errors(True)
+        for text in (ops, switch):
+            self.assertNotIn("Example:", text)
+        self.assertLess(len(ops), len(docs.render_ops()))
+        self.assertIn("### switch", switch)
+        self.assertEqual(errors.splitlines()[0], f"- `barrier_across_branches`: {docs.ERRORS['barrier_across_branches'][1]}")
+        self.assertEqual(len(errors.splitlines()), len(docs.ERRORS))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "any-name.md"
+            path.write_text("<!-- generated:errors-compact -->\n<!-- /generated:errors-compact -->\n", encoding="utf-8")
+            self.assertTrue(docs.refresh(path, required=("errors-compact",)))
+            self.assertIn("- `cycle`:", path.read_text(encoding="utf-8"))
+            self.assertNotIn("| Code |", path.read_text(encoding="utf-8"))
+
     def test_committed_docs_are_fresh(self):
         files = [docs.EXAMPLES / name for name in docs.FILES]
         if not all(f.exists() for f in files):
@@ -90,7 +105,7 @@ class DocsTest(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp:
                 copy = Path(tmp) / f.name
                 copy.write_bytes(f.read_bytes())
-                self.assertFalse(docs.refresh(copy, required=("ops", "switch", "errors")), f"{f.name} is stale; run: {COMMAND}")
+                self.assertFalse(docs.refresh(copy, required=docs.REQUIRED[f.name]), f"{f.name} is stale; run: {COMMAND}")
 
 
 if __name__ == "__main__":
