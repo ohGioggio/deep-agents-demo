@@ -461,6 +461,11 @@ class SendFileTests(FilesBase):
         self.assertEqual(self.store.read("alice", "parks", "plan.md"), b"# Plan\n\nSecret sauce.")
         self.assertEqual(self.store.list("alice", "parks")[0].caption, "the plan")
 
+    def test_a_name_is_cleaned_once(self):
+        (self.workspace / "!!.md").write_bytes(b"# Plan")
+        [message] = self.run_turn(call("send_file", {"path": "/!!.md"}, "s1"))
+        self.assertEqual(json.loads(message.content)["name"], "__.md")
+
     def test_a_new_version_says_what_changed(self):
         (self.workspace / "plan.md").write_bytes(b"one\ntwo\nthree\n")
         self.run_turn(call("send_file", {"path": "/plan.md"}, "s1"))

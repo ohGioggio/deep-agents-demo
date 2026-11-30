@@ -3,21 +3,25 @@
 Every path a pipeline touches (a model's answer can end up in one) goes through ``safe`` first:
 relative, no ``..``, no backslash, no NUL, no drive letter. ``base`` is where the chat's files
 are for the backend; ``mode`` is how the Attachments service stores them (sandbox, shared, local).
+Writes and moves never overwrite: they create the target with a hard link (or an exclusive
+create), so a name that is taken, even by a parallel node, gets ``-2``, ``-3``...
+
+Shared mode has no isolation by design (the agent can already write anywhere in the shared
+sandbox), so symlinks inside it are not checked; sandbox mode is jailed and local mode resolves them.
 """
 from __future__ import annotations
 
 import os
 import posixpath
 import re
+import shlex
+import uuid
 from pathlib import Path
 
+EXISTS = 17  # exit code of "this path is already there"
+MAX_SUFFIX = 1000
 DRIVE = re.compile(r"^[A-Za-z]:")
 MODES = ("sandbox", "shared", "local")
-
-
-def quote(text: str) -> str:
-    """``text`` as one single-quoted shell word, always (even when it needs no quoting)."""
-    return "'" + text.replace("'", "'\''") + "'"
 
 
 class PathError(ValueError):
@@ -39,7 +43,7 @@ class ChatFolder:
         """``rel`` as a normalised relative path inside the folder, or PathError."""
         if not isinstance(rel, str) or not rel.strip():
             raise PathError("the path is empty")
-        if "\x00" in rel or any(ord(c) < 32 for c in rel):
+        if "\x00" in rel or any(ord(c) < 32 or ord(c) == 127 for c in rel):
             raise PathError("the path has a control character")
         if "\\" in rel:
             raise PathError("the path has a backslash")
@@ -66,18 +70,26 @@ class ChatFolder:
         return path
 
     def _run(self, command: str) -> tuple[int, str]:
-        if self.mode == "shared":  # the shared workdir holds other chats: stay under this chat's base
-            command = f"cd {quote(self.base)} && {command}"
+        if self.mode == "shared":
+            command = f"cd {shlex.quote(self.base)} && {command}"
         result = self.backend.execute(command)
         return result.exit_code, result.output or ""
 
     # --- files ---
     def exists(self, rel: str) -> bool:
+        """Whether ``rel`` is there; a folder that can't be asked raises NodeFailed (never "absent")."""
         rel = self.safe(rel)
         if self.mode == "local":
             return self._host(rel).exists()
-        code, _ = self._run(f"[ -e {quote(rel)} ] || exit 1")
-        return code == 0
+        code, output = self._run(f"[ -e {shlex.quote(rel)} ] && exit {EXISTS}; exit 0")
+        if code == EXISTS:
+            return True
+        if code != 0:
+            from . import ops
+            first = next((line.strip() for line in output.splitlines() if line.strip()), "")
+            raise ops.NodeFailed("folder_unavailable", f"could not check the chat folder for {rel} "
+                                                       f"({first or 'exit code ' + str(code)})")
+        return False
 
     def read(self, rel: str) -> bytes:
         [found] = self.backend.download_files([self._full(rel)])
@@ -85,43 +97,84 @@ class ChatFolder:
             raise FileNotFoundError(f"{rel} could not be read ({found.error or 'no content'})")
         return found.content
 
-    def _unused(self, rel: str) -> str:
-        rel = self.safe(rel)
+    @staticmethod
+    def _candidates(rel: str):
         stem, ext = posixpath.splitext(rel)
-        candidate, number = rel, 1
-        while self.exists(candidate):
-            number += 1
-            candidate = f"{stem}-{number}{ext}"
-        return candidate
+        yield rel
+        for number in range(2, MAX_SUFFIX + 1):
+            yield f"{stem}-{number}{ext}"
+        raise OSError(f"{rel}: too many files of that name")
+
+    def _link(self, source: str, rels, remove_source: bool) -> str:
+        """Hard-link ``source`` to the first free name of ``rels`` (never overwriting), and drop
+        ``source`` when ``remove_source``; the name used."""
+        for candidate in rels:
+            code, output = self._run(
+                f"if ln -- {shlex.quote(source)} {shlex.quote(candidate)} 2>/dev/null; then "
+                f"{'rm -f -- ' + shlex.quote(source) + '; ' if remove_source else ''}exit 0; "
+                f"elif [ -e {shlex.quote(candidate)} ]; then exit {EXISTS}; else exit 1; fi")
+            if code == 0:
+                return candidate
+            if code != EXISTS:
+                raise OSError(f"{candidate} could not be created ({output.strip()[:200] or 'exit code ' + str(code)})")
+        raise OSError("no free name")
 
     def write_new(self, rel: str, data: bytes) -> str:
         """Write ``data`` to ``rel``, or to ``name-2.ext``... when that exists; the path used."""
-        target = self._unused(rel)
-        [uploaded] = self.backend.upload_files([(self._full(target), data)])
+        rel = self.safe(rel)
+        if self.mode == "local":
+            for candidate in self._candidates(rel):
+                path = self._host(candidate)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    with open(path, "xb") as file:
+                        file.write(data)
+                except FileExistsError:
+                    continue
+                return candidate
+        folder = posixpath.dirname(rel)
+        temp = posixpath.join(folder, f".pipeline-{uuid.uuid4().hex}.tmp")
+        [uploaded] = self.backend.upload_files([(self._full(temp), data)])
         if uploaded.error:
-            raise OSError(f"{target} could not be written ({uploaded.error})")
-        return target
+            raise OSError(f"{rel} could not be written ({uploaded.error})")
+        try:
+            return self._link(temp, self._candidates(rel), remove_source=False)
+        finally:
+            try:
+                self._run(f"rm -f -- {shlex.quote(temp)}")
+            except Exception:
+                pass
 
     def move(self, rel: str, to_folder: str) -> str:
         """Move ``rel`` into ``to_folder`` keeping its name; a clash becomes ``-2``...; a no-op
         when it is already there. Returns the new path."""
         rel, to_folder = self.safe(rel), self.safe(to_folder)
-        name = posixpath.basename(rel)
         if posixpath.dirname(rel) == to_folder:
             return rel
         if not self.exists(rel):
             raise FileNotFoundError(f"{rel} is not in the chat folder")
-        target = self._unused(f"{to_folder}/{name}")
+        wanted = f"{to_folder}/{posixpath.basename(rel)}"
         if self.mode == "local":
-            destination = self._host(target)
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(self._host(rel), destination)
-            return target
-        code, output = self._run(f"mkdir -p -- {quote(to_folder)} && "
-                                 f"mv -n -- {quote(rel)} {quote(target)}")
+            source = self._host(rel)
+            for candidate in self._candidates(wanted):
+                destination = self._host(candidate)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    try:
+                        os.link(source, destination)
+                    except FileExistsError:
+                        continue
+                    except OSError:  # no hard links here: an exclusive copy instead
+                        with open(destination, "xb") as target:
+                            target.write(source.read_bytes())
+                except FileExistsError:
+                    continue
+                source.unlink()
+                return candidate
+        code, output = self._run(f"mkdir -p -- {shlex.quote(to_folder)}")
         if code != 0:
-            raise OSError(f"{rel} could not be moved ({output.strip()[:200] or 'exit code ' + str(code)})")
-        return target
+            raise OSError(f"{to_folder} could not be created ({output.strip()[:200] or 'exit code ' + str(code)})")
+        return self._link(rel, self._candidates(wanted), remove_source=True)
 
 
 def folder_for(runtime, scope) -> ChatFolder:

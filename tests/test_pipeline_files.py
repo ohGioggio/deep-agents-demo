@@ -1,12 +1,16 @@
 """Pipelines: the chat folder (confined paths), the file ops, and the shared delivery."""
 import hashlib
 import json
+import os
 import shlex
+import shutil
+import subprocess
 import tempfile
 import unittest
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from deepagents.backends import FilesystemBackend
 from deepagents.backends.protocol import ExecuteResponse, FileDownloadResponse, FileUploadResponse
@@ -23,10 +27,11 @@ def reply(code=0, output=""):
 
 
 class FakeBackend:
-    """A sandbox: files in a dict, ``execute`` recorded (``[ -e path ]`` answered from the dict)."""
+    """A sandbox: files in a dict keyed by absolute path, commands recorded and emulated
+    (``[ -e P ]``, ``ln -- A B``, ``rm -f -- P``, ``mkdir``); ``before_ln`` can race a writer."""
 
-    def __init__(self):
-        self.files, self.commands, self.mv_code = {}, [], 0
+    def __init__(self, base="/b"):
+        self.base, self.files, self.commands, self.fail_code, self.before_ln = base, {}, [], None, None
 
     def download_files(self, paths):
         return [FileDownloadResponse(path=p, content=self.files.get(p),
@@ -37,13 +42,29 @@ class FakeBackend:
             self.files[path] = data
         return [FileUploadResponse(path=p, error=None) for p, _ in items]
 
+    def _abs(self, rel):
+        return f"{self.base}/{rel}"
+
     def execute(self, command, timeout=None):
         self.commands.append(command)
-        if "[ -e " in command:
-            path = shlex.split(command.split("[ -e ", 1)[1].split(" ]", 1)[0])[0]
-            return reply(0 if any(k.endswith("/" + path) for k in self.files) else 1)
-        if "mv -n" in command:
-            return reply(self.mv_code, "boom" if self.mv_code else "")
+        if self.fail_code is not None:
+            return reply(self.fail_code, "sandbox down\nmore")
+        words = shlex.split(command)
+        if "ln" in words:
+            i = words.index("ln")
+            source, target = self._abs(words[i + 2]), self._abs(words[i + 3])
+            if self.before_ln:
+                self.before_ln(target)
+            if target in self.files:
+                return reply(17)
+            self.files[target] = self.files[source]
+            if "rm" in words:  # a move: the source goes
+                del self.files[source]
+            return reply(0)
+        if "[" in words:
+            return reply(17 if self._abs(words[words.index("-e") + 1]) in self.files else 0)
+        if "rm" in words:
+            self.files.pop(self._abs(words[-1]), None)
         return reply()
 
 
@@ -91,6 +112,44 @@ class LocalFolderTests(unittest.TestCase):
         with self.assertRaises(PathError):
             self.folder.move("inbox/m.txt", "link/sub")
 
+    def test_local_move_never_overwrites(self):
+        (self.root / "billing").mkdir()
+        (self.root / "billing" / "m.txt").write_text("old")
+        self.assertEqual(self.folder.move("inbox/m.txt", "billing"), "billing/m-2.txt")
+        self.assertEqual((self.root / "billing" / "m.txt").read_text(), "old")
+        self.assertFalse((self.root / "inbox" / "m.txt").exists())
+
+    def test_local_move_survives_a_racing_creator(self):
+        real = os.link
+
+        def racing(src, dst, *a, **k):
+            if str(dst).endswith("m.txt") and "billing" in str(dst) and not Path(dst).exists():
+                Path(dst).write_text("racer")
+            return real(src, dst, *a, **k)
+
+        with mock.patch("os.link", racing):
+            self.assertEqual(self.folder.move("inbox/m.txt", "billing"), "billing/m-2.txt")
+        self.assertEqual((self.root / "billing" / "m.txt").read_text(), "racer")
+        self.assertEqual((self.root / "billing" / "m-2.txt").read_text(), "one")
+
+    def test_local_move_without_hard_links_copies_exclusively(self):
+        with mock.patch("os.link", side_effect=OSError("no links")):
+            self.assertEqual(self.folder.move("inbox/m.txt", "billing"), "billing/m.txt")
+        self.assertEqual((self.root / "billing" / "m.txt").read_text(), "one")
+        self.assertFalse((self.root / "inbox" / "m.txt").exists())
+
+    def test_local_write_loses_a_race_without_overwriting(self):
+        real = open
+
+        def racing(path, mode="r", *a, **k):
+            if mode == "xb" and Path(path).name == "r.md" and not Path(path).exists():
+                Path(path).write_text("racer")
+            return real(path, mode, *a, **k)
+
+        with mock.patch("builtins.open", racing):
+            self.assertEqual(self.folder.write_new("r.md", b"mine"), "r-2.md")
+        self.assertEqual((self.root / "r.md").read_text(), "racer")
+
     def test_write_never_overwrites(self):
         self.assertEqual(self.folder.write_new("r.md", b"a"), "r.md")
         self.assertEqual(self.folder.write_new("r.md", b"b"), "r-2.md")
@@ -98,40 +157,131 @@ class LocalFolderTests(unittest.TestCase):
         self.assertTrue(self.folder.exists("r-2.md"))
 
 
+HOSTILE = ["r'; touch PWNED; echo '.md", "a'b.md", 'a"b.md', "a $(touch PWNED).md", "a`touch PWNED`.md",
+           "a;b c.md"]
+
+
 class RemoteFolderTests(unittest.TestCase):
-    def test_sandbox_move_uses_mv_without_overwrite(self):
-        backend = FakeBackend()
+    def test_sandbox_move_links_then_removes_the_source(self):
+        backend = FakeBackend("/w/c")
         backend.files["/w/c/inbox/m.txt"] = b"x"
         folder = ChatFolder(backend, "/w/c", "sandbox")
         self.assertEqual(folder.move("inbox/m.txt", "billing"), "billing/m.txt")
-        self.assertIn("mv -n -- 'inbox/m.txt' 'billing/m.txt'", backend.commands[-1])
+        self.assertIn(f"ln -- {shlex.quote('inbox/m.txt')} {shlex.quote('billing/m.txt')}", backend.commands[-1])
         self.assertNotIn("cd ", backend.commands[-1])
+        self.assertNotIn("/w/c/inbox/m.txt", backend.files)
+        self.assertEqual(backend.files["/w/c/billing/m.txt"], b"x")
 
-    def test_quoting_keeps_odd_names_one_argument(self):
-        backend = FakeBackend()
-        backend.files["/w/c/in/a b;rm.txt"] = b"x"
-        ChatFolder(backend, "/w/c", "sandbox").move("in/a b;rm.txt", "to")
-        self.assertIn("mv -n -- 'in/a b;rm.txt' 'to/a b;rm.txt'", backend.commands[-1])
+    def test_move_into_a_folder_holding_the_name_gets_2_and_the_source_is_gone(self):
+        backend = FakeBackend("/b")
+        backend.files.update({"/b/in/m.txt": b"new", "/b/to/m.txt": b"old"})
+        self.assertEqual(ChatFolder(backend, "/b", "sandbox").move("in/m.txt", "to"), "to/m-2.txt")
+        self.assertEqual((backend.files["/b/to/m.txt"], backend.files["/b/to/m-2.txt"]), (b"old", b"new"))
+        self.assertNotIn("/b/in/m.txt", backend.files)
 
-    def test_shared_mode_move_uses_execute_under_the_shared_base(self):
+    def test_move_already_there_is_a_noop_without_commands(self):
         backend = FakeBackend()
+        self.assertEqual(ChatFolder(backend, "/b", "sandbox").move("to/m.txt", "to"), "to/m.txt")
+        self.assertEqual(backend.commands, [])
+
+    def test_commands_quote_hostile_names_as_one_word(self):
+        for name in HOSTILE:
+            with self.subTest(name=name):
+                backend = FakeBackend()
+                backend.files[f"/b/{name}"] = b"x"
+                folder = ChatFolder(backend, "/b", "shared")
+                folder.exists(name)
+                folder.move(name, "to")
+                folder.write_new(name, b"y")
+                for command in backend.commands:
+                    words = [w.removesuffix(";") for w in shlex.split(command)]  # "'x';" parses as "x;"
+                    self.assertTrue(any(w in (name, f"to/{name}") for w in words) or "rm" in words or "mkdir" in words, command)
+                    self.assertFalse([w for w in words if "touch" in w and w not in (name, f"to/{name}")], command)
+
+    @unittest.skipUnless(shutil.which("sh"), "needs a POSIX sh")
+    def test_hostile_names_run_through_a_real_shell_without_side_effects(self):
+        class Shell:
+            def __init__(self, cwd):
+                self.cwd = cwd
+
+            def execute(self, command, timeout=None):
+                done = subprocess.run(["sh", "-c", command], cwd=self.cwd, capture_output=True, text=True)
+                return reply(done.returncode, done.stdout + done.stderr)
+
+            def upload_files(self, items):
+                for path, data in items:
+                    Path(path).parent.mkdir(parents=True, exist_ok=True)
+                    Path(path).write_bytes(data)
+                return [FileUploadResponse(path=p, error=None) for p, _ in items]
+
+            def download_files(self, paths):
+                return [FileDownloadResponse(path=p, content=Path(p).read_bytes(), error=None) for p in paths]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = ChatFolder(Shell(tmp), Path(tmp).as_posix(), "sandbox")
+            for name in [HOSTILE[0], HOSTILE[1], HOSTILE[3], HOSTILE[4]]:
+                with self.subTest(name=name):
+                    self.assertEqual(folder.write_new(name, b"1"), name)
+                    self.assertEqual(folder.write_new(name, b"2"), name.replace(".md", "-2.md"))
+                    self.assertTrue(folder.exists(name))
+                    moved = folder.move(name, "sub folder")
+                    self.assertEqual(moved, f"sub folder/{name}")
+                    self.assertEqual(Path(tmp, moved).read_bytes(), b"1")
+                    self.assertFalse(Path(tmp, name).exists())
+            self.assertFalse(Path(tmp, "PWNED").exists())
+            self.assertEqual([p.name for p in Path(tmp).iterdir() if p.name.startswith(".pipeline-")], [])
+
+    def test_names_with_control_characters_are_refused(self):
+        folder = ChatFolder(FakeBackend(), "/b", "sandbox")
+        for bad in ("a\nb.md", "a\tb.md", "a\x7fb.md", "a\rb.md"):
+            with self.subTest(bad=repr(bad)):
+                with self.assertRaises(PathError):
+                    folder.write_new(bad, b"x")
+                with self.assertRaises(PathError):
+                    folder.move("m.txt", bad)
+
+    def test_write_loses_a_race_without_overwriting(self):
+        backend = FakeBackend()
+        backend.before_ln = lambda target: backend.files.setdefault(target, b"racer") if target == "/b/r.md" else None
+        folder = ChatFolder(backend, "/b", "sandbox")
+        self.assertEqual(folder.write_new("r.md", b"mine"), "r-2.md")
+        self.assertEqual((backend.files["/b/r.md"], backend.files["/b/r-2.md"]), (b"racer", b"mine"))
+        self.assertEqual([k for k in backend.files if ".pipeline-" in k], [])  # the temp file is gone
+
+    def test_move_loses_a_race_without_overwriting(self):
+        backend = FakeBackend()
+        backend.files["/b/in/m.txt"] = b"mine"
+        backend.before_ln = lambda target: backend.files.setdefault(target, b"racer") if target == "/b/to/m.txt" else None
+        self.assertEqual(ChatFolder(backend, "/b", "sandbox").move("in/m.txt", "to"), "to/m-2.txt")
+        self.assertEqual((backend.files["/b/to/m.txt"], backend.files["/b/to/m-2.txt"]), (b"racer", b"mine"))
+
+    def test_exists_fails_closed(self):
+        backend = FakeBackend()
+        backend.fail_code = 1
+        with self.assertRaises(NodeFailed) as caught:
+            ChatFolder(backend, "/b", "sandbox").exists("m.txt")
+        self.assertEqual(caught.exception.code, "folder_unavailable")
+        self.assertIn("sandbox down", caught.exception.message)
+        with self.assertRaises(NodeFailed):
+            ChatFolder(backend, "/b", "sandbox").move("a/m.txt", "t")
+
+    def test_failed_link_is_an_error(self):
+        backend = FakeBackend()
+        backend.fail_code = 2
+        with self.assertRaises(OSError):
+            ChatFolder(backend, "/b", "sandbox").write_new("n.txt", b"x")
+
+    def test_shared_mode_runs_under_the_base(self):
+        backend = FakeBackend("/work/uploads/u/c")
         backend.files["/work/uploads/u/c/m.txt"] = b"x"
         ChatFolder(backend, "/work/uploads/u/c", "shared").move("m.txt", "billing")
-        self.assertIn("cd '/work/uploads/u/c' && ", backend.commands[-1])
-        self.assertIn("mv -n -- 'm.txt' 'billing/m.txt'", backend.commands[-1])
-
-    def test_failed_mv_is_an_error(self):
-        backend = FakeBackend()
-        backend.files["/b/m.txt"] = b"x"
-        backend.mv_code = 1
-        with self.assertRaises(OSError):
-            ChatFolder(backend, "/b", "sandbox").move("m.txt", "t")
+        self.assertTrue(all(c.startswith(f"cd {shlex.quote('/work/uploads/u/c')} && ") for c in backend.commands))
 
     def test_folder_for_uses_the_service_base_and_backend(self):
-        backend = FakeBackend()
+        backend = FakeBackend("/w/c1")
         service = SimpleNamespace(mode="sandbox", backend_for=lambda chat: backend, base=lambda chat: f"/w/{chat}")
         folder_for(service, SimpleNamespace(chat="c1")).write_new("a.txt", b"x")
-        self.assertIn("/w/c1/a.txt", backend.files)
+        self.assertEqual(backend.files["/w/c1/a.txt"], b"x")
 
 
 class OpTests(unittest.TestCase):

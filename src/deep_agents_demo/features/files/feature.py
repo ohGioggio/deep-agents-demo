@@ -109,7 +109,7 @@ def make_send_file(backend, outputs: OutputStore, user: str, chat_of: Callable[[
         if not chat:
             return NO_CHAT, None
         try:
-            name = clean_name(path)
+            clean_name(path)  # a bad name is reported before anything is read; deliver_file cleans it
         except ValueError as error:
             return str(error), None
         try:
@@ -120,7 +120,7 @@ def make_send_file(backend, outputs: OutputStore, user: str, chat_of: Callable[[
                     return (f"{why} Use the absolute path you wrote the file to (it starts "
                             "with /), then send it again."), None
                 return f"{why} Write the file first (write_file), then send it.", None
-            delivered = deliver_file(outputs, user, chat, name, found.content, caption)
+            delivered = deliver_file(outputs, user, chat, path, found.content, caption)
         except DeliveryRefused as error:
             return str(error), None
         except Exception as error:  # a sandbox error, a locked file...: tell the agent, keep the chat
