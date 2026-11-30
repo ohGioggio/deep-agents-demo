@@ -13,7 +13,7 @@ from deep_agents_demo.features.sandbox.providers import clear_sandbox
 from deep_agents_demo.persistence.outputs import OutputStore
 from deep_agents_demo.persistence.runs import RunStore
 from deep_agents_demo.startup.resources import document_index, sandbox_backend
-from deep_agents_demo.startup.runtime import history_runtime
+from deep_agents_demo.startup.runtime import chat_folders, history_runtime
 from deep_agents_demo.startup.workspace import prepare_workspace
 from deep_agents_demo.ui.cli.render import format_files, format_run, format_runs, format_table, format_transcript
 from deep_agents_demo.ui.cli.repl import confirm
@@ -43,10 +43,44 @@ def clear_openshell_sandbox(settings: Settings) -> None:
     with ExitStack() as stack:
         setup = sandbox_backend(settings, stack, notify=print)
         workdir = setup.workdir
-        work, tmp = clear_sandbox(setup.backend, workdir)
+        work, tmp = clear_sandbox(setup.backend.default, workdir)
     print(f"Cleared {work} entries from {workdir} and {tmp} from /tmp. "
           "The sandbox, image and policy are unchanged.")
     print("Conversation history is kept; use a new --thread for a fresh start.")
+
+
+def tidy_openshell_sandbox(settings: Settings, user: str | None, dry_run: bool = False, say=print,
+                           setup=None) -> None:
+    """Move the shared-sandbox leftovers of ``/sandbox`` into the user's old-files chat and drop
+    ``.venv`` and ``.cache`` (``dry_run`` only prints that plan). ``setup`` is for tests."""
+    from deep_agents_demo.features.sandbox.tidy import apply_plan, describe, make_plan
+    if settings.sandbox.provider != "openshell":
+        raise UsageError("--tidy-sandbox needs SANDBOX_PROVIDER=openshell")
+    if settings.sandbox.isolation != "chat":
+        raise UsageError("--tidy-sandbox has nothing to tidy with SANDBOX_ISOLATION=none")
+    if not user:
+        raise UsageError("--tidy-sandbox needs --user: the leftovers go to that user's old-files chat")
+    with ExitStack() as stack:
+        setup = setup or sandbox_backend(settings, stack, notify=say)
+        run = setup.backend.default.maintenance_execute
+        try:
+            plan = make_plan(run, setup.workdir, user)
+            if dry_run:
+                for line in describe(plan, dry_run=True):
+                    say(line)
+                say("Dry run: nothing was changed.")
+                return
+            problems = apply_plan(run, plan)
+        except Exception as error:  # an RpcError, a bad name: a clean message, no traceback
+            message = str(error) or type(error).__name__
+            raise UsageError(message if isinstance(error, (RuntimeError, ValueError))
+                             else f"Tidying the sandbox failed: {message}") from None
+    for line in describe(plan, dry_run=False):
+        say(line)
+    for problem in problems:
+        say(problem)
+    if problems:
+        raise UsageError(f"{len(problems)} step(s) failed (see above); run it again to retry")
 
 
 def list_threads(settings: Settings, user: str, current: str) -> None:
@@ -67,6 +101,17 @@ def show_thread(settings: Settings, user: str, name: str) -> None:
         print(format_transcript(chats.transcript(name)))
 
 
+def _folders(settings: Settings, user: str, stack: ExitStack):
+    """The chat folders of ``user`` (sandbox and local), or None when they can't be reached."""
+    try:
+        sandboxed = settings.sandbox.provider == "openshell" and settings.sandbox.isolation == "chat"
+        setup = sandbox_backend(settings, stack, notify=print) if sandboxed else None
+        return chat_folders(settings, setup, user)
+    except Exception as error:  # the chat is handled anyway; the folders are best effort
+        print(f"Couldn't reach the chat folders: {error}")
+        return None
+
+
 def delete_thread(settings: Settings, user: str, name: str, yes: bool = False, ask=input) -> None:
     with ExitStack() as stack:
         chats = history_runtime(settings, user, stack).chats
@@ -78,17 +123,28 @@ def delete_thread(settings: Settings, user: str, name: str, yes: bool = False, a
             except ValueError as error:
                 raise UsageError(str(error)) from error
             print(f"Deleted {name!r}.")
+            folders = _folders(settings, user, stack)
+            for problem in folders.delete(name) if folders is not None else ():
+                print(problem)
         else:
             print("Kept.")
 
 
 def rename_thread(settings: Settings, user: str, old: str, new: str) -> None:
     with ExitStack() as stack:
+        chats = history_runtime(settings, user, stack).chats
+        folders = _folders(settings, user, stack)
+        if folders is not None:
+            blocked = folders.blocked(old, new)
+            if blocked:
+                raise UsageError(blocked)
         try:
-            history_runtime(settings, user, stack).chats.rename(old, new)
+            chats.rename(old, new)
         except ValueError as error:
             raise UsageError(str(error)) from None
-    print(f"Renamed {old!r} to {new!r}.")
+        print(f"Renamed {old!r} to {new!r}.")
+        for problem in folders.rename(old, new) if folders is not None else ():
+            print(problem)
 
 
 def _runs_store(settings: Settings, stack: ExitStack) -> RunStore:

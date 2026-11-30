@@ -21,8 +21,13 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from deep_agents_demo.config import ENV_FILE, Settings
+from deep_agents_demo.features.sandbox.scope import chat_folder
+from deep_agents_demo.persistence.chats import valid_name
 from deep_agents_demo.ui.cli import commands
 from deep_agents_demo.ui.cli.repl import run_chat
+
+
+DEFAULT_USER = "demo-user"
 
 
 def parse_args(argv=None):
@@ -31,7 +36,7 @@ def parse_args(argv=None):
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--thread", default="city-demo")
-    parser.add_argument("--user", default="demo-user", help="Mem0 user namespace; not authentication")
+    parser.add_argument("--user", default=None, help="Mem0 user namespace; not authentication (default: demo-user)")
     parser.add_argument("--index-docs", metavar="FOLDER",
                         help="Rebuild RAG index from .md/.txt files in FOLDER, then exit")
     parser.add_argument("--prompt", help="Run one prompt instead of interactive chat (prints the answer)")
@@ -41,6 +46,10 @@ def parse_args(argv=None):
                         help="Plain text chat: no colours, boxes or menu (also used when output is redirected)")
     parser.add_argument("--clear-sandbox", action="store_true",
                         help="Delete all files the agent created in the OpenShell sandbox, then exit")
+    parser.add_argument("--tidy-sandbox", action="store_true",
+                        help="With --user: move the old shared files of the OpenShell sandbox into that user's "
+                             "old-files chat and delete the old .venv and .cache, then exit")
+    parser.add_argument("--dry-run", action="store_true", help="With --tidy-sandbox: print the plan, change nothing")
     chats = parser.add_argument_group("chat management (for --user; each exits when done)")
     chats.add_argument("--list-threads", action="store_true", help="List chats, most recent first")
     chats.add_argument("--show-thread", metavar="NAME", help="Print a chat's transcript")
@@ -51,7 +60,11 @@ def parse_args(argv=None):
     chats.add_argument("--runs", nargs="?", const=20, type=int, metavar="N",
                        help="List your last N chat turns (default 20), newest first, with today's totals")
     chats.add_argument("--show-run", metavar="ID", help="Print one run and its parts as a tree")
-    return parser, parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    args.user_given = args.user is not None
+    if args.user is None:
+        args.user = DEFAULT_USER
+    return parser, args
 
 
 # The value flags an empty value is refused for: (attribute, flag).
@@ -75,8 +88,16 @@ def check_values(args) -> None:
 def dispatch(settings: Settings, args) -> None:
     """Run the one action the arguments ask for."""
     check_values(args)
+    try:
+        chat_folder("/sandbox", args.user, "chat")
+    except ValueError:
+        raise commands.UsageError(f"--user {args.user!r} cannot name a folder: use a plain name") from None
+    if args.dry_run and not args.tidy_sandbox:
+        raise commands.UsageError("--dry-run only works with --tidy-sandbox")
     if args.clear_sandbox:
         commands.clear_openshell_sandbox(settings)
+    elif args.tidy_sandbox:
+        commands.tidy_openshell_sandbox(settings, args.user if args.user_given else None, args.dry_run)
     elif args.list_threads:
         commands.list_threads(settings, args.user, args.thread)
     elif args.list_files is not None:
@@ -94,6 +115,9 @@ def dispatch(settings: Settings, args) -> None:
     elif args.index_docs is not None:
         commands.index_docs(settings, Path(args.index_docs))
     else:
+        if not valid_name(args.thread):
+            raise commands.UsageError(
+                f"--thread {args.thread!r} is not a valid chat name: use letters, digits, '.', '_' or '-'")
         problem = settings.chat.problem()
         if problem:
             raise commands.UsageError(problem)

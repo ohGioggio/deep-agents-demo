@@ -475,21 +475,22 @@ class RuntimeTests(Workspace):
 
     def delegated_delete(self, answers):
         self.model = Model(responses=[CREATE_HELPER, call("task", {"description": "go", "subagent_type": "helper"}, "t1"),
-                                      call("delete", {"file_path": "/gone.md"}, "d1"),
+                                      call("delete", {"file_path": "/memories/gone.md"}, "d1"),
                                       AIMessage(content="sub done"), AIMessage(content="all done")])
         runtime, settings = self.runtime(self.model)
-        (settings.paths.workspace / "gone.md").write_text("bye")
+        (settings.paths.workspace / "memories").mkdir(exist_ok=True)
+        (settings.paths.workspace / "memories" / "gone.md").write_text("bye")
         self.turn_answers(runtime, ["a", *answers])
         return runtime, settings
 
     def test_an_approval_of_a_delegated_agent_is_asked_and_approve_runs_it(self):
         runtime, settings = self.delegated_delete(["a"])
-        self.assertFalse((settings.paths.workspace / "gone.md").exists())
+        self.assertFalse((settings.paths.workspace / "memories" / "gone.md").exists())
         self.assertEqual(self.tool_result(runtime, "t1"), "sub done")
 
     def test_a_rejected_approval_of_a_delegated_agent_is_passed_through(self):
         runtime, settings = self.delegated_delete(["r", "no"])
-        self.assertTrue((settings.paths.workspace / "gone.md").exists())
+        self.assertTrue((settings.paths.workspace / "memories" / "gone.md").exists())
         self.assertEqual(self.tool_result(runtime, "t1"), "sub done")
 
 

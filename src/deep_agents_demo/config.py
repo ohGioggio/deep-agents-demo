@@ -24,6 +24,7 @@ RECALL_MODES = ("tool", "auto", "both")
 ROOM_FORMATS = ("moderated", "roundrobin", "debate", "redteam")
 FILE_OUTPUT_MODES = ("auto", "always", "never")
 SANDBOX_PROVIDERS = ("none", "daytona", "openshell")
+SANDBOX_ISOLATIONS = ("chat", "none")
 PLACEHOLDERS = {"your-api-key", "your-model-id"}
 
 
@@ -69,6 +70,7 @@ class SandboxSettings:
     openshell_name: str = "deep-agents-demo"
     openshell_workspace: str = "default"
     openshell_workdir: str = "/sandbox"
+    isolation: str = "chat"  # "chat": one jailed folder per chat; "none": one shared folder
 
 
 @dataclass(frozen=True)
@@ -135,6 +137,11 @@ class Settings:
             raise ValueError(f"SANDBOX_PROVIDER must be one of: {', '.join(SANDBOX_PROVIDERS)}")
         if provider == "daytona" and not get("DAYTONA_API_KEY"):
             raise ValueError("Set DAYTONA_API_KEY to enable sandbox execution")
+        isolation = get("SANDBOX_ISOLATION", "chat").lower()
+        if isolation not in SANDBOX_ISOLATIONS:
+            raise ValueError(f"SANDBOX_ISOLATION must be one of: {', '.join(SANDBOX_ISOLATIONS)}")
+        if provider == "daytona" and isolation == "chat":
+            raise ValueError("Daytona can't isolate chats yet. Set SANDBOX_ISOLATION=none to use it shared.")
         batch_size = number("EMBEDDING_BATCH_SIZE", 16)
         if batch_size < 1:
             raise ValueError("EMBEDDING_BATCH_SIZE must be at least 1")
@@ -180,6 +187,7 @@ class Settings:
                 openshell_name=get("OPENSHELL_SANDBOX_NAME", "deep-agents-demo"),
                 openshell_workspace=get("OPENSHELL_WORKSPACE", "default"),
                 openshell_workdir=get("OPENSHELL_WORKDIR", "/sandbox"),
+                isolation=isolation,
             ),
             file_output=file_output,
             rag_enabled=flag("RAG_ENABLED"),

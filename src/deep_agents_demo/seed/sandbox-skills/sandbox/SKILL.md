@@ -1,6 +1,6 @@
 ---
 name: sandbox
-description: How to work inside the OpenShell sandbox (working directory /sandbox). Read this before running commands, installing Python packages, cloning repositories, or when a command fails with "Permission denied" or HTTP 403.
+description: How to work inside the OpenShell sandbox (your chat folder is named in the prompt). Read this before running commands, installing Python packages, cloning repositories, or when a command fails with "Permission denied" or HTTP 403.
 ---
 # Working in the OpenShell sandbox
 
@@ -11,14 +11,15 @@ what you can reach. You cannot change that policy; only the user can.
 ## The environment
 
 - Ubuntu 24.04. You are user `ubuntu`, not root. There is no `sudo` and no `apt`.
-- Working and home directory: `/sandbox`. Keep code, data and outputs there.
+- Keep code, data and outputs in your working folder: the chat folder named in the prompt (when each chat has its own folder) or /sandbox (when chats share one).
+  When each chat has its own folder, other chats' and other users' folders are not accessible.
   `/tmp` is writable for scratch files. Everything else is read-only.
 - Installed: `python` / `python3` (3.12), `git`, `uv`. Not installed: `pip`,
   `curl`, `wget`. Use `uv` for every Python package task.
 - No display. Write images and reports to files.
 - Each command times out after 120 seconds. Split long jobs into steps.
-- Files persist until the user recreates the sandbox. Copy nothing important to
-  `/tmp`.
+- Files in your chat folder persist until the user recreates the sandbox or deletes the chat. Copy
+  nothing important to `/tmp`.
 
 ## Network: what is allowed
 
@@ -36,15 +37,15 @@ Only `uv` and Python may reach PyPI, and only Git may reach GitHub.
 
 - **One-off script or plot** (simplest; nothing to set up):
   ```bash
-  cd /sandbox && uv run --with matplotlib --with numpy python script.py
+  cd <your chat folder> && uv run --with matplotlib --with numpy python script.py
   ```
 - **Reusable environment for a longer task:**
   ```bash
-  cd /sandbox && uv venv --allow-existing   # safe to repeat; /sandbox/.venv may already exist
-  uv pip install matplotlib numpy           # installs into /sandbox/.venv
+  cd <your chat folder> && uv venv --allow-existing   # safe to repeat; .venv may already exist
+  uv pip install matplotlib numpy           # installs into <your chat folder>/.venv
   .venv/bin/python script.py
   ```
-  Reuse `/sandbox/.venv`; never delete it. It has no `pip` and no `uv` inside: install with
+  Reuse the chat folder's `.venv`; never delete it. It has no `pip` and no `uv` inside: install with
   `uv pip install`, run with `.venv/bin/python`.
 - **A project with dependencies:** `uv init myproj && cd myproj && uv add rich`,
   then `uv run python main.py`.
@@ -64,7 +65,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 ...
-plt.savefig("/sandbox/plot.png", dpi=150)
+plt.savefig("plot.png", dpi=150)  # relative: saved in your chat folder
 ```
 
 Tell the user the output path. Do not fall back to hand-written SVG just because

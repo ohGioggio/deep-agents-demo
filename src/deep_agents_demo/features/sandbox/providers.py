@@ -48,7 +48,8 @@ def clear_sandbox(backend, workdir, tmpdir="/tmp"):
     """
     workdir, tmpdir = _safe_dir(workdir, "working directory"), _safe_dir(tmpdir, "temp directory")
     script = _CLEAR_SCRIPT.format(workdir=shlex.quote(workdir), tmpdir=shlex.quote(tmpdir))
-    result = backend.execute(script, timeout=120)
+    run = backend.maintenance_execute if hasattr(type(backend), "maintenance_execute") else backend.execute
+    result = run(script, timeout=120)
     if result.exit_code != 0:
         raise RuntimeError(f"Clearing the sandbox failed: {result.output.strip()}")
     work, tmp = result.output.split()[-2:]
@@ -90,6 +91,20 @@ class LazySandbox(BaseSandbox):
             self._say(f"Connected to {self._label} (first use in this session).")
         return self._backend
 
+    def scoped(self, scope) -> "LazySandbox":
+        """The same connection, working for one ``ChatScope`` (each user's runtime has its own).
+
+        A backend that can't be scoped (Daytona) is returned as it is."""
+        def connect():
+            backend = self._get()
+            return backend.with_scope(scope) if hasattr(backend, "with_scope") else backend
+        return LazySandbox(connect, self._label)
+
+    def forget_folder(self, folder: str) -> None:
+        """A chat folder was moved or removed (a no-op until connected, and for other sandboxes)."""
+        if self._backend is not None and hasattr(self._backend, "forget_folder"):
+            self._backend.forget_folder(folder)
+
     def _unavailable(self, error) -> str:
         return (f"Sandbox unavailable ({self._label}): {error}. The command did not run. "
                 "Tell the user the sandbox could not be reached.")
@@ -100,6 +115,15 @@ class LazySandbox(BaseSandbox):
         except Exception as error:  # gateway down, Docker off, sandbox missing...
             return ExecuteResponse(output=self._unavailable(error), exit_code=1, truncated=False)
         return backend.execute(command, timeout=timeout)
+
+    def maintenance_execute(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:
+        """App housekeeping (not the agent's tools): unjailed where the backend supports it."""
+        try:
+            backend = self._get()
+        except Exception as error:
+            return ExecuteResponse(output=self._unavailable(error), exit_code=1, truncated=False)
+        run = getattr(backend, "maintenance_execute", backend.execute)
+        return run(command, timeout=timeout)
 
     def upload_files(self, files: list[tuple[str, bytes]]) -> list[FileUploadResponse]:
         try:
@@ -131,8 +155,11 @@ SANDBOXES = ProviderRegistry("sandbox provider")
 
 
 @SANDBOXES.register("daytona")
-def _daytona(settings, data, stack, say) -> Remote:
+def _daytona(settings, data, stack, say, scope=None) -> Remote:
     def connect():
+        if settings.isolation == "chat":
+            raise ValueError("Daytona can't isolate chats yet. "
+                             "Set SANDBOX_ISOLATION=none to use it shared.")
         # The Daytona client reads DAYTONA_API_KEY from the environment itself.
         from daytona import Daytona
         from langchain_daytona import DaytonaSandbox
@@ -149,13 +176,14 @@ def _daytona(settings, data, stack, say) -> Remote:
 
 
 @SANDBOXES.register("openshell")
-def _openshell(settings, data, stack, say) -> Remote:
+def _openshell(settings, data, stack, say, scope=None) -> Remote:
     def connect():
         from deep_agents_demo.features.sandbox.openshell import OpenShellBackend
         from deep_agents_demo.features.sandbox.openshell import connect as open_session
         client, session = open_session(settings.openshell_name, settings.openshell_workspace)
         stack.callback(client.close)
-        return OpenShellBackend(session, workdir=settings.openshell_workdir)
+        return OpenShellBackend(session, workdir=settings.openshell_workdir,
+                                scope=scope, isolation=settings.isolation)
 
     label = f"OpenShell sandbox '{settings.openshell_name}'"
     return Remote(LazySandbox(connect, label, say), settings.openshell_workdir, openshell_skill=True)
@@ -168,30 +196,55 @@ class BackendSetup:
     skills_prefix: str = ""          # where the local workspace (skills, file memory) is mounted
     feature: object = None           # sandbox rules for the agent, or None for local files
     workdir: str | None = None       # the sandbox working directory
+    for_user: object = None          # (user, scope=None) -> backend for that user's runtime, or None
 
 
 
 
-def make_backend(settings, workspace, data, stack, say=None):
+def make_backend(settings, workspace, data, stack, say=None, scope=None, *, user=None):
     """Return a ``BackendSetup`` for the configured provider.
 
     Without a sandbox: local files, no prefix, no feature. With one, normal paths
     are remote and only ``/instructions/`` maps to the local workspace (skills and
     file memory); the feature tells the agent how to work in the sandbox.
-    ``settings`` is a validated ``config.SandboxSettings``; ``stack`` (an
-    ExitStack) receives cleanup callbacks.
+    With ``user``, the local files shown are the shared folders and that user's own;
+    without, all of them (``setup.for_user(name, scope)`` makes the backend for one user).
+    With a ``scope`` (the user's current chat), the files Deep Agents offloads (large tool results,
+    old history) go to ``/chat-files/``, the chat's own local folder, and without a sandbox that
+    folder is also the working folder. ``settings`` is a validated ``config.SandboxSettings``;
+    ``stack`` (an ExitStack) receives cleanup callbacks.
     """
     from deepagents.backends import CompositeBackend, FilesystemBackend
-    local = FilesystemBackend(root_dir=str(workspace), virtual_mode=True)
+    from deep_agents_demo.features.sandbox.chat_files import CHAT_FILES, ChatFilesBackend
+    from deep_agents_demo.features.sandbox.local_filter import UserScopedBackend
+    from deep_agents_demo.persistence.files import safe_folder_name
+
+    def chat_files(scope):
+        return {f"{CHAT_FILES}/": ChatFilesBackend(workspace, scope)} if scope is not None else {}
+
+    def local(name, scope=scope):
+        files = FilesystemBackend(root_dir=str(workspace), virtual_mode=True)
+        files = files if name is None else UserScopedBackend(files, safe_folder_name(name))
+        if scope is None:
+            return files
+        return CompositeBackend(default=files, routes=chat_files(scope), artifacts_root=CHAT_FILES)
+
     if settings.provider == "none":
-        return BackendSetup(local)
+        return BackendSetup(local(user), for_user=local)
     try:
         provider = SANDBOXES.get(settings.provider)
     except KeyError:
         raise ValueError(f"Unknown sandbox provider {settings.provider!r}") from None
-    remote = provider(settings, data, stack, say or _quiet)
-    backend = CompositeBackend(default=remote.backend, routes={"/instructions/": local})
-    return BackendSetup(backend, "/instructions",
-                        sandbox_feature(remote.workdir, remote.openshell_skill), remote.workdir)
+    remote = provider(settings, data, stack, say or _quiet, scope)
 
+    def routed(name, scope=scope):
+        sandbox = remote.backend
+        if scope is not None and hasattr(sandbox, "scoped"):
+            sandbox = sandbox.scoped(scope)
+        # ``local(name, None)`` is the plain local backend (the composite below adds the chat files).
+        return CompositeBackend(default=sandbox, routes={"/instructions/": local(name, None), **chat_files(scope)},
+                                artifacts_root=CHAT_FILES if scope is not None else "/")
 
+    isolated = remote.openshell_skill and settings.isolation == "chat"
+    return BackendSetup(routed(user), "/instructions",
+                        sandbox_feature(remote.workdir, remote.openshell_skill, isolated), remote.workdir, routed)

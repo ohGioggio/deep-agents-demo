@@ -206,7 +206,7 @@ class ProviderSelectionTests(unittest.TestCase):
         from deep_agents_demo.config import SandboxSettings
         with patch("openshell.SandboxClient.from_active_cluster", return_value=client) as connect, \
                 contextlib.ExitStack() as stack:
-            setup = make_backend(SandboxSettings(provider="openshell"),
+            setup = make_backend(SandboxSettings(provider="openshell", isolation="none"),
                                  Path("."), Path("."), stack, said.append)
             backend = setup.backend
             self.assertEqual((setup.skills_prefix, setup.workdir), ("/instructions", "/sandbox"))

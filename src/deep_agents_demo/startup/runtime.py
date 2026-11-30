@@ -31,6 +31,9 @@ from deep_agents_demo.features.memory.service import (
 )
 from deep_agents_demo.features.memory.updates import MemoryDecider
 from deep_agents_demo.features.orchestration.feature import orchestration_feature
+from deep_agents_demo.features.sandbox.chat_files import CHAT_FILES, ChatFolders
+from deep_agents_demo.features.sandbox.feature import chat_folder_feature
+from deep_agents_demo.features.sandbox.scope import ChatScope
 from deep_agents_demo.features.skills.manager import SkillManager
 from deep_agents_demo.persistence.chats import Chats
 from deep_agents_demo.persistence.outputs import OutputStore
@@ -56,6 +59,8 @@ class Runtime:
     say: object = _quiet    # notes for the user outside a turn
     make_worker: object = None  # (name, extra_middleware) -> a standalone agent, for plan runners
     outputs: object = None  # the OutputStore: files the agent delivered, for front ends to list
+    scope: object = None    # the ChatScope: the current user and chat, which the backend reads on each call
+    folders: object = None  # the ChatFolders: moves or removes a chat's folders on rename and delete
     lookup_tools: frozenset = frozenset()  # the enabled lookup tools (swarm workers may use them too)
     lock: object = field(default_factory=threading.RLock, repr=False, compare=False)  # one rebuild at a time
     rebuild_failed: bool = field(default=False, repr=False, compare=False)  # the last rebuild raised
@@ -111,12 +116,37 @@ def agent_manager(resources: Resources, user: str) -> AgentManager:
     return AgentManager(resources.agent_store, user, frozenset())  # known tools are set once features exist
 
 
-def features(resources: Resources, user: str, skills=None, guardrails=None, agents=None):
+def user_backend(setup, user: str, scope=None):
+    """The agent's backend with local files limited to the shared folders and this user's own,
+    working for ``scope`` (the user's current chat)."""
+    return setup.for_user(user, scope) if setup.for_user is not None else setup.backend
+
+
+def working_folder(settings, setup, scope):
+    """``folder()`` for the prompt line naming the chat's working folder, or None when the
+    agent works somewhere shared (a sandbox without per-chat isolation)."""
+    if settings.sandbox.provider == "none":
+        return lambda: f"{CHAT_FILES}/"
+    if settings.sandbox.provider == "openshell" and settings.sandbox.isolation == "chat":
+        return lambda: scope.folder(setup.workdir)
+    return None
+
+
+def chat_folders(settings, setup, user: str) -> ChatFolders:
+    """Moves and removes a chat's folders: in the sandbox only when chats are isolated there
+    (``setup`` may be None without one)."""
+    sandboxed = settings.sandbox.provider == "openshell" and settings.sandbox.isolation == "chat"
+    lazy = setup.backend.default if sandboxed else None
+    return ChatFolders(user, setup.workdir if setup is not None else None, lazy.maintenance_execute if lazy is not None else None,
+                       settings.paths.workspace, lazy.forget_folder if lazy is not None else None)
+
+
+def features(resources: Resources, user: str, skills=None, guardrails=None, agents=None, scope=None):
     """The features this configuration turns on, in prompt order."""
     settings, setup = resources.settings, resources.sandbox
     yield catalog_feature()  # example tools, always available
     yield images_feature(setup.skills_prefix)  # attached images; check rendered ones
-    files = files_feature(setup.backend, resources.outputs, user, settings.file_output)
+    files = files_feature(user_backend(setup, user, scope), resources.outputs, user, settings.file_output)
     if files is not None:
         yield files  # documents and data delivered as versioned files
     if skills is not None:
@@ -137,19 +167,26 @@ def features(resources: Resources, user: str, skills=None, guardrails=None, agen
         yield documents_feature(resources.documents)
     if setup.feature is not None:
         yield setup.feature  # how to work in the sandbox
+    folder = working_folder(settings, setup, scope) if scope is not None else None
+    if folder is not None:
+        yield chat_folder_feature(folder)  # names the chat's folder on every model call
     if guardrails is not None:
         yield guardrails.feature()  # risky actions pause for the user
 
 
-def build_runtime(resources: Resources, user: str, notify=None) -> Runtime:
+def build_runtime(resources: Resources, user: str, notify=None, chat: str = "default") -> Runtime:
     """The full agent for one user, on the process's shared ``resources``. ``notify``
-    gets notes for the user (warnings about tools and agents); default: silence."""
+    gets notes for the user (warnings about tools and agents); default: silence.
+    ``chat`` is the chat the session starts in: it is the one ``ChatScope`` every agent and
+    worker of this runtime works for, and the front end updates it when the chat changes."""
     say = notify or _quiet
     settings, saver, setup = resources.settings, resources.checkpointer, resources.sandbox
+    scope = ChatScope(user, chat)
+    backend = user_backend(setup, user, scope)
     skills = skill_manager(resources, user)
     my_agents = agent_manager(resources, user)
     guardrails = Guardrails()
-    enabled = list(features(resources, user, skills, guardrails, my_agents))
+    enabled = list(features(resources, user, skills, guardrails, my_agents, scope))
     registry = ToolRegistry(enabled)
     for problem in registry.problems(settings.disabled_tools):
         say(f"Warning: {problem}")
@@ -180,12 +217,12 @@ def build_runtime(resources: Resources, user: str, notify=None) -> Runtime:
         shared = dict(skills_prefix=setup.skills_prefix, disabled_tools=settings.disabled_tools,
                       agents=agents.agents(), model_for=lambda name: chat_model(settings, name),
                       max_calls=settings.subagent_max_calls)
-        agent = build_agent(chat_model(settings), saver, setup.backend, enabled,
+        agent = build_agent(chat_model(settings), saver, backend, enabled,
                             max_parallel=settings.subagent_max_parallel,
                             newest_workers=newest_workers,
                             newest_settled=my_agents.settled.get, **shared)
         # Plan workers and reviewers: the same agents and limits, run by the chat loop.
-        make = worker_factory(chat_model(settings), saver, setup.backend, enabled,
+        make = worker_factory(chat_model(settings), saver, backend, enabled,
                               builtins=tuple(BUILTIN_AGENTS.values()), **shared)
         return agent, agents, make
 
@@ -200,7 +237,8 @@ def build_runtime(resources: Resources, user: str, notify=None) -> Runtime:
                       preview=preview,
                       uploads=Uploads(settings.paths.workspace, user, setup.skills_prefix),
                       agents=agents, agent_manager=my_agents, rebuild=make_agent, say=say,
-                      make_worker=make, outputs=resources.outputs,
+                      make_worker=make, outputs=resources.outputs, scope=scope,
+                      folders=chat_folders(settings, setup, user),
                       lookup_tools=frozenset(tool_name(tool) for f in enabled for tool in f.lookups)
                       - frozenset(settings.disabled_tools))
     my_agents.refresh = runtime.refresh  # list_agents shows an agent approved in this message

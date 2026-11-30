@@ -134,8 +134,10 @@ class ChatSession:
     """
 
     def __init__(self, chats: Chats, current: str, ask=None, say=None, uploads=None, agents=None,
-                 room=None, outputs=None, tables=None):
+                 room=None, outputs=None, tables=None, scope=None, folders=None):
         self.chats, self.current = chats, current
+        self.scope = scope  # the ChatScope the agent's backend reads: kept in step with ``current``
+        self.folders = folders  # the ChatFolders: moves or removes a chat's folders
         # input/print are looked up at each call, not bound once (tests patch them).
         self.ask = ask or (lambda prompt: input(prompt))
         self.say = say or (lambda *args, **kwargs: print(*args, **kwargs))
@@ -153,7 +155,17 @@ class ChatSession:
 
     def _enter(self, name, note):
         self.current, self.reload_skills = name, True
+        if self.scope is not None:
+            self.scope.chat = name
         self.say(note)
+
+    def _folders_moved(self, old, new):
+        """The chat's folders follow a rename; a problem is said, never raised."""
+        if self.scope is not None:
+            self.scope.chat = new
+        if self.folders is not None:
+            for problem in self.folders.rename(old, new):
+                self.say(problem)
 
     def handle(self, line: str) -> bool:
         """Run a slash command. Returns False if ``line`` is not a command."""
@@ -297,7 +309,12 @@ class ChatSession:
             self.say(f"Invalid name {name!r}: use letters, digits, '.', '_' or '-'.")
         elif self.chats.exists(name):
             self.say(f"A chat named {name!r} already exists; use /switch {name}.")
+        elif (left := self.folders.leftover(name) if self.folders is not None else None) and left[0]:
+            self.say(f"{left[1]}. Pick a different name, or /switch {name} if that chat exists.")
         else:
+            if left:  # could not be checked: go on, but say so
+                self.say(f"Couldn't check the sandbox for a leftover folder named {name}; "
+                         "if it exists, this chat will use it.")
             self._enter(name, f"New chat {name!r}. It is saved once you send a message.")
 
     @command("switch", usage="/switch NAME", summary="continue another chat")
@@ -319,15 +336,21 @@ class ChatSession:
     @command("rename", usage="/rename NAME", summary="rename this chat")
     def rename(self, arg):
         old = self.current
+        blocked = self.folders.blocked(old, arg) if self.folders is not None else None
+        if blocked:  # the chat must not adopt a leftover folder's files
+            self.say(blocked)
+            return
         try:
             self.chats.rename(old, arg)
         except ValueError as error:
             self.say(str(error))
             if self.chats.exists(arg) and not self.chats.exists(old):  # left under the new name
                 self.current = arg
+                self._folders_moved(old, arg)
         else:
             self.current = arg
             self.say(f"Renamed to {arg!r}.")
+            self._folders_moved(old, arg)
 
     @command("delete", usage="/delete NAME", summary="delete a chat and its history")
     def delete(self, arg):
@@ -341,6 +364,9 @@ class ChatSession:
                 return
             current = arg == self.current
             self.say(f"Deleted {arg!r}." + (" You are still in it, now empty." if current else ""))
+            if self.folders is not None:
+                for problem in self.folders.delete(arg):
+                    self.say(problem)
             if current:
                 self.reload_skills = True
         else:
@@ -387,7 +413,7 @@ def run_chat(settings: Settings, user: str, thread: str, prompt: str | None = No
     with Resources.open(settings, notify=say, warn=_warn) as resources:
         renderer = None
         try:
-                runtime = build_runtime(resources, user, notify=say)
+                runtime = build_runtime(resources, user, notify=say, chat=thread)
                 tables = box = None
                 sink, interaction, notify = None, CliInteraction(), None
                 if rich:
@@ -398,7 +424,8 @@ def run_chat(settings: Settings, user: str, thread: str, prompt: str | None = No
                                        model=settings.chat.model, say=notify or _warn)
                 sink = recorder
                 session = ChatSession(runtime.chats, thread, uploads=runtime.uploads, agents=runtime.agents,
-                                      outputs=runtime.outputs, tables=tables)
+                                      outputs=runtime.outputs, tables=tables, scope=runtime.scope,
+                                      folders=runtime.folders)
                 if rich:
                     from deep_agents_demo.ui.cli.richui.input_box import InputBox
                     history = settings.paths.data / "history" / f"{safe_folder_name(user)}.txt"

@@ -20,8 +20,12 @@ SUPERSEDED = {
     # ... and the version before it declared its tools (allowed-tools).
     "skills/scene-planning/SKILL.md": {"f3c5e9a23b13fb33bb9ad2a3dde67d6b8a4f3ef2df4c1c50b17048cd7492ae16",
                                        "e0169860721c38ec66e3bcba27f5f5f5e3a79196d3f15f49a58d45eb3548e2c6"},
-    # Sandbox skill before its idempotent uv recipe (uv venv --allow-existing).
-    "sandbox-skills/sandbox/SKILL.md": {"b1594318f20b0e848f21dc98edeaa7e09518960e7f248d67b7b23cc580642259"},
+    # Sandbox skill before its idempotent uv recipe (uv venv --allow-existing), and before it
+    # said "your chat folder" instead of /sandbox.
+    "sandbox-skills/sandbox/SKILL.md": {"b1594318f20b0e848f21dc98edeaa7e09518960e7f248d67b7b23cc580642259",
+                                        "78071b038c5f23ebe61320b2955f2d61e4228abf16fc67abb4fb05be48f62070",
+                                        # ... and before it was true in both isolation modes.
+                                        "07d197691a88102aec1bd75f68b6c5e7a5591c2c1bd0708d787debfce7ed8365"},
 }
 
 
