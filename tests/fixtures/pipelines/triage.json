@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "description": "Triage a message: summary, keywords, category and urgency, file it, draft an answer, report.",
+  "inputs": {
+    "file": {"type": "file", "required": true},
+    "categories": {"type": "list", "items": "string", "default": ["billing", "technical", "sales", "other"]},
+    "min_confidence": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.6}
+  },
+  "nodes": [
+    {"id": "read", "op": "file.read_text@1", "args": {"file": {"$ref": "inputs.file"}}},
+    {"id": "summary", "op": "llm.summarize@1", "args": {"text": {"$ref": "nodes.read.text"}, "max_chars": 600}},
+    {"id": "keywords", "op": "llm.extract@1", "args": {
+      "text": {"$ref": "nodes.read.text"},
+      "instructions": "The 10 most important keywords.",
+      "schema": {"type": "object", "properties": {"keywords": {"type": "array", "items": {"type": "string"}, "max_items": 10}},
+                 "required": ["keywords"]}}},
+    {"id": "classify", "op": "llm.classify@1", "args": {
+      "text": {"$ref": "nodes.read.text"},
+      "labels": {"category": {"$ref": "inputs.categories"}, "urgency": ["high", "normal", "low"]},
+      "instructions": "Classify the customer message."}},
+    {"id": "route", "op": "switch", "routes": [
+      {"when": {"any": [{"left": {"$ref": "nodes.classify.category"}, "op": "is_null"},
+                        {"left": {"$ref": "nodes.classify.confidence"}, "op": "lt", "right": {"$ref": "inputs.min_confidence"}}]},
+       "go_to": "review"},
+      {"when": {"left": {"$ref": "nodes.classify.urgency"}, "op": "eq", "right": "high"}, "go_to": "urgent_answer"},
+      {"otherwise": "normal_answer"}]},
+    {"id": "review", "op": "file.move@1", "args": {"file": {"$ref": "inputs.file"}, "to_folder": "review"}},
+    {"id": "urgent_answer", "op": "llm.write@1", "args": {
+      "instructions": "Draft a prioritised reply to this message.", "context": {"message": {"$ref": "nodes.read.text"}},
+      "schema": {"type": "object", "properties": {"subject": {"type": "string"}, "body": {"type": "string"}}, "required": ["subject", "body"]}}},
+    {"id": "urgent_move", "op": "file.move@1", "args": {
+      "file": {"$ref": "inputs.file"}, "to_folder": {"$template": "{nodes.classify.category}/urgent"}}},
+    {"id": "normal_answer", "op": "llm.write@1", "args": {
+      "instructions": "Draft a reply to this message.", "context": {"message": {"$ref": "nodes.read.text"}},
+      "schema": {"type": "object", "properties": {"subject": {"type": "string"}, "body": {"type": "string"}}, "required": ["subject", "body"]}}},
+    {"id": "normal_move", "op": "file.move@1", "args": {
+      "file": {"$ref": "inputs.file"}, "to_folder": {"$ref": "nodes.classify.category"}}},
+    {"id": "report", "op": "report.render@1", "args": {
+      "format": "markdown", "title": {"$template": "Triage: {nodes.read.name}"},
+      "sections": [
+        {"heading": "Summary", "value": {"$ref": "nodes.summary.text"}},
+        {"heading": "Keywords", "value": {"$ref": "nodes.keywords.keywords"}},
+        {"heading": "Classification", "value": {"$ref": "nodes.classify"}},
+        {"heading": "Filed in", "value": {"one_of": [{"$ref": "nodes.review.path"}, {"$ref": "nodes.urgent_move.path"},
+                                                     {"$ref": "nodes.normal_move.path"}]}},
+        {"heading": "Draft answer", "value": {"one_of": [{"$ref": "nodes.urgent_answer"}, {"$ref": "nodes.normal_answer"}],
+                                              "else": "Needs manual review."}}]}},
+    {"id": "deliver", "op": "file.deliver@1", "args": {
+      "name": {"$template": "triage-{nodes.read.stem}.md"}, "content": {"$ref": "nodes.report.content"}}}
+  ],
+  "control": {
+    "start": "read",
+    "next": {"read": ["summary", "keywords", "classify"],
+             "urgent_answer": ["urgent_move"], "normal_answer": ["normal_move"],
+             "review": ["report"], "urgent_move": ["report"], "normal_move": ["report"],
+             "report": ["deliver"]},
+    "after_all": [{"from": ["summary", "keywords", "classify"], "to": "route"}]
+  },
+  "outputs": {"summary": {"$ref": "nodes.summary.text"}, "classification": {"$ref": "nodes.classify"}},
+  "finish": {"deliver": {"status": "completed", "outputs": {"report": {"$ref": "nodes.deliver.artifact"}}}}
+}
