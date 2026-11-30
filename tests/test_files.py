@@ -8,6 +8,7 @@ from deepagents.backends import FilesystemBackend
 from deepagents.backends.protocol import FileDownloadResponse
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.config import get_config
 from test_agents import SEEN, Model, call, delegate
 
 from deep_agents_demo.core.assembly import build_agent, worker_factory
@@ -15,6 +16,17 @@ from deep_agents_demo.features.files.feature import files_feature
 from deep_agents_demo.features.files.validate import clean_name, describe, validate
 from deep_agents_demo.persistence.chats import thread_id
 from deep_agents_demo.persistence.outputs import OutputStore
+
+def thread_chat(user):
+    """A chat_of that reads the chat from the run's thread id, as the runtime did before it passed the chat."""
+    def chat_of():
+        try:
+            owner, chat = json.loads(get_config().get("configurable", {}).get("thread_id"))
+        except (RuntimeError, TypeError, ValueError):
+            return None
+        return chat if owner == user and isinstance(chat, str) else None
+    return chat_of
+
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
 JPG = b"\xff\xd8\xff" + b"\x00" * 16
@@ -36,7 +48,7 @@ class ValidationTests(unittest.TestCase):
                 self.assertIsNone(validate(name, data))
 
     def test_refusals(self):
-        self.assertRefused("report.docx", b"x", ".md", ".csv")
+        self.assertRefused("report.exe", b"x", ".md", ".csv")
         self.assertRefused("a.md", b"", "empty")
         self.assertRefused("a.md", b"\xff\xfe\xfa", "UTF-8")
         self.assertRefused("a.md", b"x" * (5 * 1024 * 1024 + 1), "5 MB")
@@ -75,6 +87,61 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(describe("a.md", b"x" * 1300), "md, 1.3 KB")
 
 
+def zipped(*names):
+    import io
+    import zipfile
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for entry in names:
+            body = entry[1] if isinstance(entry, tuple) else ""
+            archive.writestr(entry[0] if isinstance(entry, tuple) else entry, body)
+    return buffer.getvalue()
+
+
+DOCX = zipped("[Content_Types].xml", "word/document.xml")
+XLSX = zipped("[Content_Types].xml", ("xl/workbook.xml", '<workbook><sheets><sheet name="A" sheetId="1"/>'
+                                                          '<sheet name="B &amp; C" sheetId="2"/></sheets></workbook>'))
+PPTX = zipped("[Content_Types].xml", "ppt/presentation.xml", "ppt/slides/slide1.xml", "ppt/slides/slide2.xml",
+              "ppt/slides/slide3.xml", "ppt/slides/_rels/slide1.xml.rels")
+PDF = (b"%PDF-1.4\n1 0 obj<</Type /Catalog>>endobj\n2 0 obj<</Type /Pages /Count 1>>endobj\n"
+       b"3 0 obj<</Type /Page>>endobj\n%%EOF")
+
+
+class BinaryFileTests(unittest.TestCase):
+    assertRefused = ValidationTests.assertRefused
+
+    def test_valid_office_and_pdf_files_pass(self):
+        for name, data in [("a.docx", DOCX), ("a.xlsx", XLSX), ("a.pptx", PPTX), ("a.pdf", PDF)]:
+            with self.subTest(name=name):
+                self.assertIsNone(validate(name, data))
+
+    def test_describe_office_and_pdf(self):
+        self.assertEqual(describe("a.xlsx", XLSX), "2 sheets: A, B & C")
+        self.assertEqual(describe("a.pptx", PPTX), "3 slides")
+        self.assertEqual(describe("a.pdf", PDF), "1 page")
+        self.assertEqual(describe("a.pdf", b"%PDF-1.4"), "PDF")
+
+    def test_office_and_pdf_refusals(self):
+        self.assertRefused("a.docx", zipped("readme.txt"), "not a Word document")
+        self.assertRefused("a.xlsx", DOCX, "not an Excel workbook")
+        self.assertRefused("a.pptx", DOCX, "not a PowerPoint")
+        self.assertRefused("a.docx", DOCX[:40], "can't be read")
+        self.assertRefused("a.pdf", b"hello", "not a PDF")
+        self.assertRefused("a.docx", zipped("[Content_Types].xml", "word/document.xml", "word/vbaProject.bin"),
+                           "macro-enabled")
+
+    def test_binary_limit(self):
+        from unittest.mock import patch
+        from deep_agents_demo.features.files import validate as module
+        with patch.object(module, "BINARY_LIMIT", 10):
+            self.assertRefused("a.pdf", PDF, "larger than")
+
+    def test_xlsx_describe_caps_read(self):
+        junk = b" " * (5 * 1024 * 1024)
+        big = zipped(("[Content_Types].xml", ""),
+                     ("xl/workbook.xml", junk.decode() + '<sheet name="Late"/>'))
+        self.assertEqual(describe("a.xlsx", big), "workbook")
+
 
 class FakeBackend:
     """A sandbox: files exist only behind download_files, not on the local disk."""
@@ -97,8 +164,8 @@ class FilesBase(unittest.TestCase):
         self.backend = FilesystemBackend(root_dir=str(self.workspace), virtual_mode=True)
         SEEN.clear()
 
-    def run_turn(self, *responses, backend=None, user="alice", thread=None):
-        features = [files_feature(backend or self.backend, self.store, user)]
+    def run_turn(self, *responses, backend=None, user="alice", thread=None, chat_of=None):
+        features = [files_feature(backend or self.backend, self.store, user, chat_of=chat_of or thread_chat(user))]
         model = Model(responses=[*responses, AIMessage(content="done")])
         agent = build_agent(model, InMemorySaver(), self.backend, features)
         config = {"configurable": {"thread_id": thread or thread_id("alice", "parks")}}
@@ -135,10 +202,10 @@ class SendFileTests(FilesBase):
         self.assertNotIn("changes", json.loads(message.content))
 
     def test_failures_save_nothing(self):
-        (self.workspace / "notes.docx").write_text("x", encoding="utf-8")
+        (self.workspace / "notes.exe").write_text("x", encoding="utf-8")
         (self.workspace / "keys.md").write_text("key: AKIAABCDEFGHIJKLMNOP", encoding="utf-8")
         messages = self.run_turn(call("send_file", {"path": "/missing.md"}, "s1"),
-                                 call("send_file", {"path": "/notes.docx"}, "s2"),
+                                 call("send_file", {"path": "/notes.exe"}, "s2"),
                                  call("send_file", {"path": "/keys.md"}, "s3"))
         self.assertEqual(len(messages), 3)
         for message, words in zip(messages, ("write_file", ".md", "credential")):
@@ -174,7 +241,7 @@ class SendFileTests(FilesBase):
         self.store.save("alice", "parks", "plan.md", b"# Plan")
         model = Model(responses=[AIMessage(content="done")])
         agent = build_agent(model, InMemorySaver(), self.backend,
-                            [files_feature(self.backend, self.store, "alice")], disabled_tools=("send_file",))
+                            [files_feature(self.backend, self.store, "alice", chat_of=thread_chat("alice"))], disabled_tools=("send_file",))
         agent.invoke({"messages": [{"role": "user", "content": "go"}]},
                      {"configurable": {"thread_id": thread_id("alice", "parks")}})
         [prompt, *_] = [str(m[0].content) for kind, m in SEEN if kind == "messages"]
@@ -186,8 +253,30 @@ class SendFileTests(FilesBase):
         [message] = self.run_turn(call("send_file", {"path": "/plan.md"}, "s1"), thread=thread_id("bob", "parks"))
         self.assertIsNone(message.artifact)
         self.assertFalse((self.root / "outputs").exists())
-        tool = files_feature(self.backend, self.store, "alice").tools[0]
+        tool = files_feature(self.backend, self.store, "alice", chat_of=thread_chat("alice")).tools[0]
         self.assertEqual(set(tool.tool_call_schema.model_json_schema()["properties"]), {"path", "caption"})
+
+    def test_send_file_uses_chat_of_not_thread(self):
+        (self.workspace / "plan.md").write_text("# Plan", encoding="utf-8")
+        thread = json.dumps(["u", "c"]) + ":plan:1"
+        [message] = self.run_turn(call("send_file", {"path": "/plan.md"}, "s1"), user="u", thread=thread,
+                                  chat_of=lambda: "c")
+        self.assertEqual(json.loads(message.content)["name"], "plan.md")
+        self.assertEqual(self.store.read("u", "c", "plan.md"), b"# Plan")
+
+    def test_send_file_without_chat(self):
+        (self.workspace / "plan.md").write_text("# Plan", encoding="utf-8")
+        [message] = self.run_turn(call("send_file", {"path": "/plan.md"}, "s1"), chat_of=lambda: None)
+        self.assertIn("works only in a chat", message.content)
+        self.assertFalse((self.root / "outputs").exists())
+
+    def test_a_binary_new_version_says_the_sizes(self):
+        from unittest.mock import patch
+        self.store.save("alice", "parks", "r.docx", b"0123456789")
+        (self.workspace / "r.docx").write_bytes(b"0123456789AB")
+        with patch("deep_agents_demo.features.files.feature.validate", return_value=None):
+            [message] = self.run_turn(call("send_file", {"path": "/r.docx"}, "s1"))
+        self.assertEqual(json.loads(message.content)["changes"], "changed from v1: binary: 10 → 12 bytes")
 
     def test_non_chat_thread_is_refused(self):
         (self.workspace / "plan.md").write_text("# Plan", encoding="utf-8")
@@ -202,7 +291,7 @@ class SendFileTests(FilesBase):
         self.assertTrue(all("send_file" not in names for names in tool_lists[1:-1]), tool_lists)
         SEEN.clear()
         model = Model(responses=[AIMessage(content="ok")])
-        worker = worker_factory(model, InMemorySaver(), self.backend, [files_feature(self.backend, self.store, "alice")])
+        worker = worker_factory(model, InMemorySaver(), self.backend, [files_feature(self.backend, self.store, "alice", chat_of=thread_chat("alice"))])
         worker("general-purpose").invoke({"messages": [{"role": "user", "content": "go"}]},
                                          {"configurable": {"thread_id": "w"}})
         tool_lists = [names for kind, names in SEEN if kind == "tools"]
@@ -253,7 +342,7 @@ class FileEventTests(FilesBase):
 
         from deep_agents_demo.core.turns import run_turn
         ui = RecordingUI()
-        features = [files_feature(self.backend, self.store, "alice")]
+        features = [files_feature(self.backend, self.store, "alice", chat_of=thread_chat("alice"))]
         model = Model(responses=[*responses, AIMessage(content="done")])
         agent = build_agent(model, InMemorySaver(), self.backend, features)
         run_turn(agent, "go", {"configurable": {"thread_id": thread_id("alice", "parks")}}, ui)
@@ -275,7 +364,7 @@ class FileEventTests(FilesBase):
         (self.workspace / "plan.md").write_bytes(b"# Plan")
         ui = RecordingUI()
         model = Model(responses=[call("send_file", {"path": "/plan.md"}, "s1"), AIMessage(content="Here it is.")])
-        agent = build_agent(model, InMemorySaver(), self.backend, [files_feature(self.backend, self.store, "alice")])
+        agent = build_agent(model, InMemorySaver(), self.backend, [files_feature(self.backend, self.store, "alice", chat_of=thread_chat("alice"))])
         run_turn(agent, "go", {"configurable": {"thread_id": thread_id("alice", "parks")}}, ui, quiet=True)
         self.assertEqual(len(ui.lines), 2, ui.lines)
         self.assertTrue(ui.lines[0].startswith("[file] plan.md  v1"), ui.lines)

@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from deepagents.backends import FilesystemBackend  # noqa: E402
+from langgraph.config import get_config  # noqa: E402
 
 from deep_agents_demo.config import Settings  # noqa: E402
 from deep_agents_demo.core.assembly import build_agent  # noqa: E402
@@ -65,6 +66,11 @@ def settings_from_env() -> Settings:
     return settings
 
 
+def chat_in_thread():
+    """The chat of the running turn, read from its thread id."""
+    return json.loads(get_config()["configurable"]["thread_id"])[1]
+
+
 def turn(agent, prompt, chat):
     config = {"configurable": {"thread_id": thread_id(USER, chat)}, "recursion_limit": 60}
     start = time.perf_counter()
@@ -99,7 +105,7 @@ def run(settings, model, run_index):
         backend = FilesystemBackend(root_dir=str(tmp / "workspace"), virtual_mode=True)
         outputs = OutputStore(tmp / "outputs")
         agent = build_agent(model, InMemorySaver(), backend,
-                            [catalog_feature(), files_feature(backend, outputs, USER)])
+                            [catalog_feature(), files_feature(backend, outputs, USER, chat_of=chat_in_thread)])
         for name, prompt, expected in PROMPTS:
             row = turn(agent, prompt, f"{run_index}-{name}")
             row.update(run=run_index, prompt=name, expected=expected, **score(expected, row))

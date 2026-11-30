@@ -28,7 +28,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from deep_agents_demo.models.media import IMAGE_KINDS
+from deep_agents_demo.models.media import BINARY_KINDS, IMAGE_KINDS
 from deep_agents_demo.persistence.files import safe_folder_name
 
 INDEX = ".index.json"  # a delivered file can't be named this (clean_name refuses leading dots)
@@ -82,6 +82,11 @@ def _lines(data: bytes) -> list[str]:
 
 def _too_large(old: list[str], new: list[str]) -> bool:
     return max(len(old), len(new)) > DIFF_MAX_LINES
+
+
+def binary_summary(old: bytes, new: bytes) -> str:
+    """"binary: 10 → 12 bytes": all a diff can say about an Office or PDF file."""
+    return f"binary: {len(old)} → {len(new)} bytes"
 
 
 def change_summary(old: bytes, new: bytes, since: int) -> str:
@@ -237,6 +242,7 @@ class OutputStore:
             label = records[0]["name"]
             if records[0]["kind"] in IMAGE_KINDS:
                 raise ValueError(f"{label} is an image: can't diff an image (see /files).")
+            binary = records[0]["kind"] in BINARY_KINDS
             versions = sorted(r["version"] for r in records)
             if v1 is None and v2 is None:
                 if len(versions) < 2:
@@ -252,6 +258,8 @@ class OutputStore:
                 if version not in versions:
                     raise ValueError(f"{label} has no v{version} (versions: {_span(versions)}).")
             old, new = self.read(user, chat, label, v1), self.read(user, chat, label, v2)
+            if binary:
+                return binary_summary(old, new)
             old_lines, new_lines = _lines(old), _lines(new)
             if _too_large(old_lines, new_lines):
                 return (f"{label} v{v1} and v{v2} are too large to compare line by line "

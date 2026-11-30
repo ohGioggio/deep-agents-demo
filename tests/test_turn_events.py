@@ -461,7 +461,7 @@ class SilentTurnTests(EngineTest):
         from deep_agents_demo.persistence.chats import thread_id
         from deep_agents_demo.persistence.outputs import OutputStore
         (self.root / "plan.md").write_bytes(b"# Plan")
-        files = files_feature(self.backend, OutputStore(self.root / "outputs"), "alice")
+        files = files_feature(self.backend, OutputStore(self.root / "outputs"), "alice", chat_of=lambda: "parks")
         agent = Recorded(self.agent(call("send_file", {"path": "/plan.md"}, "s1"),
                                     AIMessage(content="Here it is."), features=[files]))
         ui = RecordingUI()
@@ -475,7 +475,7 @@ class SilentTurnTests(EngineTest):
         from deep_agents_demo.features.files.feature import files_feature
         from deep_agents_demo.persistence.chats import thread_id
         from deep_agents_demo.persistence.outputs import OutputStore
-        files = files_feature(self.backend, OutputStore(self.root / "outputs"), "alice")
+        files = files_feature(self.backend, OutputStore(self.root / "outputs"), "alice", chat_of=lambda: "parks")
         agent = self.agent(call("send_file", {"path": "/missing.md"}, "s1"), AIMessage(content="Sorry."),
                            features=[files])
         sink = RecordingSink()

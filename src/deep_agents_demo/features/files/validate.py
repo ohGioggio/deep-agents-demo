@@ -6,20 +6,29 @@ UTF-8 and free of credentials (the same scanner as memory and skills).
 """
 import csv
 import io
+import html
 import json
 import re
 import unicodedata
+import zipfile
 import xml.etree.ElementTree as ElementTree
 from html.parser import HTMLParser
 from pathlib import PurePosixPath
 
 from deep_agents_demo.core.media import sniff
 from deep_agents_demo.core.secrets import find_secrets, split_findings
-from deep_agents_demo.models.media import IMAGE_KINDS, IMAGE_TYPES
+from deep_agents_demo.models.media import BINARY_KINDS, IMAGE_KINDS, IMAGE_TYPES
 
-ALLOWED = (".md", ".txt", ".csv", ".html", ".tex", ".svg", ".json", ".png", ".jpg", ".jpeg")
+ALLOWED = (".md", ".txt", ".csv", ".html", ".tex", ".svg", ".json", ".png", ".jpg", ".jpeg",
+           ".docx", ".xlsx", ".pptx", ".pdf")
 TEXT_LIMIT = 5 * 1024 * 1024
 IMAGE_LIMIT = 20 * 1024 * 1024
+BINARY_LIMIT = 50 * 1024 * 1024
+DESCRIBE_READ = 1024 * 1024  # the most of any ZIP entry that is ever inflated
+# the file a ZIP must hold to be this kind of Office file, and what to call it
+OFFICE = {"docx": ("word/document.xml", "a Word document"),
+          "xlsx": ("xl/workbook.xml", "an Excel workbook"),
+          "pptx": ("ppt/presentation.xml", "a PowerPoint presentation")}
 
 
 def clean_name(path: str) -> str:
@@ -79,6 +88,23 @@ def _check_format(suffix: str, text: str) -> str | None:
     return None
 
 
+def _check_binary(name: str, kind: str, data: bytes) -> str | None:
+    if len(data) > BINARY_LIMIT:
+        return f"{name} is larger than {BINARY_LIMIT // (1024 * 1024)} MB"
+    if kind == "pdf":
+        return None if data.startswith(b"%PDF-") else f"{name} is not a PDF (checked by its content)"
+    try:
+        names = zipfile.ZipFile(io.BytesIO(data)).namelist()  # the names only: nothing is inflated
+    except (zipfile.BadZipFile, OSError, ValueError, NotImplementedError):
+        return f"{name} can't be read as a ZIP-based Office file (damaged or truncated)"
+    required, what = OFFICE[kind]
+    if "[Content_Types].xml" not in names or required not in names:
+        return f"{name} is not {what} (checked by its content)"
+    if any(entry.endswith("vbaProject.bin") for entry in names):
+        return f"{name} is macro-enabled (it contains VBA macros); build the file without macros"
+    return None
+
+
 def validate(name: str, data: bytes) -> str | None:
     """None if the file can be kept, else what is wrong with it."""
     suffix = PurePosixPath(name).suffix.lower()
@@ -91,6 +117,8 @@ def validate(name: str, data: bytes) -> str | None:
             kind = "PNG" if suffix == ".png" else "JPEG"
             return f"{name} is not a {kind} image (checked by its content)"
         return None
+    if suffix[1:] in BINARY_KINDS:
+        return _check_binary(name, suffix[1:], data)
     if len(data) > TEXT_LIMIT:
         return f"{name} is larger than {TEXT_LIMIT // (1024 * 1024)} MB"
     try:
@@ -119,6 +147,8 @@ def _size(count: int) -> str:
 def describe(name: str, data: bytes) -> str:
     """A short description for the agent, e.g. "csv, 12 rows x 4 columns"."""
     kind = PurePosixPath(name).suffix.lstrip(".").lower()
+    if kind in BINARY_KINDS:
+        return _describe_binary(kind, data)
     if kind == "csv":
         try:
             rows = [row for row in csv.reader(io.StringIO(data.decode("utf-8"))) if row]
@@ -126,3 +156,29 @@ def describe(name: str, data: bytes) -> str:
         except (csv.Error, UnicodeDecodeError):
             pass
     return f"{kind}, {_size(len(data))}"
+
+
+def _inflate(data: bytes, entry: str) -> bytes:
+    """At most ``DESCRIBE_READ`` bytes of one ZIP entry."""
+    with zipfile.ZipFile(io.BytesIO(data)) as archive, archive.open(entry) as stream:
+        return stream.read(DESCRIBE_READ)
+
+
+def _describe_binary(kind: str, data: bytes) -> str:
+    try:
+        if kind == "pdf":
+            pages = len(re.findall(rb"/Type\s*/Page[^s]", data))
+            return f"{pages} page{'' if pages == 1 else 's'}" if pages else "PDF"
+        if kind == "xlsx":
+            xml = _inflate(data, "xl/workbook.xml").decode("utf-8", errors="replace")
+            sheets = [html.unescape(n) for n in re.findall(r"<(?:\w+:)?sheet\s[^>]*?\bname=\"([^\"]*)\"", xml)]
+            if not sheets:
+                return "workbook"
+            return f"{len(sheets)} sheet{'' if len(sheets) == 1 else 's'}: {', '.join(sheets)}"
+        if kind == "pptx":
+            names = zipfile.ZipFile(io.BytesIO(data)).namelist()
+            slides = len([n for n in names if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)])
+            return f"{slides} slide{'' if slides == 1 else 's'}" if slides else "presentation"
+    except (zipfile.BadZipFile, KeyError, OSError, ValueError):
+        pass
+    return {"docx": "document", "xlsx": "workbook", "pptx": "presentation", "pdf": "PDF"}[kind]

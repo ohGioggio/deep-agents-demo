@@ -228,6 +228,11 @@ class DiffTests(unittest.TestCase):
         self.root = Path(tempfile.mkdtemp()) / "outputs"
         self.store = OutputStore(self.root)
 
+    def test_binary_diff(self):
+        self.store.save("alice", "parks", "a.pdf", b"%PDF-1.4 x")
+        self.store.save("alice", "parks", "a.pdf", b"%PDF-1.4 xyz")
+        self.assertEqual(self.store.diff("alice", "parks", "a.pdf"), "binary: 10 → 12 bytes")
+
     def test_default_diff_is_the_last_two_versions(self):
         self.store.save("alice", "parks", "plan.md", b"one\ntwo\nthree\n")
         self.store.save("alice", "parks", "plan.md", b"one\n2\nthree\n")

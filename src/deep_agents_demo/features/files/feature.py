@@ -5,20 +5,20 @@ a sandbox), then calls ``send_file``. The tool reads the file through the agent'
 backend (so local files and sandboxes behave the same), checks it, and keeps it as
 a new version in the output store, where the agent can't change it. The model never
 chooses whose chat a file lands in: the user comes from code, the chat from the
-run's thread.
+runtime (``chat_of``).
 """
 import json
 import re
+from collections.abc import Callable
 
 from langchain.agents.middleware import AgentMiddleware
 from langchain.tools import ToolRuntime, tool
 from langchain_core.messages import SystemMessage
-from langgraph.config import get_config
 
 from deep_agents_demo.core.feature import Feature
-from deep_agents_demo.features.files.validate import clean_name, describe, validate
+from deep_agents_demo.features.files.validate import BINARY_KINDS, clean_name, describe, validate
 from deep_agents_demo.models.media import IMAGE_KINDS
-from deep_agents_demo.persistence.outputs import OutputFile, OutputStore, change_summary
+from deep_agents_demo.persistence.outputs import OutputFile, OutputStore, binary_summary, change_summary
 
 MODES = ("auto", "always", "never")
 
@@ -35,16 +35,7 @@ REST = (" Choose the format from the content: .md for documents, .csv for tabula
         "one. If the user says \"answer here\" or \"as a file\", do that. ")
 
 
-def _chat(config, user: str) -> tuple[str | None, str | None]:
-    """(chat name, None), or (None, why not): the run must be one of ``user``'s chats."""
-    raw = (config or {}).get("configurable", {}).get("thread_id")
-    try:
-        owner, chat = json.loads(raw)
-    except (TypeError, ValueError):
-        return None, "send_file works only in a chat (this run isn't one); answer in the chat instead."
-    if owner != user or not isinstance(chat, str):
-        return None, "send_file can only deliver files to the current user's chat."
-    return chat, None
+NO_CHAT = "send_file works only in a chat (this run isn't one); answer in the chat instead."
 
 
 def _absolute(path: str) -> bool:
@@ -53,25 +44,28 @@ def _absolute(path: str) -> bool:
 
 
 def _changes(outputs: OutputStore, user: str, chat: str, saved: OutputFile, new: bytes) -> str | None:
-    """"changed from v1: +2 −1 lines" for a new text version; None for a first version or an image."""
+    """"changed from v1: +2 −1 lines" for a new text version, "...: binary: 10 → 12 bytes" for
+    an Office or PDF one; None for a first version or an image."""
     if saved.version < 2 or saved.kind in IMAGE_KINDS:
         return None  # diffs are text-only: an image's new version gets no change line
     try:
         old = outputs.read(user, chat, saved.name, saved.version - 1)
     except (KeyError, OSError):  # the version is kept, so the line is only a courtesy
         return None
+    if saved.kind in BINARY_KINDS:
+        return f"changed from v{saved.version - 1}: {binary_summary(old, new)}"
     return change_summary(old, new, saved.version - 1)
 
 
-def make_send_file(backend, outputs: OutputStore, user: str):
+def make_send_file(backend, outputs: OutputStore, user: str, chat_of: Callable[[], str | None]):
     @tool(response_format="content_and_artifact")
     def send_file(path: str, runtime: ToolRuntime, caption: str = "") -> tuple[str, dict | None]:
         """Deliver a file you wrote (with write_file, edit_file or code) to the user in the
         chat, as the result. path: the file as you wrote it. caption: one short line about
         it (optional). Sending the same name again delivers a new version."""
-        chat, problem = _chat(runtime.config, user)
-        if problem:
-            return problem, None
+        chat = chat_of()
+        if not chat:
+            return NO_CHAT, None
         try:
             name = clean_name(path)
         except ValueError as error:
@@ -104,17 +98,13 @@ class DeliveredFilesNote(AgentMiddleware):
     """Tell the model which files this chat already has, on every model call, so "the
     document" has a referent after a resume. Nothing is written to the conversation."""
 
-    def __init__(self, outputs: OutputStore, user: str):
+    def __init__(self, outputs: OutputStore, user: str, chat_of: Callable[[], str | None]):
         super().__init__()
-        self.outputs, self.user = outputs, user
+        self.outputs, self.user, self.chat_of = outputs, user, chat_of
 
     def _with_files(self, request):
-        try:
-            config = get_config()
-        except RuntimeError:  # not inside a run
-            return request
-        chat, problem = _chat(config, self.user)
-        files = [] if problem else self.outputs.list(self.user, chat)
+        chat = self.chat_of()
+        files = self.outputs.list(self.user, chat) if chat else []
         if not files:
             return request
         note = ("\n\nFiles delivered in this chat: "
@@ -135,10 +125,12 @@ class DeliveredFilesNote(AgentMiddleware):
         return await handler(self._with_files(request))
 
 
-def files_feature(backend, outputs: OutputStore, user: str, mode: str = "auto") -> Feature | None:
+def files_feature(backend, outputs: OutputStore, user: str, mode: str = "auto",
+                  chat_of: Callable[[], str | None] | None = None) -> Feature | None:
     """The feature for ``FILE_OUTPUT``: None when it is "never"."""
     if mode == "never":
         return None
+    chat_of = chat_of or (lambda: None)
     prompt = (ALWAYS_FIRST_SENTENCE if mode == "always" else FIRST_SENTENCE) + REST
-    return Feature(name="files", prompt=prompt, tools=(make_send_file(backend, outputs, user),),
-                   middleware=(DeliveredFilesNote(outputs, user),))
+    return Feature(name="files", prompt=prompt, tools=(make_send_file(backend, outputs, user, chat_of),),
+                   middleware=(DeliveredFilesNote(outputs, user, chat_of),))

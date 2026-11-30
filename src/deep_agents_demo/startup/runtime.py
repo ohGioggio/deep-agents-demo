@@ -172,7 +172,8 @@ def features(resources: Resources, user: str, skills=None, guardrails=None, agen
     settings, setup = resources.settings, resources.sandbox
     yield catalog_feature()  # example tools, always available
     yield images_feature(setup.skills_prefix)  # attached images; check rendered ones
-    files = files_feature(user_backend(setup, user, scope), resources.outputs, user, settings.file_output)
+    files = files_feature(user_backend(setup, user, scope), resources.outputs, user, settings.file_output,
+                          chat_of=lambda: scope.chat if scope is not None else None)
     if files is not None:
         yield files  # documents and data delivered as versioned files
     if skills is not None:
