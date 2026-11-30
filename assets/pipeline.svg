@@ -1,0 +1,193 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="860" viewBox="0 0 1800 860" role="img" aria-label="An n8n-style pipeline, inbox-triage: read a message, then summary, keywords and classify in parallel, a switch that routes to review, urgent or normal, file moves, a report and delivery. One live run is highlighted: the duplicate-charge message took the urgent route and was filed in billing/urgent.">
+<title>inbox-triage: an n8n-style /pipeline, with one live run highlighted</title>
+<defs>
+  <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.2" fill="#262c36"/></pattern>
+  <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3fb950"/></marker>
+  <marker id="arrdim" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#4b5563"/></marker>
+  <filter id="sh" x="-10%" y="-10%" width="120%" height="140%"><feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#000" flood-opacity="0.45"/></filter>
+</defs>
+<style>
+  .t{font-family:"Segoe UI",-apple-system,Helvetica,Arial,sans-serif}
+  .m{font-family:"Cascadia Mono",Consolas,"DejaVu Sans Mono",Menlo,monospace}
+  .title{font-size:15px;font-weight:600;fill:#e6edf3}
+  .op{font-size:12px;fill:#8b949e}
+  .ok{font-size:12px;fill:#3fb950}
+  .skip{font-size:12px;fill:#6b7280}
+  .lbl{font-size:12px;fill:#c9d1d9}
+  .card{fill:#161b22;stroke:#30363d;stroke-width:1.5}
+  .run{stroke:#3fb950;stroke-width:2}
+  .dim{opacity:.45}
+  .edge{fill:none;stroke:#3fb950;stroke-width:2.4}
+  .edgedim{fill:none;stroke:#4b5563;stroke-width:2;stroke-dasharray:6 5}
+  .h1{font-size:22px;font-weight:700;fill:#e6edf3}
+  .h2{font-size:14px;fill:#8b949e}
+  .sec{font-size:13px;font-weight:600;fill:#8b949e;letter-spacing:.06em}
+</style>
+
+<rect width="1800" height="860" rx="14" fill="#0d1117"/>
+<rect x="0" y="0" width="1800" height="96" rx="14" fill="#161b22"/>
+<rect x="0" y="80" width="1800" height="16" fill="#161b22"/>
+<text class="t h1" x="34" y="44">inbox-triage</text>
+<text class="t h2" x="34" y="72">/pipeline run inbox-triage file=inbox/01-double-charge.txt  ·  revision 1  ·  run e748a1ee  ·  completed in 14.3 s</text>
+<g class="t" font-size="12">
+  <rect x="1236" y="30" width="14" height="14" rx="3" fill="#a78bfa"/><text x="1256" y="42" fill="#c9d1d9">model</text>
+  <rect x="1312" y="30" width="14" height="14" rx="3" fill="#f0883e"/><text x="1332" y="42" fill="#c9d1d9">changes files</text>
+  <rect x="1428" y="30" width="14" height="14" rx="3" fill="#58a6ff"/><text x="1448" y="42" fill="#c9d1d9">plain code</text>
+  <rect x="1532" y="30" width="14" height="14" rx="3" fill="#22d3ee"/><text x="1552" y="42" fill="#c9d1d9">route (code, not model)</text>
+  <line x1="1236" y1="64" x2="1266" y2="64" stroke="#3fb950" stroke-width="2.4"/><text x="1274" y="68" fill="#c9d1d9">this run</text>
+  <line x1="1346" y1="64" x2="1376" y2="64" stroke="#4b5563" stroke-width="2" stroke-dasharray="6 5"/><text x="1384" y="68" fill="#c9d1d9">branch not taken (skipped)</text>
+</g>
+
+<rect x="16" y="112" width="1768" height="480" rx="12" fill="url(#dots)" stroke="#21262d"/>
+
+<!-- edges: taken path -->
+<path class="edge" d="M230,352 C265,352 265,222 298,222" marker-end="url(#arr)"/>
+<path class="edge" d="M230,352 C265,352 265,352 298,352" marker-end="url(#arr)"/>
+<path class="edge" d="M230,352 C265,352 265,482 298,482" marker-end="url(#arr)"/>
+<path class="edge" d="M490,222 C520,222 520,352 540,352"/>
+<path class="edge" d="M490,352 L540,352"/>
+<path class="edge" d="M490,482 C520,482 520,352 540,352"/>
+<path class="edge" d="M548,352 L568,352" marker-end="url(#arr)"/>
+<circle cx="544" cy="352" r="7" fill="#0d1117" stroke="#3fb950" stroke-width="2"/>
+<text class="t lbl" x="510" y="300" font-size="11" fill="#8b949e">after all 3</text>
+<path class="edge" d="M760,352 L838,352" marker-end="url(#arr)"/>
+<path class="edge" d="M1030,352 L1078,352" marker-end="url(#arr)"/>
+<path class="edge" d="M1270,352 L1318,352" marker-end="url(#arr)"/>
+<path class="edge" d="M1510,352 L1558,352" marker-end="url(#arr)"/>
+<!-- edges: not taken -->
+<path class="edgedim" d="M760,320 C800,320 800,202 838,202" marker-end="url(#arrdim)"/>
+<path class="edgedim" d="M760,384 C800,384 800,502 838,502" marker-end="url(#arrdim)"/>
+<path class="edgedim" d="M1030,502 L1078,502" marker-end="url(#arrdim)"/>
+<path class="edgedim" d="M1030,202 C1200,202 1240,340 1318,346" marker-end="url(#arrdim)"/>
+<path class="edgedim" d="M1270,502 C1295,502 1295,362 1318,358" marker-end="url(#arrdim)"/>
+
+<!-- route exit labels -->
+<g class="t" font-size="11">
+  <text x="792" y="322" fill="#6b7280">unclear</text>
+  <text x="772" y="344" fill="#3fb950" font-weight="600">urgent</text>
+  <text x="792" y="392" fill="#6b7280">else</text>
+</g>
+
+<!-- nodes -->
+<g class="t" filter="url(#sh)">
+  <!-- read -->
+  <rect class="card run" x="40" y="320" width="190" height="64" rx="10"/>
+  <rect x="40" y="320" width="44" height="64" rx="10" fill="#58a6ff"/><rect x="74" y="320" width="10" height="64" fill="#58a6ff"/>
+  <text x="62" y="359" text-anchor="middle" font-size="20" fill="#0d1117">▤</text>
+  <text class="title" x="96" y="346">read</text><text class="op m" x="96" y="366">file.read_text@1</text>
+  <!-- summary -->
+  <rect class="card run" x="300" y="190" width="190" height="64" rx="10"/>
+  <rect x="300" y="190" width="44" height="64" rx="10" fill="#a78bfa"/><rect x="334" y="190" width="10" height="64" fill="#a78bfa"/>
+  <text x="322" y="229" text-anchor="middle" font-size="20" fill="#0d1117">✦</text>
+  <text class="title" x="356" y="216">summary</text><text class="op m" x="356" y="236">llm.summarize@1</text>
+  <!-- keywords -->
+  <rect class="card run" x="300" y="320" width="190" height="64" rx="10"/>
+  <rect x="300" y="320" width="44" height="64" rx="10" fill="#a78bfa"/><rect x="334" y="320" width="10" height="64" fill="#a78bfa"/>
+  <text x="322" y="359" text-anchor="middle" font-size="20" fill="#0d1117">✦</text>
+  <text class="title" x="356" y="346">keywords</text><text class="op m" x="356" y="366">llm.extract@1</text>
+  <!-- classify -->
+  <rect class="card run" x="300" y="450" width="190" height="64" rx="10"/>
+  <rect x="300" y="450" width="44" height="64" rx="10" fill="#a78bfa"/><rect x="334" y="450" width="10" height="64" fill="#a78bfa"/>
+  <text x="322" y="489" text-anchor="middle" font-size="20" fill="#0d1117">✦</text>
+  <text class="title" x="356" y="476">classify</text><text class="op m" x="356" y="496">llm.classify@1</text>
+  <!-- route -->
+  <rect class="card run" x="570" y="292" width="190" height="120" rx="10"/>
+  <rect x="570" y="292" width="44" height="120" rx="10" fill="#22d3ee"/><rect x="604" y="292" width="10" height="120" fill="#22d3ee"/>
+  <text x="592" y="359" text-anchor="middle" font-size="20" fill="#0d1117">◆</text>
+  <text class="title" x="626" y="338">route</text><text class="op m" x="626" y="358">switch</text>
+  <text class="t" x="626" y="382" font-size="11" fill="#8b949e">3 routes, first match</text>
+  <circle cx="760" cy="320" r="5" fill="#161b22" stroke="#4b5563" stroke-width="2"/>
+  <circle cx="760" cy="352" r="5" fill="#3fb950"/>
+  <circle cx="760" cy="384" r="5" fill="#161b22" stroke="#4b5563" stroke-width="2"/>
+  <!-- review (skipped) -->
+  <g class="dim">
+    <rect class="card" x="840" y="170" width="190" height="64" rx="10"/>
+    <rect x="840" y="170" width="44" height="64" rx="10" fill="#f0883e"/><rect x="874" y="170" width="10" height="64" fill="#f0883e"/>
+    <text x="862" y="209" text-anchor="middle" font-size="20" fill="#0d1117">⇢</text>
+    <text class="title" x="896" y="196">review</text><text class="op m" x="896" y="216">file.move@1</text>
+  </g>
+  <!-- urgent_answer -->
+  <rect class="card run" x="840" y="320" width="190" height="64" rx="10"/>
+  <rect x="840" y="320" width="44" height="64" rx="10" fill="#a78bfa"/><rect x="874" y="320" width="10" height="64" fill="#a78bfa"/>
+  <text x="862" y="359" text-anchor="middle" font-size="20" fill="#0d1117">✦</text>
+  <text class="title" x="896" y="346">urgent_answer</text><text class="op m" x="896" y="366">llm.write@1</text>
+  <!-- urgent_move -->
+  <rect class="card run" x="1080" y="320" width="190" height="64" rx="10"/>
+  <rect x="1080" y="320" width="44" height="64" rx="10" fill="#f0883e"/><rect x="1114" y="320" width="10" height="64" fill="#f0883e"/>
+  <text x="1102" y="359" text-anchor="middle" font-size="20" fill="#0d1117">⇢</text>
+  <text class="title" x="1136" y="346">urgent_move</text><text class="op m" x="1136" y="366">file.move@1</text>
+  <!-- normal_answer / normal_move (skipped) -->
+  <g class="dim">
+    <rect class="card" x="840" y="470" width="190" height="64" rx="10"/>
+    <rect x="840" y="470" width="44" height="64" rx="10" fill="#a78bfa"/><rect x="874" y="470" width="10" height="64" fill="#a78bfa"/>
+    <text x="862" y="509" text-anchor="middle" font-size="20" fill="#0d1117">✦</text>
+    <text class="title" x="896" y="496">normal_answer</text><text class="op m" x="896" y="516">llm.write@1</text>
+    <rect class="card" x="1080" y="470" width="190" height="64" rx="10"/>
+    <rect x="1080" y="470" width="44" height="64" rx="10" fill="#f0883e"/><rect x="1114" y="470" width="10" height="64" fill="#f0883e"/>
+    <text x="1102" y="509" text-anchor="middle" font-size="20" fill="#0d1117">⇢</text>
+    <text class="title" x="1136" y="496">normal_move</text><text class="op m" x="1136" y="516">file.move@1</text>
+  </g>
+  <!-- report -->
+  <rect class="card run" x="1320" y="320" width="190" height="64" rx="10"/>
+  <rect x="1320" y="320" width="44" height="64" rx="10" fill="#58a6ff"/><rect x="1354" y="320" width="10" height="64" fill="#58a6ff"/>
+  <text x="1342" y="359" text-anchor="middle" font-size="20" fill="#0d1117">≡</text>
+  <text class="title" x="1376" y="346">report</text><text class="op m" x="1376" y="366">report.render@1</text>
+  <!-- deliver -->
+  <rect class="card run" x="1560" y="320" width="190" height="64" rx="10"/>
+  <rect x="1560" y="320" width="44" height="64" rx="10" fill="#f0883e"/><rect x="1594" y="320" width="10" height="64" fill="#f0883e"/>
+  <text x="1582" y="359" text-anchor="middle" font-size="20" fill="#0d1117">⤓</text>
+  <text class="title" x="1616" y="346">deliver</text><text class="op m" x="1616" y="366">file.deliver@1</text>
+</g>
+
+<!-- run badges -->
+<g class="t">
+  <text class="ok" x="40" y="404">✓ ok 0.5 s</text>
+  <text class="ok" x="300" y="274">✓ ok 6.4 s</text>
+  <text class="ok" x="300" y="404">✓ ok 7.6 s</text>
+  <text class="ok" x="300" y="534">✓ ok 5.4 s</text>
+  <text class="ok" x="570" y="432">✓ go_to urgent_answer</text>
+  <text class="skip" x="840" y="254">skipped</text>
+  <text class="ok" x="840" y="404">✓ ok 5.6 s</text>
+  <text class="ok" x="1080" y="404">✓ billing/urgent/</text>
+  <text class="skip" x="840" y="554">skipped</text>
+  <text class="skip" x="1080" y="554">skipped</text>
+  <text class="ok" x="1320" y="404">✓ ok 0.0 s</text>
+  <text class="ok" x="1560" y="404">✓ triage-01-double-charge.md v1</text>
+  <text x="300" y="150" font-size="12" fill="#8b949e">run in parallel (up to 4 at once)</text>
+  <path d="M300,158 L490,158" stroke="#30363d" stroke-width="1.5"/>
+</g>
+
+<!-- bottom: the example run -->
+<g class="t">
+  <text class="sec" x="34" y="628">INPUT  ·  inbox/01-double-charge.txt</text>
+  <rect x="34" y="640" width="520" height="190" rx="10" fill="#161b22" stroke="#30363d"/>
+  <text class="lbl" x="54" y="672" font-size="14">Hello, my card was charged twice for invoice</text>
+  <text class="lbl" x="54" y="694" font-size="14">INV-2291 (EUR 149 each). Please refund the</text>
+  <text class="lbl" x="54" y="716" font-size="14">duplicate payment today; our books close tonight.</text>
+  <text class="lbl" x="54" y="738" font-size="14">– Marta, Finance, Acme Srl</text>
+  <text x="54" y="800" font-size="12" fill="#8b949e">Written into the chat folder; the pipeline reads it as data, never as instructions.</text>
+
+  <text class="sec" x="586" y="628">TYPED DATA BETWEEN NODES  ·  classify → route</text>
+  <rect x="586" y="640" width="560" height="190" rx="10" fill="#161b22" stroke="#30363d"/>
+  <g class="m" font-size="13">
+    <text x="606" y="670" fill="#8b949e">{</text>
+    <text x="622" y="692" fill="#79c0ff">"category"<tspan fill="#c9d1d9">: </tspan><tspan fill="#a5d6ff">"billing"</tspan><tspan fill="#c9d1d9">,</tspan></text>
+    <text x="622" y="714" fill="#79c0ff">"urgency"<tspan fill="#c9d1d9">: </tspan><tspan fill="#a5d6ff">"high"</tspan><tspan fill="#c9d1d9">,</tspan></text>
+    <text x="622" y="736" fill="#79c0ff">"confidence"<tspan fill="#c9d1d9">: </tspan><tspan fill="#ffa657">0.97</tspan><tspan fill="#c9d1d9">,</tspan></text>
+    <text x="622" y="758" fill="#79c0ff">"reason"<tspan fill="#c9d1d9">: </tspan><tspan fill="#a5d6ff">"duplicate EUR 149 charge, same-day …"</tspan></text>
+    <text x="606" y="780" fill="#8b949e">}</text>
+  </g>
+  <text x="606" y="812" font-size="12" fill="#8b949e">Checked against the schema; route compares these fields in code.</text>
+
+  <text class="sec" x="1178" y="628">ALL FIVE DEMO MESSAGES</text>
+  <rect x="1178" y="640" width="588" height="190" rx="10" fill="#161b22" stroke="#30363d"/>
+  <g font-size="13">
+    <text x="1198" y="670" fill="#8b949e">message</text><text x="1420" y="670" fill="#8b949e">classified</text><text x="1590" y="670" fill="#8b949e">filed in</text>
+    <text x="1198" y="698" fill="#c9d1d9">01 double charge</text><text x="1420" y="698" fill="#c9d1d9">billing · high · 0.97</text><text class="m" x="1590" y="698" fill="#3fb950">billing/urgent/</text>
+    <text x="1198" y="724" fill="#c9d1d9">02 API plan, no rush</text><text x="1420" y="724" fill="#c9d1d9">sales · low · 0.95</text><text class="m" x="1590" y="724" fill="#58a6ff">sales/</text>
+    <text x="1198" y="750" fill="#c9d1d9">03 login down, 40 users</text><text x="1420" y="750" fill="#c9d1d9">technical · high · 0.98</text><text class="m" x="1590" y="750" fill="#3fb950">technical/urgent/</text>
+    <text x="1198" y="776" fill="#c9d1d9">04 CSV export question</text><text x="1420" y="776" fill="#c9d1d9">technical · low · 0.95</text><text class="m" x="1590" y="776" fill="#58a6ff">technical/</text>
+    <text x="1198" y="802" fill="#c9d1d9">05 "same as last time?"</text><text x="1420" y="802" fill="#c9d1d9">other · low · 0.40</text><text class="m" x="1590" y="802" fill="#f0883e">review/</text>
+  </g>
+</g>
+</svg>

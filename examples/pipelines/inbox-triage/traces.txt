@@ -1,0 +1,101 @@
+e748a1ee: inbox-triage revision 1, completed
+NODE           OP                STATUS   TIME
+read           file.read_text@1  ok       0.5s
+classify       llm.classify@1    ok       5.4s
+keywords       llm.extract@1     ok       7.6s
+summary        llm.summarize@1   ok       6.4s
+route          switch            ok       0.0s
+urgent_answer  llm.write@1       ok       5.6s
+urgent_move    file.move@1       ok       0.3s
+report         report.render@1   ok       0.0s
+deliver        file.deliver@1    ok       0.0s
+review         file.move@1       skipped  0.0s
+normal_answer  llm.write@1       skipped  0.0s
+normal_move    file.move@1       skipped  0.0s
+route: urgent_answer
+e49a6c64: inbox-triage revision 1, completed
+NODE           OP                STATUS   TIME
+read           file.read_text@1  ok       0.1s
+classify       llm.classify@1    ok       4.3s
+keywords       llm.extract@1     ok       6.1s
+summary        llm.summarize@1   ok       4.7s
+route          switch            ok       0.0s
+normal_answer  llm.write@1       ok       3.9s
+normal_move    file.move@1       ok       0.3s
+report         report.render@1   ok       0.0s
+deliver        file.deliver@1    ok       0.0s
+review         file.move@1       skipped  0.0s
+urgent_answer  llm.write@1       skipped  0.0s
+urgent_move    file.move@1       skipped  0.0s
+route: normal_answer
+68e4973c: inbox-triage revision 1, completed
+NODE           OP                STATUS   TIME
+read           file.read_text@1  ok       0.1s
+classify       llm.classify@1    ok       4.1s
+keywords       llm.extract@1     ok       4.6s
+summary        llm.summarize@1   ok       5.1s
+route          switch            ok       0.0s
+urgent_answer  llm.write@1       ok       5.5s
+urgent_move    file.move@1       ok       0.3s
+report         report.render@1   ok       0.0s
+deliver        file.deliver@1    ok       0.0s
+review         file.move@1       skipped  0.0s
+normal_answer  llm.write@1       skipped  0.0s
+normal_move    file.move@1       skipped  0.0s
+route: urgent_answer
+54a9fb8d: inbox-triage revision 1, completed
+NODE           OP                STATUS   TIME
+read           file.read_text@1  ok       0.1s
+classify       llm.classify@1    ok       3.4s
+keywords       llm.extract@1     ok       11.5s
+summary        llm.summarize@1   ok       3.6s
+route          switch            ok       0.0s
+normal_answer  llm.write@1       ok       2.5s
+normal_move    file.move@1       ok       0.5s
+report         report.render@1   ok       0.0s
+deliver        file.deliver@1    ok       0.0s
+review         file.move@1       skipped  0.0s
+urgent_answer  llm.write@1       skipped  0.0s
+urgent_move    file.move@1       skipped  0.0s
+route: normal_answer
+bbb9406c: inbox-triage revision 1, completed
+NODE           OP                STATUS   TIME
+read           file.read_text@1  ok       0.2s
+classify       llm.classify@1    ok       6.6s
+keywords       llm.extract@1     ok       6.3s
+summary        llm.summarize@1   ok       4.4s
+route          switch            ok       0.0s
+review         file.move@1       ok       0.4s
+report         report.render@1   ok       0.0s
+deliver        file.deliver@1    ok       0.0s
+urgent_answer  llm.write@1       skipped  0.0s
+urgent_move    file.move@1       skipped  0.0s
+normal_answer  llm.write@1       skipped  0.0s
+normal_move    file.move@1       skipped  0.0s
+route: review
+classify: ok
+input:
+  {
+    "instructions": "Classify the customer message.",
+    "labels": {
+      "category": [
+        "billing",
+        "technical",
+        "sales",
+        "other"
+      ],
+      "urgency": [
+        "high",
+        "normal",
+        "low"
+      ]
+    },
+    "text": "Hello, my card was charged twice for invoice INV-2291 (EUR 149 each). Please refund the duplicate payment today; our books close tonight. - Marta, Finance, Acme Srl"
+  }
+output:
+  {
+    "category": "billing",
+    "urgency": "high",
+    "confidence": 0.97,
+    "reason": "Customer reports a duplicate EUR 149 charge for invoice INV-2291 and requests a same-day refund because their books close tonight. This is clearly a billing issue with a time-sensitive deadline."
+  }

@@ -1,0 +1,171 @@
+Triage a message: summary, keywords, category and urgency, file it, draft an answer, report.
+Inputs:
+  file: file, required
+  categories: list, default ["billing", "technical", "sales", "other"]
+  min_confidence: number, default 0.6
+Nodes:
+  read  file.read_text@1
+  summary  llm.summarize@1  [model]
+  keywords  llm.extract@1  [model]
+  classify  llm.classify@1  [model]
+  route  switch
+  review  file.move@1  [effect]
+  urgent_answer  llm.write@1  [model]
+  urgent_move  file.move@1  [effect]
+  normal_answer  llm.write@1  [model]
+  normal_move  file.move@1  [effect]
+  report  report.render@1
+  deliver  file.deliver@1  [effect]
+Edges:
+  read -> summary, keywords, classify
+  switch route: any of (nodes.classify.category is_null; nodes.classify.confidence lt inputs.min_confidence) -> review | nodes.classify.urgency eq "high" -> urgent_answer | otherwise -> normal_answer
+  review -> report
+  urgent_answer -> urgent_move
+  urgent_move -> report
+  normal_answer -> normal_move
+  normal_move -> report
+  report -> deliver
+  after all of summary, keywords, classify -> route
+[a]pprove  [r]eject (with a reason)  [d]iff  [f]ull file > Saved inbox-triage revision 1.
+[pipeline] 1/12 read (file.read_text@1)
+[pipeline] 1/12 read ok 0.5s
+[pipeline] 4/12 classify (llm.classify@1)
+[pipeline] 3/12 keywords (llm.extract@1)
+[pipeline] 2/12 summary (llm.summarize@1)
+[pipeline] 4/12 classify ok 5.4s
+[pipeline] 2/12 summary ok 6.4s
+[pipeline] 3/12 keywords ok 7.6s
+[pipeline] 5/12 route (switch)
+[pipeline] 5/12 route ok 0.0s
+[pipeline] 7/12 urgent_answer (llm.write@1)
+[pipeline] 7/12 urgent_answer ok 5.6s
+[pipeline] 8/12 urgent_move (file.move@1)
+[pipeline] 8/12 urgent_move ok 0.3s
+[pipeline] 11/12 report (report.render@1)
+[pipeline] 11/12 report ok 0.0s
+[pipeline] 12/12 deliver (file.deliver@1)
+[file] triage-01-double-charge.md  v1  1.5 KB  ->  data/outputs/tools-check/pipeline-demo/triage-01-double-charge.md
+[pipeline] 12/12 deliver ok 0.0s
+[pipeline] 6 review skipped
+[pipeline] 9 normal_answer skipped
+[pipeline] 10 normal_move skipped
+Run e748a1ee: completed
+  classification: {"category": "billing", "urgency": "high", "confidence": 0.97, "reason": "Customer reports a duplicate EUR 149 charge for invoice INV-2291 and requests a same-day refund because their books close tonight. This is clearly a billing issue with a time-sensitive deadline."}
+  summary: Marta from Finance at Acme Srl reports her card was charged twice (EUR 149 each) for invoice INV-2291. She requests a refund of the duplicate payment today because their books close tonight.
+  report: triage-01-double-charge.md v1 (see /files)
+[pipeline] 1/12 read (file.read_text@1)
+[pipeline] 1/12 read ok 0.1s
+[pipeline] 4/12 classify (llm.classify@1)
+[pipeline] 3/12 keywords (llm.extract@1)
+[pipeline] 2/12 summary (llm.summarize@1)
+[pipeline] 4/12 classify ok 4.3s
+[pipeline] 2/12 summary ok 4.7s
+[pipeline] 3/12 keywords ok 6.1s
+[pipeline] 5/12 route (switch)
+[pipeline] 5/12 route ok 0.0s
+[pipeline] 9/12 normal_answer (llm.write@1)
+[pipeline] 9/12 normal_answer ok 3.9s
+[pipeline] 10/12 normal_move (file.move@1)
+[pipeline] 10/12 normal_move ok 0.3s
+[pipeline] 11/12 report (report.render@1)
+[pipeline] 11/12 report ok 0.0s
+[pipeline] 12/12 deliver (file.deliver@1)
+[file] triage-02-api-plan.md  v1  1.3 KB  ->  data/outputs/tools-check/pipeline-demo/triage-02-api-plan.md
+[pipeline] 12/12 deliver ok 0.0s
+[pipeline] 6 review skipped
+[pipeline] 7 urgent_answer skipped
+[pipeline] 8 urgent_move skipped
+Run e49a6c64: completed
+  classification: {"category": "sales", "urgency": "low", "confidence": 0.95, "reason": "Customer is asking which plans include API access and whether yearly billing offers a discount, a pre-purchase sales inquiry. They explicitly say “No rush” and are planning next quarter, indicating low urgency."}
+  summary: Luca asks which plan includes API access and whether yearly billing offers a discount. They note there's no rush and are planning for next quarter.
+  report: triage-02-api-plan.md v1 (see /files)
+[pipeline] 1/12 read (file.read_text@1)
+[pipeline] 1/12 read ok 0.1s
+[pipeline] 4/12 classify (llm.classify@1)
+[pipeline] 3/12 keywords (llm.extract@1)
+[pipeline] 2/12 summary (llm.summarize@1)
+[pipeline] 4/12 classify ok 4.1s
+[pipeline] 3/12 keywords ok 4.6s
+[pipeline] 2/12 summary ok 5.1s
+[pipeline] 5/12 route (switch)
+[pipeline] 5/12 route ok 0.0s
+[pipeline] 7/12 urgent_answer (llm.write@1)
+[pipeline] 7/12 urgent_answer ok 5.5s
+[pipeline] 8/12 urgent_move (file.move@1)
+[pipeline] 8/12 urgent_move ok 0.3s
+[pipeline] 11/12 report (report.render@1)
+[pipeline] 11/12 report ok 0.0s
+[pipeline] 12/12 deliver (file.deliver@1)
+[file] triage-03-login-error.md  v1  1.8 KB  ->  data/outputs/tools-check/pipeline-demo/triage-03-login-error.md
+[pipeline] 12/12 deliver ok 0.0s
+[pipeline] 6 review skipped
+[pipeline] 9 normal_answer skipped
+[pipeline] 10 normal_move skipped
+Run 68e4973c: completed
+  classification: {"category": "technical", "urgency": "high", "confidence": 0.98, "reason": "All 40 users cannot log in due to Error 503; production is down for the whole team and the customer requests help ASAP. This indicates a critical technical system outage requiring immediate attention."}
+  summary: All 40 users are unable to log in since this morning; the app returns Error 503 after the password page, causing a full production outage for the team. Urgent assistance requested.
+  report: triage-03-login-error.md v1 (see /files)
+[pipeline] 1/12 read (file.read_text@1)
+[pipeline] 1/12 read ok 0.1s
+[pipeline] 4/12 classify (llm.classify@1)
+[pipeline] 3/12 keywords (llm.extract@1)
+[pipeline] 2/12 summary (llm.summarize@1)
+[pipeline] 4/12 classify ok 3.4s
+[pipeline] 2/12 summary ok 3.6s
+[pipeline] 3/12 keywords ok 11.5s
+[pipeline] 5/12 route (switch)
+[pipeline] 5/12 route ok 0.0s
+[pipeline] 9/12 normal_answer (llm.write@1)
+[pipeline] 9/12 normal_answer ok 2.5s
+[pipeline] 10/12 normal_move (file.move@1)
+[pipeline] 10/12 normal_move ok 0.5s
+[pipeline] 11/12 report (report.render@1)
+[pipeline] 11/12 report ok 0.0s
+[pipeline] 12/12 deliver (file.deliver@1)
+[file] triage-04-export-question.md  v1  1016 B  ->  data/outputs/tools-check/pipeline-demo/triage-04-export-question.md
+[pipeline] 12/12 deliver ok 0.0s
+[pipeline] 6 review skipped
+[pipeline] 7 urgent_answer skipped
+[pipeline] 8 urgent_move skipped
+Run 54a9fb8d: completed
+  classification: {"category": "technical", "urgency": "low", "confidence": 0.95, "reason": "The user asks about changing report export format from PDF to CSV, which is a product functionality question. They explicitly say 'whenever you have a minute,' indicating low urgency."}
+  summary: A user asks if the monthly report can be exported as CSV instead of PDF because their accountant needs it, noting there is no urgency.
+  report: triage-04-export-question.md v1 (see /files)
+[pipeline] 1/12 read (file.read_text@1)
+[pipeline] 1/12 read ok 0.2s
+[pipeline] 4/12 classify (llm.classify@1)
+[pipeline] 3/12 keywords (llm.extract@1)
+[pipeline] 2/12 summary (llm.summarize@1)
+[pipeline] 2/12 summary ok 4.4s
+[pipeline] 3/12 keywords ok 6.3s
+[pipeline] 4/12 classify ok 6.6s
+[pipeline] 5/12 route (switch)
+[pipeline] 5/12 route ok 0.0s
+[pipeline] 6/12 review (file.move@1)
+[pipeline] 6/12 review ok 0.4s
+[pipeline] 11/12 report (report.render@1)
+[pipeline] 11/12 report ok 0.0s
+[pipeline] 12/12 deliver (file.deliver@1)
+[file] triage-05-unclear.md  v1  462 B  ->  data/outputs/tools-check/pipeline-demo/triage-05-unclear.md
+[pipeline] 12/12 deliver ok 0.0s
+[pipeline] 7 urgent_answer skipped
+[pipeline] 8 urgent_move skipped
+[pipeline] 9 normal_answer skipped
+[pipeline] 10 normal_move skipped
+Run bbb9406c: completed
+  classification: {"category": "other", "urgency": "low", "confidence": 0.4, "reason": "The message references an unspecified prior matter ("}
+  summary: A short follow-up message asking whether something is the same as before, closing with thanks.
+  report: triage-05-unclear.md v1 (see /files)
+RUN       PIPELINE      REV  STATUS     STARTED           TIME
+bbb9406c  inbox-triage  1    completed  2026-11-30 23:23  7.5s
+54a9fb8d  inbox-triage  1    completed  2026-11-30 23:23  14.9s
+68e4973c  inbox-triage  1    completed  2026-11-30 23:23  11.3s
+e49a6c64  inbox-triage  1    completed  2026-11-30 23:23  10.7s
+e748a1ee  inbox-triage  1    completed  2026-11-30 23:22  14.3s
+FILE                          VERSION  SIZE    SAVED             CAPTION
+triage-01-double-charge.md    v1       1.5 KB  2026-11-30 23:23
+triage-02-api-plan.md         v1       1.3 KB  2026-11-30 23:23
+triage-03-login-error.md      v1       1.8 KB  2026-11-30 23:23
+triage-04-export-question.md  v1       1016 B  2026-11-30 23:23
+triage-05-unclear.md          v1       462 B   2026-11-30 23:23
+In data/outputs/tools-check/pipeline-demo

@@ -55,6 +55,7 @@ deep-agents-demo/
 ├── src/deep_agents_demo/   # the agent, tools and integrations
 ├── tests/                  # offline unit tests
 ├── evals/                  # live evals (memory recall, file output, orchestration)
+├── examples/               # example pipelines, with the results of a live run
 ├── docs/                   # your documents for RAG (git-ignored, except the example)
 ├── sandbox/                # OpenShell sandbox image (Dockerfile)
 ├── policy.yaml             # OpenShell sandbox policy
@@ -826,6 +827,17 @@ A pipeline is a JSON file of steps (read a file, summarise, classify, file it, w
 report) that runs the same way every time. You write or import it, approve it once, and
 run it by name. The agent does not run or edit pipelines.
 
+It works like an n8n workflow:
+- **Typed nodes:** each node's output has a declared shape, and model output is checked
+  against it before the next node sees it.
+- **Parallel steps and joins:** independent nodes run in parallel; a join waits for all of
+  them.
+- **Routes in code:** a `switch` picks a route by comparing fields in code, never by asking
+  the model.
+- **A record of every run:** each run is kept node by node and can be inspected.
+
+<p align="center"><a href="assets/pipeline.svg"><img src="assets/pipeline.svg" width="100%" alt="An n8n-style pipeline, inbox-triage. read feeds summary, keywords and classify, which run in parallel; after all three, a route switch picks review (unclear or low confidence), urgent or else. The urgent and normal branches draft an answer with the model and move the file; all branches meet at report, then deliver. One live run is highlighted: a duplicate-charge message was classified billing, high, 0.97, took the urgent route, was filed in billing/urgent/ and delivered triage-01-double-charge.md, while review, normal_answer and normal_move were skipped. Below, the input message, the typed classification passed to the route, and the routes of all five demo messages."/></a></p>
+
 | Command | What it does |
 | --- | --- |
 | `/pipeline list` | your pipelines |
@@ -843,13 +855,19 @@ A value in `key=value` is read as JSON when it is valid JSON (`n=3`, `l='["a"]'`
 as text. A `file` input takes an attachment id (`a2`) or a path in the chat folder
 (`inbox/mail.txt`). `--from` reads a UTF-8 JSON file of at most 1 MB on this machine.
 
-**Example.** `tests/fixtures/pipelines/triage.json` reads a customer message, summarises
-it, pulls keywords and classifies it in parallel, routes it (low confidence to review,
-urgent or normal to a reply), files the message, and delivers a Markdown report:
+**Example: inbox triage** (the diagram above). It reads a customer message, summarises it,
+pulls keywords and classifies it in parallel, and routes it:
+- low confidence goes to review;
+- urgent and normal messages get a drafted reply.
+
+It then files the message and delivers a Markdown report.
+[`examples/pipelines/inbox-triage/`](examples/pipelines/inbox-triage/) holds the
+definition, five sample messages, and the reports, run log and traces of a live run. Its
+README has the results.
 
 ```
-/pipeline create triage --from tests/fixtures/pipelines/triage.json
-/pipeline run triage file=inbox/m.txt
+/pipeline create inbox-triage --from examples/pipelines/inbox-triage/pipeline.json
+/pipeline run inbox-triage file=inbox/m.txt
 Run 3f9a1c20: completed
   summary: ...
   report: triage-m.md v1 (see /files)
@@ -1289,7 +1307,8 @@ src/deep_agents_demo/
 │   ├── versioned_store.py  # versioned items in SQLite (skills and agents), installs
 │   ├── chats.py         #   chats on LangGraph checkpoints: list, messages, rename, delete
 │   ├── files.py         #   safe folder names
-│   └── outputs.py       #   files the agent delivered: per user and chat, every version
+│   ├── outputs.py       #   files the agent delivered: per user and chat, every version
+│   └── pipeline_runs.py #   pipeline executions: runs, nodes, leases, per chat
 ├── providers/           # outside services
 │   ├── chat.py          #   the chat model client
 │   ├── embeddings.py    #   OpenAI / NVIDIA-compatible embeddings
@@ -1317,6 +1336,7 @@ src/deep_agents_demo/
 │   ├── skills/          #   SKILL.md format, SkillManager
 │   ├── agents/          #   Claude Code agent files, registry, built-ins, AgentManager
 │   ├── orchestration/   #   run_plan, start_room, run_swarm: runners, budget, plans, rooms, swarms
+│   ├── pipelines/       #   /pipeline: definition, validator, ops, LangGraph compiler, runner, service
 │   └── sandbox/         #   local files, OpenShell or Daytona (SANDBOXES registry)
 ├── startup/             # wiring only
 │   ├── resources.py     #   Resources: opened once per process (Mem0, index, stores, checkpoints)
@@ -1388,6 +1408,8 @@ assembles features, so:
 | `data/attachments/` | The records of the files you attached, per user and chat ([Attaching files](#attaching-files)) |
 | `data/outputs/` | Files the agent delivered, per user and chat, with every version ([Files](#files-the-agent-delivers)) |
 | `data/runs.sqlite` | Run history: each chat turn, its totals and its parts ([Run history](#run-history)) |
+| `data/pipelines.sqlite` | Your pipelines, every revision ([Pipelines](#pipelines-fixed-workflows-you-run-with-pipeline)) |
+| `data/pipeline_runs.sqlite` | Pipeline runs per chat: each node's status, input and output |
 
 All of these, and `.env`, are excluded by `.gitignore`. With OpenShell, the
 agent's files live in the sandbox, in `/sandbox/<user>/<chat>/` (clear them with

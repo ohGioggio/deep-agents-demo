@@ -1,0 +1,1 @@
+Is there a way to export the monthly report as CSV instead of PDF? It is for our accountant, whenever you have a minute.
