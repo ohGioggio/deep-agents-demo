@@ -28,6 +28,7 @@ from rich.segment import Segment
 from rich.text import Text
 
 from deep_agents_demo.models.events import format_footer
+from deep_agents_demo.ui.cli.render import pipeline_step_line, shown_path, size
 from deep_agents_demo.ui.cli.richui.timeline import Timeline
 
 REFRESHES_PER_SECOND = 8
@@ -97,6 +98,7 @@ class RichRenderer:
         self._labels: dict[str, str] = {}     # run id -> label ("plan / reviewer")
         self._calls: set[str] = set()         # the root run's tool calls still running
         self._notices: list[str] = []         # from notify(): drawn in Live, printed by _run
+        self._pipeline_nodes: dict = {}       # pipeline node run id -> ("N/T", name), for its finish line
 
     # ---- what the Live region shows ----
     def __rich_console__(self, console, options):
@@ -188,13 +190,29 @@ class RichRenderer:
         self._subagents.add(event.run_id)
 
     def _on_StepStarted(self, event) -> None:
+        if event.kind == "pipeline":
+            self._pipeline_line(event)
         if event.kind == "room":
             self._flush()
             self._speakers[event.run_id] = f"room / {event.agent}"
             self._start_live()
             self._waiting_since = time.monotonic()
 
+    def _pipeline_line(self, event) -> None:
+        line = pipeline_step_line(event, self._pipeline_nodes)
+        if line:
+            self._todo.append(("print", Text(line, style="muted")))
+
+    def _on_FileEvent(self, event) -> None:
+        """A pipeline's file has no ``send_file`` call to hang under: print it here."""
+        if event.label == "pipeline":
+            line = f"[file] {event.name}  v{event.version}  {size(event.bytes)}  ->  {shown_path(event.path)}"
+            self._todo.append(("print", Text(line, style="file")))
+
     def _on_StepFinished(self, event) -> None:
+        if event.kind == "pipeline":
+            self._pipeline_line(event)
+            return
         if event.kind != "room" or event.run_id not in self._speakers:
             return  # a plan step, or a finish without a start
         self._finish(event.run_id, format_footer(time.time(), event.input_tokens,

@@ -78,7 +78,7 @@ register(Op(
           "where": {"type": "object", "required": True}},
     output={"type": "object", "properties": {"items": {"type": "array"}, "count": {"type": "integer"}}},
     run=_filter,
-    example={"items": {"$ref": "extract.items"},
+    example={"items": {"$ref": "nodes.extract.items"},
              "where": {"left": {"$ref": "item.urgency"}, "op": "eq", "right": "high"}},
 ))
 register(Op(
@@ -88,7 +88,7 @@ register(Op(
     args={"values": {"type": "object", "required": True}},
     output={"type": "object"},
     run=_merge,
-    example={"values": {"summary": {"$ref": "sum.text"}}},
+    example={"values": {"summary": {"$ref": "nodes.sum.text"}}},
 ))
 register(Op(
     id="report.render@1",
@@ -100,5 +100,5 @@ register(Op(
                        "items": {"type": "object", "properties": {"heading": {"type": "string"}, "value": {}}}}},
     output={"type": "object", "properties": {"content": {"type": "string"}, "format": {"type": "string"}}},
     run=_render,
-    example={"format": "markdown", "title": "Report", "sections": [{"heading": "Summary", "value": {"$ref": "sum.text"}}]},
+    example={"format": "markdown", "title": "Report", "sections": [{"heading": "Summary", "value": {"$ref": "nodes.sum.text"}}]},
 ))

@@ -80,6 +80,38 @@ class RenderTests(unittest.TestCase):
         CliRenderer(write=lines.append).emit(FileEvent("main", "big.png", 3, "png", 3 * 1024 * 1024, "", "/elsewhere/big.png"))
         self.assertEqual(lines, ["[file] big.png  v3  3.0 MB  ->  /elsewhere/big.png"])
 
+    def test_pipeline_node_lines(self):
+        from deep_agents_demo.models.events import StepFinished, StepStarted
+        lines = []
+        r = CliRenderer(write=lines.append)
+        r.emit(StepStarted("r1:classify", "pipeline", 3, 12, "classify (llm.classify@1)"))
+        r.emit(StepFinished("r1:classify", "pipeline", 3, "ok", 1, 2.14, 10, 5, "", 1))
+        r.emit(StepStarted("r1:move", "pipeline", 4, 12, "move (file.move@1)"))
+        r.emit(StepFinished("r1:move", "pipeline", 4, "failed", 1, 0.3, 0, 0, ""))
+        r.emit(StepFinished("r1:review", "pipeline", 5, "skipped", 1, 0.0, 0, 0, ""))
+        self.assertEqual(lines, ["[pipeline] 3/12 classify (llm.classify@1)",
+                                 "[pipeline] 3/12 classify ok 2.1s",
+                                 "[pipeline] 4/12 move (file.move@1)",
+                                 "[pipeline] 4/12 move failed 0.3s",
+                                 "[pipeline] 5 review skipped"])
+
+    def test_plan_and_room_steps_print_nothing_extra(self):
+        from deep_agents_demo.models.events import StepFinished, StepStarted
+        lines = []
+        r = CliRenderer(write=lines.append)
+        r.emit(StepStarted("s1", "plan", 1, 2, "general-purpose"))
+        r.emit(StepFinished("s1", "plan", 1, "passed", 1, 1.0, 1, 1, ""))
+        self.assertEqual(lines, [])
+
+    def test_files_table_shows_local_time(self):
+        from datetime import datetime, timezone
+        from types import SimpleNamespace
+        from deep_agents_demo.ui.cli.render import format_files
+        saved = "2026-11-30T23:30:00+00:00"
+        f = SimpleNamespace(name="a.md", version=1, bytes=10, saved_at=saved, caption="")
+        want = datetime.fromisoformat(saved).astimezone().strftime("%Y-%m-%d %H:%M")
+        self.assertIn(want, format_files([f]))
+
     def test_events_are_plain_data(self):
         events = [MessageEvent("main", "model", "ai", "hi", ({"name": "ls", "args": {}},), "pretty"),
                   TodosEvent(({"content": "x", "status": "pending"},)), NoticeEvent("[plan] go"),

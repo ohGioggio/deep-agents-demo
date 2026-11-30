@@ -10,6 +10,7 @@ from rich.tree import Tree
 from deep_agents_demo.persistence.chats import shorten
 from deep_agents_demo.ui.cli.render import (
     calls_text,
+    local_time,
     run_part_line,
     run_part_rows,
     run_totals_line,
@@ -45,7 +46,7 @@ def files_table(files, folder=None) -> Table:
     table = _table("FILE", "VERSION", "SIZE", "SAVED", "CAPTION")
     for f in files:
         table.add_row(Text(f.name, style=FILE_COLOUR), f"v{f.version}", size(f.bytes),
-                      Text(f.saved_at[:16].replace("T", " "), style=DIM), Text(shorten(f.caption, 48)))
+                      Text(local_time(f.saved_at), style=DIM), Text(shorten(f.caption, 48)))
     return table
 
 

@@ -871,12 +871,18 @@ Run 3f9a1c20: completed
 - **`outputs` and `finish`:** what the run returns, and what the last node adds.
 
 Each node is a step in the chat and in `/runs` (kind `pipeline`), with its model calls
-and tokens. Ctrl+C pauses after the running nodes (twice: stops now); `/pipeline resume`
-continues from the nodes already done.
+and tokens. The chat prints a `[pipeline] 3/12 classify (llm.classify@1)` line when a node
+starts and `... ok 2.1s` (or `failed`) when it ends, and a `[file]` line for the file the
+pipeline delivers. Ctrl+C pauses after the running nodes; a second Ctrl+C stops the run
+now and ends it `stopped` (a node still running is not waited for: its result is dropped
+and it runs again), and `/pipeline resume RUN` continues from the nodes already done.
+A chat that only ran pipelines (no message to the agent) is still listed by `/threads`,
+and `/switch`, `/rename` and `/delete` work on it.
 
 **Folders.** A pipeline reads and writes the chat's own folder. With
 `SANDBOX_ISOLATION=none` (shared mode) all chats share one folder, so pipelines get no
-folder isolation there.
+folder isolation there: a pipeline can reach every user's chats (their `uploads/<user>/<chat>/`
+folders), not only its own.
 
 ## Files the agent delivers
 

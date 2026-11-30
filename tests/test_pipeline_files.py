@@ -98,6 +98,12 @@ class LocalFolderTests(unittest.TestCase):
         self.assertEqual((self.root / "billing" / "m.txt").read_text(), "one")
         self.assertEqual((self.root / "billing" / "m-2.txt").read_text(), "two")
 
+    def test_a_completed_move_run_again_returns_where_it_went(self):
+        self.assertEqual(self.folder.move("inbox/m.txt", "billing"), "billing/m.txt")
+        self.assertEqual(self.folder.move("inbox/m.txt", "billing"), "billing/m.txt")  # the source is gone
+        self.assertEqual((self.root / "billing" / "m.txt").read_text(), "one")
+        self.assertEqual(sorted(p.name for p in (self.root / "billing").iterdir()), ["m.txt"])
+
     def test_move_missing_file(self):
         with self.assertRaises(FileNotFoundError):
             self.folder.move("inbox/none.txt", "billing")
@@ -184,6 +190,16 @@ class RemoteFolderTests(unittest.TestCase):
         self.assertEqual(ChatFolder(backend, "/b", "sandbox").move("in/m.txt", "to"), "to/m-2.txt")
         self.assertEqual((backend.files["/b/to/m.txt"], backend.files["/b/to/m-2.txt"]), (b"old", b"new"))
         self.assertNotIn("/b/in/m.txt", backend.files)
+
+    def test_a_completed_move_run_again_returns_where_it_went(self):
+        backend = FakeBackend("/w/c")
+        backend.files["/w/c/inbox/m.txt"] = b"x"
+        folder = ChatFolder(backend, "/w/c", "sandbox")
+        self.assertEqual(folder.move("inbox/m.txt", "billing"), "billing/m.txt")
+        self.assertEqual(folder.move("inbox/m.txt", "billing"), "billing/m.txt")
+        self.assertEqual(backend.files, {"/w/c/billing/m.txt": b"x"})
+        with self.assertRaises(FileNotFoundError):  # neither the source nor the target: still an error
+            folder.move("inbox/other.txt", "billing")
 
     def test_move_already_there_is_a_noop_without_commands(self):
         backend = FakeBackend()

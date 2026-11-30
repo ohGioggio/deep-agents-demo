@@ -307,8 +307,16 @@ class PipelineRunStore:
             return cursor.rowcount == 1
         return self._tx(work)
 
+    def chats(self, user) -> set[str]:
+        with self.lock:
+            return {row[0] for row in self.db.execute("SELECT DISTINCT chat FROM pipeline_runs WHERE user = ?",
+                                                      (user,)).fetchall()}
+
     def rename_chat(self, user, old, new) -> None:
         with self.lock:
+            if old != new and self.db.execute("SELECT 1 FROM pipeline_runs WHERE user = ? AND chat = ? LIMIT 1",
+                                              (user, new)).fetchone():
+                raise ValueError(f"Pipeline runs for a chat named {new!r} already exist.")
             self.db.execute("UPDATE pipeline_runs SET chat = ? WHERE user = ? AND chat = ?", (new, user, old))
 
     def delete_chat(self, user, chat) -> None:

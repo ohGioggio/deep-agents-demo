@@ -62,7 +62,9 @@ ORCHESTRATION_THREADS = (":plan:", ":room:", ":swarm:")
 class ChatStore(Protocol):
     """A per-chat store that follows /rename and /delete. It may also have a
     ``thread_markers: tuple[str, ...]`` attribute: the markers of the agent threads it
-    runs under a chat ("<chat thread><marker>..."), which then move and go with the chat."""
+    runs under a chat ("<chat thread><marker>..."), which then move and go with the chat.
+    It may also have ``chats(user) -> set[str]``: the chat names it holds something for, so a
+    chat that never had an agent turn (only a pipeline run, say) is still a chat."""
 
     def rename_chat(self, user: str, old: str, new: str) -> None: ...
 
@@ -98,7 +100,16 @@ class Chats:
     def _config(self, name):
         return {"configurable": {"thread_id": thread_id(self.user, name)}}
 
+    def _store_chats(self) -> set[str]:
+        found: set[str] = set()
+        for store in self._stores:
+            chats = getattr(store, "chats", None)
+            if chats is not None:
+                found |= set(chats(self.user))
+        return found
+
     def names(self) -> list[str]:
+        """The user's chats: those with a checkpoint, and those only a store holds something for."""
         with self.saver.cursor() as cur:
             cur.execute("SELECT DISTINCT thread_id FROM checkpoints WHERE checkpoint_ns = ''")
             rows = [r[0] for r in cur.fetchall()]
@@ -110,10 +121,14 @@ class Chats:
                 continue  # not a chat created by this CLI
             if owner == self.user:
                 names.append(name)
-        return names
+        return names + sorted(self._store_chats() - set(names))
+
+    def has_checkpoint(self, name: str) -> bool:
+        """Has the chat had an agent turn (a checkpoint)? A chat only a store holds something for has not."""
+        return self.saver.get_tuple(self._config(name)) is not None
 
     def exists(self, name: str) -> bool:
-        return self.saver.get_tuple(self._config(name)) is not None
+        return self.has_checkpoint(name) or name in self._store_chats()
 
     def messages(self, name: str):
         return self.agent.get_state(self._config(name)).values.get("messages", [])
@@ -173,7 +188,10 @@ class Chats:
             raise ValueError(f"No chat named {old!r}.")
         if not valid_name(new):
             raise ValueError(f"Invalid chat name {new!r}: use letters, digits, '.', '_' or '-'.")
-        if self.exists(new):
+        # Only a checkpoint blocks here: a store that already holds something under the new name
+        # refuses by itself (files, attachments, pipeline runs), and a rename that put a chat back
+        # after a failed undo must not trip over the leftovers the failure left under the old name.
+        if self.has_checkpoint(new):
             raise ValueError(f"A chat named {new!r} already exists.")
         # The steps run checkpoints, then each store (files, attachment records, extra
         # stores, runs). A failing step undoes the ones before it, last first. The last

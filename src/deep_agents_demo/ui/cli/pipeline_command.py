@@ -17,7 +17,7 @@ from deep_agents_demo.persistence.versioned_store import RevisionConflict
 USAGE = ("/pipeline list | show NAME [--revision N] [--json] | create NAME --from FILE.json | "
          "edit NAME --from FILE.json | delete NAME | run NAME [key=value ...] | runs [NAME] | "
          "trace RUN [NODE] | resume RUN | stop RUN\n"
-         "In key=value a value is read as JSON when it is valid JSON (n=3, l=[\"a\"]), else as text; "
+         "In key=value a value is read as JSON when it is valid JSON (n=3, l='[\"a\"]'), else as text; "
          "to keep \"3\" as text write s='\"3\"'.")
 NEXT_RELEASE = "Writing a pipeline from a description comes in the next release; use --from FILE.json for now."
 MAX_FILE = 1_000_000
@@ -266,10 +266,8 @@ class PipelineCommands:
     def _finish(self, text, name, request) -> None:
         try:
             result = self.execute(self.session.current, text, name, request)
-        except KeyboardInterrupt:
-            run_id = request.get("run_id") or next(
-                (row.id for row in self.runtime.pipeline_runs.list(*self._who, name, limit=1)), "RUN")
-            self.say(f"Stopped run {run_id}. /pipeline resume {run_id} continues it.")
+        except KeyboardInterrupt:  # the runner ends its run and answers; this is only a Ctrl+C outside it
+            self.say("Stopped. /pipeline runs lists the runs; /pipeline resume RUN continues one.")
             return
         for line in self._summary(result):
             self.say(line)

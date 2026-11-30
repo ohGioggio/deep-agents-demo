@@ -361,5 +361,72 @@ class ChatSessionTests(ChatsTestCase):
         self.assertIn("Unknown command", self.out[-1])
 
 
+class StoreOnlyChatTests(ChatsTestCase):
+    """A chat nobody has talked to in, only a pipeline run, attachment or file in it, is still a chat."""
+
+    def setUp(self):
+        super().setUp()
+        from deep_agents_demo.persistence.attachments import AttachmentStore
+        from deep_agents_demo.persistence.outputs import OutputStore
+        from deep_agents_demo.persistence.pipeline_runs import PipelineRunStore
+        root = Path(self.tmp.name)
+        self.outputs = OutputStore(root / "outputs")
+        self.attachments = AttachmentStore(root / "attachments")
+        self.pipeline_runs = PipelineRunStore(root / "pipeline_runs.sqlite")
+        self.chats = Chats(self.saver, self.agent, "alice", outputs=self.outputs, attachments=self.attachments,
+                           stores=(self.pipeline_runs,))
+        self.pipeline_runs.create("alice", "solo", "r1", "p", 1, "{}", {}, 1, "h")
+        self.pipeline_runs.node_started("r1", "n1", {}, pid=1, host="h")
+        self.outputs.save("alice", "solo", "out.md", b"# Out")
+        self.attachments.add("alice", "solo", {"name": "a.txt"})
+        self.thread = thread_id("alice", "solo") + ":pipeline:r1"
+        self.agent.invoke(turn_input("hi"), {"configurable": {"thread_id": self.thread}})
+        self.say("alice", "parks", "plan a park")
+
+    def tearDown(self):
+        self.pipeline_runs.close()
+        super().tearDown()
+
+    def test_it_is_listed_and_exists(self):
+        self.assertTrue(self.chats.exists("solo"))
+        self.assertFalse(self.chats.exists("nope"))
+        self.assertEqual(sorted(self.chats.names()), ["parks", "solo"])
+        by_name = {c.name: c for c in self.chats.list()}
+        self.assertEqual((by_name["solo"].turns, by_name["solo"].first, by_name["solo"].last), (0, "", ""))
+        self.assertEqual(self.chats.list()[0].name, "parks")  # a chat with no checkpoint sorts last
+        self.assertIn("solo", format_table(self.chats.list()))
+
+    def test_other_users_chats_are_not_listed(self):
+        self.pipeline_runs.create("bob", "bobs", "r2", "p", 1, "{}", {}, 1, "h")
+        self.assertNotIn("bobs", self.chats.names())
+        self.assertFalse(self.chats.exists("bobs"))
+
+    def test_switch_rename_and_delete_agree(self):
+        said = []
+        session = ChatSession(self.chats, "parks", say=said.append, outputs=self.outputs)
+        session.handle("/switch solo")
+        self.assertEqual(session.current, "solo", said)
+        self.chats.rename("solo", "duo")
+        self.assertEqual(sorted(self.chats.names()), ["duo", "parks"])
+        self.assertEqual([r.id for r in self.pipeline_runs.list("alice", "duo")], ["r1"])
+        self.assertEqual(self.outputs.read("alice", "duo", "out.md"), b"# Out")
+        self.assertEqual(len(self.attachments.list("alice", "duo")), 1)
+        moved = {"configurable": {"thread_id": thread_id("alice", "duo") + ":pipeline:r1"}}
+        self.assertIsNotNone(self.saver.get_tuple(moved))
+        self.chats.delete("duo")
+        self.assertFalse(self.chats.exists("duo"))
+        self.assertEqual(self.pipeline_runs.list("alice", "duo"), [])
+        self.assertEqual(self.pipeline_runs.nodes("r1"), [])
+        self.assertFalse(self.outputs.folder("alice", "duo").exists())
+        self.assertEqual(self.attachments.list("alice", "duo"), [])
+        self.assertIsNone(self.saver.get_tuple(moved))
+        self.assertEqual(self.chats.names(), ["parks"])
+
+    def test_renaming_onto_a_store_only_chat_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "solo"):
+            self.chats.rename("parks", "solo")
+        self.assertTrue(self.chats.has_checkpoint("parks"))
+
+
 if __name__ == "__main__":
     unittest.main()

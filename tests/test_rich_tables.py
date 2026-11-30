@@ -56,7 +56,8 @@ class TablesTests(unittest.TestCase):
         text = export(files_table(FILES, folder=None))
         for header in ("FILE", "VERSION", "SIZE", "SAVED", "CAPTION"):
             self.assertIn(header, text)
-        for expected in ("plan.md", "v2", "2.0 KB", "2026-11-12 09:31", "The park plan"):
+        from deep_agents_demo.ui.cli.render import local_time
+        for expected in ("plan.md", "v2", "2.0 KB", local_time(FILES[0].saved_at), "The park plan"):
             self.assertIn(expected, text)
 
     def test_agents_table_has_headers_and_rows(self):

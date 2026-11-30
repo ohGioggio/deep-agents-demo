@@ -301,13 +301,27 @@ class RunCommandTests(unittest.TestCase):
         # summary, keywords, classify (in parallel) and the normal answer
         self.assertEqual((part.model_calls, part.input_tokens, part.output_tokens), (4, 40, 8))
 
-    def test_ctrl_c_message_names_the_run(self):
-        def interrupted(chat, text, name, request):
-            self.runs.create("alice", self.chat, "r7", name, 1, "{}", {}, 1, "h")
-            raise KeyboardInterrupt
+    def test_ctrl_c_message_names_the_run_the_runner_returns(self):
+        from deep_agents_demo.features.pipelines.runner import RunResult
+
+        def interrupted(chat, text, name, request):  # the runner ended the run and answers with it
+            self.runs.create("alice", self.chat, "r6", name, 1, "{}", {}, 1, "h")  # an older run, as a decoy
+            return RunResult("r7", "stopped")
         self.commands.execute = interrupted
         text = self.cmd("run triage file=inbox/m.txt")
-        self.assertEqual(text, "Stopped run r7. /pipeline resume r7 continues it.")
+        self.assertEqual(text, "Run r7: stopped\n  /pipeline resume r7 continues it.")
+
+    def test_a_ctrl_c_outside_the_runner_gets_a_generic_message(self):
+        def interrupted(chat, text, name, request):
+            raise KeyboardInterrupt
+        self.commands.execute = interrupted
+        self.assertIn("Stopped.", self.cmd("run triage file=inbox/m.txt"))
+
+    def test_the_usage_teaches_a_list_value_that_works(self):
+        from deep_agents_demo.ui.cli.pipeline_command import USAGE, parse_values
+        import shlex
+        self.assertIn("""l='["a"]'""", USAGE)
+        self.assertEqual(parse_values(shlex.split("""l='["a"]'""")), {"l": ["a"]})
 
     def test_run_missing_required_input(self):
         text = self.cmd("run triage")

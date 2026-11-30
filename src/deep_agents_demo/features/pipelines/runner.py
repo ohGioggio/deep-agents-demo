@@ -67,7 +67,8 @@ def resolve_args(value: Any, inputs: dict, results: dict) -> Any:
 
 
 class PipelineRunner:
-    label = "pipeline"
+    label = "pipeline"  # the FileEvent's label
+    notice_label = "[pipeline]"  # in front of the pause notice, like [plan], [room] and [swarm]
     quiet = False
     heartbeat_interval = 60.0  # seconds between heartbeats while a run is active
 
@@ -97,6 +98,7 @@ class PipelineRunner:
         self._durations: dict[str, float] = {}
         self._usage: dict[str, tuple[int, int, int]] = {}  # node -> (model calls, tokens in, tokens out)
         self._delivered: list[dict] = []
+        self._announced: set[str] = set()  # nodes whose StepFinished has been sent
 
     # --- controls ---
     def request_pause(self) -> None:
@@ -138,16 +140,36 @@ class PipelineRunner:
         given = request.get("inputs") or {}
         self.store.create(self.user, self.chat, run_id, request["pipeline"], request["revision"], text,
                           given, self.pid, self.host)
-        diagnostics = validate(raw, catalog=self.catalog, capabilities=self.capabilities)
-        if diagnostics:
-            return self._refuse("invalid_definition",
-                                "; ".join(f"{d.path or '$'}: {d.message}" for d in diagnostics))
-        definition = parse_definition(raw)
         try:
-            bound = bind_inputs(definition, given)
-        except InputError as error:
-            return self._refuse("invalid_inputs", str(error))
-        return self._execute(definition, bound, {"inputs": bound, "results": {}})
+            diagnostics = validate(raw, catalog=self.catalog, capabilities=self.capabilities)
+            if diagnostics:
+                return self._refuse("invalid_definition",
+                                    "; ".join(f"{d.path or '$'}: {d.message}" for d in diagnostics))
+            definition = parse_definition(raw)
+            try:
+                bound = bind_inputs(definition, given)
+            except InputError as error:
+                return self._refuse("invalid_inputs", str(error))
+            return self._execute(definition, bound, {"inputs": bound, "results": {}})
+        except BaseException as error:  # the row must never stay "running" because the setup broke
+            return self._ended_by(error)
+
+    def _ended_by(self, error: BaseException) -> RunResult:
+        """The run's setup (or anything outside the graph) raised: end the row ``stopped`` for a Ctrl+C,
+        ``failed`` otherwise, and answer with that. Only an ``Exception`` or a Ctrl+C becomes a result."""
+        run_id = self.run_id
+        if isinstance(error, KeyboardInterrupt):
+            status, stored, result_error = "stopped", None, None
+        else:
+            result_error = {"code": "internal_error", "message": str(error)[:ERROR_TEXT]}
+            status, stored = "failed", json.dumps(result_error)
+        try:
+            self.store.finish(run_id, status, None, stored, pid=self.pid, host=self.host)
+        except Exception:  # noqa: BLE001 - the row could not be ended: say what really went wrong, not "failed"
+            raise error from None  # (its heartbeat goes stale, and a resume takes it over)
+        if not isinstance(error, (Exception, KeyboardInterrupt)):
+            raise error
+        return RunResult(run_id, status, {}, result_error, self._delivered_copy())
 
     def _execute(self, definition: Definition, bound: dict, payload: dict | None) -> RunResult:
         self._definition = definition
@@ -181,14 +203,22 @@ class PipelineRunner:
         context = contextvars.copy_context()  # the turn's usage tally follows the run into its thread
         worker = threading.Thread(target=context.run, args=(work,), daemon=True)
         worker.start()
+        def abandon_worker() -> None:
+            """Do not wait for the running nodes: they finish on their own, and a resume waits for them."""
+            key = (self.user, self.chat, run_id)
+            with _ABANDONED_LOCK:
+                if worker.is_alive():
+                    _ABANDONED.setdefault(key, []).append(worker)
+            self._stop_now = True
+            abandon.set()
+            self._halt("stopped")
         try:
             while not finished.wait(0.02):
-                if abandon.is_set():  # the second Ctrl+C: do not wait for the running nodes
-                    key = (self.user, self.chat, run_id)
-                    with _ABANDONED_LOCK:
-                        _ABANDONED.setdefault(key, []).append(worker)
-                    self._halt("stopped")
+                if abandon.is_set():  # the second Ctrl+C (stop()): do not wait for the running nodes
+                    abandon_worker()
                     break
+        except KeyboardInterrupt:  # the second Ctrl+C's signal handler raised it here: end the run properly
+            abandon_worker()
         finally:
             done.set()
             ticker.join()
@@ -224,16 +254,23 @@ class PipelineRunner:
             return refuse("already_running", "another process is running this run")
         self._reset(run_id)
         self._stop_after_running = self._stop_now = False
-        definition = parse_definition(json.loads(row.definition))  # the run's own definition, not the store's
-        bound = bind_inputs(definition, row.inputs or {})
-        for node in self.store.nodes(run_id):  # what is already done is not run again (LangGraph's checkpoint)
-            if node.status in ("ok", "skipped"):
-                self._statuses[node.node] = node.status
-                self._durations[node.node] = max(0.0, (node.finished or node.started) - node.started)
-                artifact = node.output.get("artifact") if isinstance(node.output, dict) else None
-                if node.status == "ok" and definition.nodes[node.node].op == "file.deliver@1" and artifact:
-                    self._delivered.append(artifact)
-        return self._execute(definition, bound, None)
+        try:  # the lease is ours: whatever breaks from here on must not leave the row "running"
+            definition = parse_definition(json.loads(row.definition))  # the run's own definition, not the store's
+            bound = bind_inputs(definition, row.inputs or {})
+            for node in self.store.nodes(run_id):  # done is not run again (LangGraph's checkpoint)
+                if node.status in ("ok", "skipped"):
+                    self._statuses[node.node] = node.status
+                    self._announced.add(node.node)  # the earlier run showed it
+                    self._durations[node.node] = max(0.0, (node.finished or node.started) - node.started)
+                    artifact = node.output.get("artifact") if isinstance(node.output, dict) else None
+                    if node.status == "ok" and definition.nodes[node.node].op == "file.deliver@1" and artifact:
+                        self._delivered.append(artifact)
+            # A run stopped before its graph began has no checkpoint to continue from: it starts afresh.
+            begun = self.checkpointer.get_tuple(
+                {"configurable": {"thread_id": f"{self.chat_thread}:pipeline:{run_id}"}}) is not None
+            return self._execute(definition, bound, None if begun else {"inputs": bound, "results": {}})
+        except BaseException as error:
+            return self._ended_by(error)
 
     def _beat(self, done: threading.Event) -> None:
         """Keep the lease fresh while nodes run; a refused heartbeat means the lease is gone."""
@@ -314,9 +351,17 @@ class PipelineRunner:
                 if stopped:  # abandoned mid-run: it runs again on resume
                     continue
                 status = "failed"
-            calls, tokens_in, tokens_out = usage.get(node_id, (0, 0, 0))
-            self._emit(StepFinished(f"{self.run_id}:{node_id}", "pipeline", self._order[node_id], status, 1,
-                                    durations.get(node_id, 0.0), tokens_in, tokens_out, "", calls))
+            self._announce(node_id, status, durations.get(node_id, 0.0), usage.get(node_id, (0, 0, 0)))
+
+    def _announce(self, node_id: str, status: str, duration: float, used: tuple) -> None:
+        """Send the node's StepFinished, once: when it ends, or at the run's end for the ones that never ran."""
+        with self._lock:
+            if node_id in self._announced:
+                return
+            self._announced.add(node_id)
+        calls, tokens_in, tokens_out = used
+        self._emit(StepFinished(f"{self.run_id}:{node_id}", "pipeline", self._order[node_id], status, 1,
+                                duration, tokens_in, tokens_out, "", calls))
 
     # --- one node ---
     def _run_node(self, node_id: str, state: dict) -> dict:
@@ -350,13 +395,13 @@ class PipelineRunner:
             else:
                 output = self.catalog[node.op].run(self.context(run_id, node_id), args)
         except ConditionError as error:
-            raise self._failed(node_id, started, "condition_error", str(error), epoch) from None
+            raise self._failed(node_id, started, "condition_error", str(error), epoch, tally) from None
         except ValueResolutionError as error:
-            raise self._failed(node_id, started, "invalid_value", str(error), epoch) from None
+            raise self._failed(node_id, started, "invalid_value", str(error), epoch, tally) from None
         except NodeFailed as error:
-            raise self._failed(node_id, started, error.code, error.message, epoch) from None
+            raise self._failed(node_id, started, error.code, error.message, epoch, tally) from None
         except Exception as error:  # noqa: BLE001 - an op bug is a failed node, not a crashed run
-            raise self._failed(node_id, started, "internal_error", str(error)[:ERROR_TEXT], epoch) from None
+            raise self._failed(node_id, started, "internal_error", str(error)[:ERROR_TEXT], epoch, tally) from None
         finally:
             CURRENT.reset(token)
             used = tally.snapshot()
@@ -372,21 +417,26 @@ class PipelineRunner:
         self._owned(self.store.node_finished(run_id, node_id, "ok", output, pid=self.pid, host=self.host))
         if node.op == "file.deliver@1":
             self._delivered_file(args, output)
+        self._announce(node_id, "ok", self._durations[node_id], self._usage.get(node_id, (0, 0, 0)))
         self._owned(self.store.heartbeat(run_id, pid=self.pid, host=self.host))
         return output
 
     def _discarded(self, epoch: int) -> bool:
         return epoch != self._epoch or self._abandon.is_set()
 
-    def _failed(self, node_id: str, started: float, code: str, message: str, epoch: int) -> _Halt:
+    def _failed(self, node_id: str, started: float, code: str, message: str, epoch: int,
+                tally: Tally | None = None) -> _Halt:
         if self._discarded(epoch):
             return _Halt()
         with self._lock:
             self._statuses[node_id] = "failed"
             self._durations[node_id] = time.monotonic() - started
+            if tally is not None:  # the node's own count, before the caller's ``finally`` stores it
+                self._usage[node_id] = tally.snapshot()
         if not self.store.node_finished(self.run_id, node_id, "failed", None, f"{code}: {message}",
                                         pid=self.pid, host=self.host):
             return self._halt("lost")
+        self._announce(node_id, "failed", self._durations[node_id], self._usage.get(node_id, (0, 0, 0)))
         return self._halt("failed", node=node_id, code=code, message=message)
 
     def _decide(self, node, inputs: dict, results: dict) -> dict:

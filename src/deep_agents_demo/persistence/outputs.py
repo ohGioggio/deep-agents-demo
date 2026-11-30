@@ -366,6 +366,19 @@ class OutputStore:
                     pass  # the error the user sees is why the rename stopped
                 raise
 
+    def chats(self, user: str) -> set[str]:
+        """The names of this user's chats that have an index here (a chat's own folder, read by its owner file)."""
+        with self.lock:
+            base = self._claim(self.root, user)
+            found: set[str] = set()
+            if not base.is_dir():
+                return found
+            for child in base.iterdir():
+                name = _owner(child)
+                if name is not None and (child / INDEX).exists() and self._claim(base, name) == child:
+                    found.add(name)
+            return found
+
     def delete_chat(self, user: str, chat: str) -> None:
         """The per-chat store name for ``delete_thread`` (Chats calls every store alike)."""
         self.delete_thread(user, chat)

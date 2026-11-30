@@ -1,7 +1,7 @@
 """How the CLI shows things: the engine's events, chat tables, transcripts."""
 import json
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from deep_agents_demo.models.events import (
@@ -9,6 +9,8 @@ from deep_agents_demo.models.events import (
     FinalAnswerEvent,
     MessageEvent,
     NoticeEvent,
+    StepFinished,
+    StepStarted,
     TodosEvent,
 )
 from deep_agents_demo.persistence.chats import ChatInfo, shorten
@@ -48,12 +50,36 @@ def shown_path(path: str) -> str:
         return path
 
 
+def local_time(stamp: str) -> str:
+    """An ISO timestamp (UTC, as the stores keep it) as local "YYYY-MM-DD HH:MM", like /runs shows."""
+    try:
+        when = datetime.fromisoformat(stamp)
+    except ValueError:
+        return stamp[:16].replace("T", " ")
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return when.astimezone().strftime("%Y-%m-%d %H:%M")
+
+
+def pipeline_step_line(event, seen: dict) -> str | None:
+    """The line a pipeline node's start or finish prints (``None`` for other kinds of step). ``seen`` holds
+    each started node's "N/T name", so its finish line can repeat it."""
+    if getattr(event, "kind", "") != "pipeline":
+        return None
+    if isinstance(event, StepStarted):
+        seen[event.run_id] = (f"{event.number}/{event.total}", event.agent.split(" ")[0])
+        return f"[pipeline] {event.number}/{event.total} {event.agent}"
+    place, name = seen.pop(event.run_id, (str(event.number), event.run_id.split(":", 1)[-1]))
+    timing = f" {event.duration:.1f}s" if event.status in ("ok", "failed") else ""
+    return f"[pipeline] {place} {name} {event.status}{timing}"
+
+
 def format_files(files, folder=None) -> str:
     """The files delivered in a chat (``OutputFile``s), as a table."""
     if not files:
         return "No files delivered in this chat yet."
     rows = [("FILE", "VERSION", "SIZE", "SAVED", "CAPTION")]
-    rows += [(f.name, f"v{f.version}", size(f.bytes), f.saved_at[:16].replace("T", " "), shorten(f.caption, 48))
+    rows += [(f.name, f"v{f.version}", size(f.bytes), local_time(f.saved_at), shorten(f.caption, 48))
              for f in files]
     widths = [max(len(r[i]) for r in rows) for i in range(4)]
     table = "\n".join("  ".join([*(r[i].ljust(widths[i]) for i in range(4)), r[4]]).rstrip() for r in rows)
@@ -67,6 +93,7 @@ class CliRenderer:
     def __init__(self, write: Callable[[str], None] | None = None):
         # print is looked up at each call, not bound once (stdout can be redirected).
         self.write = write or (lambda line: print(line))
+        self._pipeline_nodes: dict = {}
 
     def emit(self, event) -> None:
         if isinstance(event, MessageEvent):
@@ -74,6 +101,10 @@ class CliRenderer:
             self.write(event.pretty)
         elif isinstance(event, FileEvent):
             self.write(f"[file] {event.name}  v{event.version}  {size(event.bytes)}  ->  {shown_path(event.path)}")
+        elif isinstance(event, (StepStarted, StepFinished)):
+            line = pipeline_step_line(event, self._pipeline_nodes)
+            if line:
+                self.write(line)
         elif isinstance(event, TodosEvent):
             self.write("[todos] " + json.dumps(list(event.todos), ensure_ascii=False))
         elif isinstance(event, (NoticeEvent, FinalAnswerEvent)):

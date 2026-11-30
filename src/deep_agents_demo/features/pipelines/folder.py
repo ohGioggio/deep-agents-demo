@@ -147,13 +147,19 @@ class ChatFolder:
 
     def move(self, rel: str, to_folder: str) -> str:
         """Move ``rel`` into ``to_folder`` keeping its name; a clash becomes ``-2``...; a no-op
-        when it is already there. Returns the new path."""
+        when it is already there. Returns the new path.
+
+        Idempotent: when ``rel`` is gone and ``to_folder`` holds a file of its name, the move is taken as
+        done (a rerun after a crash or a stop) and that path is returned. A different file of the same name
+        that was already there looks the same; so does a file a clash moved to ``-2`` on the first run."""
         rel, to_folder = self.safe(rel), self.safe(to_folder)
         if posixpath.dirname(rel) == to_folder:
             return rel
-        if not self.exists(rel):
-            raise FileNotFoundError(f"{rel} is not in the chat folder")
         wanted = f"{to_folder}/{posixpath.basename(rel)}"
+        if not self.exists(rel):
+            if self.exists(wanted):
+                return wanted
+            raise FileNotFoundError(f"{rel} is not in the chat folder")
         if self.mode == "local":
             source = self._host(rel)
             if source.is_dir():

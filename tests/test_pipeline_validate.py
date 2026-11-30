@@ -372,5 +372,33 @@ class ValidateTest(unittest.TestCase):
         self.assertLess(elapsed, 0.5)
 
 
+class CatalogExampleTests(unittest.TestCase):
+    """Every example in the catalog's view is a usable node: it validates inside a minimal definition."""
+
+    def definition(self, op_id, example):
+        extract_schema = {"type": "object", "properties": {"items": {"type": "array", "items": {
+            "type": "object"}}}, "required": ["items"]}
+        nodes = [
+            {"id": "read", "op": "file.read_text@1", "args": {"file": {"$ref": "inputs.file"}}},
+            {"id": "sum", "op": "llm.summarize@1", "args": {"text": {"$ref": "nodes.read.text"}}},
+            {"id": "extract", "op": "llm.extract@1", "args": {
+                "text": {"$ref": "nodes.read.text"}, "instructions": "Find items.", "schema": extract_schema}},
+            {"id": "demo", "op": op_id, "args": example},
+        ]
+        return {"schema_version": 1, "inputs": {"file": {"type": "file", "required": True}}, "nodes": nodes,
+                "control": {"start": "read", "next": {"read": ["sum"], "sum": ["extract"], "extract": ["demo"]},
+                            "after_all": []}}
+
+    def test_every_example_validates(self):
+        from deep_agents_demo.features.pipelines.ops import catalog_view
+        shown = [entry for entry in catalog_view() if "example" in entry]
+        self.assertTrue(shown)
+        for entry in shown:
+            with self.subTest(op=entry["id"]):
+                problems = validate(self.definition(entry["id"], entry["example"]),
+                                    capabilities=frozenset({"model", "file_output"}))
+                self.assertEqual(problems, [])
+
+
 if __name__ == "__main__":
     unittest.main()

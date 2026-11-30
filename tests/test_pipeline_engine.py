@@ -7,6 +7,7 @@ import time
 import unittest
 from functools import partial
 from pathlib import Path
+from unittest.mock import patch
 
 from deepagents.backends import FilesystemBackend
 from langchain_core.runnables import RunnableLambda
@@ -360,7 +361,8 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(result.outputs["summary"], "short summary")
         self.assertEqual(self.store.get("u", "c", stopped.run_id).status, "completed")
         finished = [e for e in self.sink.events if isinstance(e, StepFinished)]
-        self.assertEqual(len(finished), len(TRIAGE["nodes"]))  # finished nodes are re-emitted from the record
+        done_now = {e.run_id.split(":", 1)[1] for e in finished}
+        self.assertNotIn("read", done_now)  # what finished before the stop was announced then, not again
         self.assertEqual(len(result.delivered), 1)
 
     def test_resume_after_delivery_keeps_one_version(self):
@@ -513,6 +515,118 @@ class EngineTests(unittest.TestCase):
         self.assertFalse(logger.filter(record(RuntimeError("cannot schedule new futures after shutdown"))))
         self.assertTrue(logger.filter(record(RuntimeError("something else"))))
         self.assertTrue(logger.filter(record(ValueError("new futures after shutdown"))))
+
+    def test_each_node_is_announced_as_it_finishes_not_at_the_end(self):
+        result = self.runner(StubModel(urgency="high")).run(start(TRIAGE, {"file": "inbox/m.txt"}))
+        events = [e for e in self.sink.events if isinstance(e, (StepStarted, StepFinished))]
+        name = lambda e: e.agent.split(" ")[0] if isinstance(e, StepStarted) else e.run_id.split(":", 1)[1]
+        first_finish = {}
+        for i, e in enumerate(events):
+            if isinstance(e, StepFinished):
+                self.assertNotIn(name(e), first_finish)  # once per node
+                first_finish[name(e)] = i
+        started_at = {name(e): i for i, e in enumerate(events) if isinstance(e, StepStarted)}
+        self.assertLess(first_finish["read"], started_at["classify"])  # read ends before the next node begins
+        self.assertLess(first_finish["classify"], started_at["route"])
+        self.assertEqual(len(first_finish), len(TRIAGE["nodes"]))
+        node_events = {e.run_id: e for e in events if isinstance(e, StepFinished)}
+        self.assertEqual(node_events[f"{result.run_id}:classify"].status, "ok")
+        self.assertEqual(node_events[f"{result.run_id}:classify"].run_id, f"{result.run_id}:classify")
+
+    def test_a_failed_node_is_announced_when_it_fails(self):
+        catalog = dict(CATALOG)
+
+        def boom(ctx, args):
+            raise NodeFailed("bad_thing", "it broke")
+        catalog["llm.extract@1"] = dataclasses.replace(CATALOG["llm.extract@1"], run=boom)
+        result = self.runner(StubModel(), catalog).run(start(TRIAGE, {"file": "inbox/m.txt"}))
+        self.assertEqual(result.status, "failed")
+        failed = [e for e in self.sink.events if isinstance(e, StepFinished) and e.status == "failed"]
+        self.assertEqual([e.run_id.split(":", 1)[1] for e in failed], ["keywords"])
+        finished = [e for e in self.sink.events if isinstance(e, StepFinished)]
+        self.assertEqual(len({e.run_id for e in finished}), len(finished))  # none announced twice
+
+    def _press_twice(self, runner, model, catalog):
+        """Run triage under the real Ctrl+C handler; two SIGINTs arrive while ``summary`` runs."""
+        import signal
+        from deep_agents_demo.ui.cli.repl import ctrl_c_runner
+        original = self.sink.emit
+
+        def press(event):
+            original(event)
+            if isinstance(event, StepStarted) and event.agent.startswith("summary "):
+                def twice():
+                    signal.raise_signal(signal.SIGINT)
+                    time.sleep(0.15)
+                    signal.raise_signal(signal.SIGINT)
+                threading.Timer(0.1, twice).start()
+        self.sink.emit = press
+        try:
+            return ctrl_c_runner(runner, True)(start(TRIAGE, {"file": "inbox/m.txt"}))
+        finally:
+            self.sink.emit = original
+
+    def test_a_real_second_ctrl_c_ends_the_run_stopped_and_it_resumes(self):
+        gate = threading.Event()
+        calls = []
+        real = CATALOG["llm.summarize@1"].run
+
+        def slow(ctx, args):
+            calls.append(1)
+            if len(calls) == 1:
+                gate.wait(10)
+            return real(ctx, args)
+        catalog = dict(CATALOG)
+        catalog["llm.summarize@1"] = dataclasses.replace(CATALOG["llm.summarize@1"], run=slow)
+        model = StubModel()
+        runner = self.runner(model, catalog)
+        self.addCleanup(gate.set)
+        result = self._press_twice(runner, model, catalog)  # no KeyboardInterrupt escapes
+        self.assertEqual(result.status, "stopped", result.error)
+        row = self.store.get("u", "c", result.run_id)
+        self.assertEqual(row.status, "stopped")
+        self.assertEqual([r.id for r in self.store.list("u", "c")], [result.run_id])
+        early = self.runner(model, catalog).run({"action": "resume", "run_id": result.run_id})
+        self.assertEqual((early.status, early.error["code"]), ("refused", "already_running"))
+        gate.set()
+        deadline = time.monotonic() + 5
+        while runner_module._ABANDONED and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(runner_module._ABANDONED, {})
+        again = self.runner(model, catalog).run({"action": "resume", "run_id": result.run_id})
+        self.assertEqual(again.status, "completed", again.error)
+        self.assertEqual(len(calls), 2)
+
+    def test_a_keyboard_interrupt_in_setup_ends_the_run_stopped(self):
+        runner = self.runner(StubModel())
+        with patch.object(runner_module, "compile_pipeline", side_effect=KeyboardInterrupt):
+            result = runner.run(start(TRIAGE, {"file": "inbox/m.txt"}))
+        self.assertEqual(result.status, "stopped")
+        self.assertEqual(self.store.get("u", "c", result.run_id).status, "stopped")
+        resumed = self.runner(StubModel()).run({"action": "resume", "run_id": result.run_id})
+        self.assertEqual(resumed.status, "completed", resumed.error)
+
+    def test_an_exception_in_setup_ends_the_run_failed_never_running(self):
+        runner = self.runner(StubModel())
+        with patch.object(runner_module, "compile_pipeline", side_effect=RuntimeError("no graph")):
+            result = runner.run(start(TRIAGE, {"file": "inbox/m.txt"}))
+        self.assertEqual((result.status, result.error["code"]), ("failed", "internal_error"))
+        self.assertIn("no graph", result.error["message"])
+        self.assertEqual(self.store.get("u", "c", result.run_id).status, "failed")
+
+    def test_an_exception_after_the_lease_on_resume_ends_the_run_failed(self):
+        stopped = self._stopped_run(StubModel())
+        with patch.object(runner_module, "compile_pipeline", side_effect=RuntimeError("no graph")):
+            result = self.runner(StubModel()).run({"action": "resume", "run_id": stopped.run_id})
+        self.assertEqual((result.status, result.error["code"]), ("failed", "internal_error"))
+        self.assertEqual(self.store.get("u", "c", stopped.run_id).status, "failed")
+
+    def test_the_pause_notice_is_labelled_like_the_other_runners(self):
+        from deep_agents_demo.features.orchestration.plans import PlanRunner
+        runner = self.runner(StubModel())
+        self.assertEqual(runner.notice_label, "[pipeline]")
+        self.assertEqual(runner.notice_label[1:-1], runner.label)  # the FileEvent keeps the bare label
+        self.assertTrue(PlanRunner.label.startswith("[") and PlanRunner.label.endswith("]"))
 
     def test_merge_disjoint_refuses_a_duplicate(self):
         self.assertEqual(merge_disjoint({"a": 1}, {"b": 2}), {"a": 1, "b": 2})

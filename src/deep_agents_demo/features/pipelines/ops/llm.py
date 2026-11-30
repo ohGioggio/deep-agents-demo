@@ -151,7 +151,7 @@ register(Op(
           "instructions": {"type": "string"}},
     output={"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
     run=_summarize,
-    example={"text": {"$ref": "read.text"}, "max_chars": 600},
+    example={"text": {"$ref": "nodes.read.text"}, "max_chars": 600},
 ))
 register(Op(
     id="llm.extract@1",
@@ -161,7 +161,7 @@ register(Op(
           "instructions": {"type": "string", "required": True}},
     output=_schema_or_text,
     run=_extract,
-    example={"text": {"$ref": "read.text"}, "instructions": "The 10 most important keywords.",
+    example={"text": {"$ref": "nodes.read.text"}, "instructions": "The 10 most important keywords.",
              "schema": {"type": "object", "properties": {"keywords": {"type": "array", "items": {"type": "string"}}},
                         "required": ["keywords"]}},
 ))
@@ -173,7 +173,7 @@ register(Op(
           "instructions": {"type": "string"}},
     output=_classify_output,
     run=_classify,
-    example={"text": {"$ref": "read.text"}, "labels": {"urgency": ["high", "normal", "low"]}},
+    example={"text": {"$ref": "nodes.read.text"}, "labels": {"urgency": ["high", "normal", "low"]}},
 ))
 register(Op(
     id="llm.write@1",
@@ -183,5 +183,5 @@ register(Op(
           "schema": {"type": "object"}, "max_chars": {"type": "integer"}},
     output=_schema_or_text,
     run=_write,
-    example={"instructions": "Draft a reply.", "context": {"message": {"$ref": "read.text"}}},
+    example={"instructions": "Draft a reply.", "context": {"message": {"$ref": "nodes.read.text"}}},
 ))

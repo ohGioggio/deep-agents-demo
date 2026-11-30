@@ -256,6 +256,8 @@ class Timeline:
             node.approval = True
 
     def _on_FileEvent(self, event: FileEvent) -> None:
+        if event.label == "pipeline":
+            return  # the renderer prints it: no send_file call is waiting for it
         node = next((n for n in reversed(list(self._calls.values()))
                      if n.name == "send_file" and n.awaiting_file), None)
         if node is None:

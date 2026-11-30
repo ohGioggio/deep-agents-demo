@@ -120,7 +120,7 @@ def runners_for(runtime, settings, thread: str, approver, interactive: bool, qui
 def ctrl_c_runner(runner, interactive: bool, notify=None):
     """Ctrl+C pauses the runner (twice: stops it) while it runs."""
     def run(request):
-        with ctrl_c_controls(runner, interactive, runner.label, notify=notify):
+        with ctrl_c_controls(runner, interactive, getattr(runner, "notice_label", runner.label), notify=notify):
             return runner.run(request)
     return run
 
@@ -442,7 +442,7 @@ class ChatSession:
             self.chats.rename(old, arg)
         except ValueError as error:
             self.say(str(error))
-            if self.chats.exists(arg) and not self.chats.exists(old):  # left under the new name
+            if self.chats.has_checkpoint(arg) and not self.chats.has_checkpoint(old):  # left under the new name
                 self.current = arg
                 self._folders_moved(old, arg)
         else:

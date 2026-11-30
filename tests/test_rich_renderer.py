@@ -7,7 +7,7 @@ from unittest.mock import patch
 from rich.console import Console
 
 from deep_agents_demo.models.events import (
-    MessageEvent, NoticeEvent, RunError, RunFinished, RunStarted, StepFinished, StepStarted, SubagentStarted,
+    FileEvent, MessageEvent, NoticeEvent, RunError, RunFinished, RunStarted, StepFinished, StepStarted, SubagentStarted,
     TextMessageContent, TextMessageEnd, TextMessageStart, ToolCallEnd, ToolCallStart, format_footer,
 )
 from deep_agents_demo.ui.cli.richui.renderer import RichRenderer
@@ -231,6 +231,39 @@ class ReviewFixesTest(unittest.TestCase):
         answer(r, "r1", "MAIN ANSWER here")
         r.emit(RunFinished("r1", "main", 400, 60, 9.0, 0.0))
         r.close()
+
+    def pipeline_turn(self, r):
+        r.emit(RunStarted("r1", "main"))
+        r.emit(StepStarted("p1:read", "pipeline", 1, 2, "read (file.read_text@1)"))
+        r.emit(StepFinished("p1:read", "pipeline", 1, "ok", 1, 0.5, 0, 0, ""))
+        r.emit(StepStarted("p1:deliver", "pipeline", 2, 2, "deliver (file.deliver@1)"))
+        r.emit(FileEvent("pipeline", "report.md", 1, "md", 4300, "", "/elsewhere/report.md"))
+        r.emit(StepFinished("p1:deliver", "pipeline", 2, "failed", 1, 1.25, 0, 0, ""))
+
+    def test_pipeline_nodes_print_a_line_at_start_and_finish(self):
+        c = console()
+        r = RichRenderer(c)
+        self.pipeline_turn(r)
+        r.emit(RunFinished("r1", "main", 1, 1, 1.0, 0.0))
+        r.close()
+        out = c.export_text()
+        for want in ("[pipeline] 1/2 read (file.read_text@1)", "[pipeline] 1/2 read ok 0.5s",
+                     "[pipeline] 2/2 deliver (file.deliver@1)", "[pipeline] 2/2 deliver failed 1.2s"):
+            self.assertIn(want, out)
+
+    def test_a_pipeline_file_is_printed_and_not_kept_for_the_next_send_file(self):
+        c = console()
+        r = RichRenderer(c)
+        self.pipeline_turn(r)
+        r.emit(ToolCallStart("r1", "t1", "send_file", {"name": "mine.md"}))
+        r.emit(ToolCallEnd("r1", "t1", "send_file", "ok", "", 0.1))
+        r.emit(FileEvent("main", "mine.md", 1, "md", 10, "", "/elsewhere/mine.md"))
+        r.emit(RunFinished("r1", "main", 1, 1, 1.0, 0.0))
+        r.close()
+        out = c.export_text()
+        self.assertEqual(out.count("[file] report.md"), 1)  # printed once, as a line, not under the agent's call
+        self.assertIn("[file] report.md  v1  4.2 KB  ->  /elsewhere/report.md", out)
+        self.assertIn("[file] mine.md", out)
 
     def test_plan_worker_and_reviewer_are_not_boxed(self):
         c = console()

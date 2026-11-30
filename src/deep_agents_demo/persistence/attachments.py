@@ -109,6 +109,19 @@ class AttachmentStore:
         with self.lock:
             return next((dict(r) for r in self._index(self.folder(user, chat)) if r["id"] == id), None)
 
+    def chats(self, user: str) -> set[str]:
+        """The names of this user's chats that have an index here (a chat's own folder, read by its owner file)."""
+        with self.lock:
+            base = OutputStore._claim(self.root, user)
+            found: set[str] = set()
+            if not base.is_dir():
+                return found
+            for child in base.iterdir():
+                name = _owner(child)
+                if name is not None and (child / INDEX).exists() and OutputStore._claim(base, name) == child:
+                    found.add(name)
+            return found
+
     def rename_chat(self, user: str, old: str, new: str) -> None:
         """Move a chat's records with the chat; refuse if ``new`` already has records."""
         with self.lock:
