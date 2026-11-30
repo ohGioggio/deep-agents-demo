@@ -1,0 +1,97 @@
+import re
+import tempfile
+import unittest
+from pathlib import Path
+
+from deep_agents_demo.features.pipelines import docs
+from deep_agents_demo.features.pipelines import definition, validate
+from deep_agents_demo.features.pipelines.ops import CATALOG
+
+PIPELINES = Path(docs.__file__).parent
+COMMAND = "uv run python -m deep_agents_demo.features.pipelines.docs"
+_CODE = re.compile(r"""(?:\.add\(|Diagnostic\()\s*["']([a-z_]+)["']|\bcode\s*=\s*["']([a-z_]+)["']""")
+
+
+def emitted_codes() -> set[str]:
+    found: set[str] = set()
+    for module in (definition, validate):
+        for a, b in _CODE.findall(Path(module.__file__).read_text(encoding="utf-8")):
+            found.add(a or b)
+    return found
+
+
+class DocsTest(unittest.TestCase):
+    def test_every_error_code_is_documented(self):
+        codes = emitted_codes()
+        self.assertGreater(len(codes), 25)
+        self.assertEqual(sorted(codes - set(docs.ERRORS)), [])
+        for code, (cause, fix) in docs.ERRORS.items():
+            self.assertTrue(cause and fix, code)
+
+    def test_render_ops_covers_every_op(self):
+        text = docs.render_ops()
+        for op_id in CATALOG:
+            self.assertIn(f"### {op_id}\n", text)
+        self.assertIn("| Argument | Type | Required | Default | Notes |", text)
+        self.assertIn("the object described by its `schema` argument", text)
+        self.assertIn("one field per label", text)
+        self.assertIn("one of markdown, json", text)
+        self.assertNotIn("computed from", text)
+        self.assertIn("otherwise", docs.render_switch())
+        self.assertEqual(text, docs.render_ops())
+
+    def test_render_errors_is_sorted_table(self):
+        lines = docs.render_errors().splitlines()
+        self.assertEqual(lines[0], "| Code | What it means | How to fix it |")
+        codes = [line.split("`")[1] for line in lines[2:]]
+        self.assertEqual(codes, sorted(docs.ERRORS))
+
+    def test_refresh_replaces_only_between_markers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "f.md"
+            path.write_text("before\n<!-- generated:errors -->\nstale\n<!-- /generated:errors -->\nafter\n",
+                            encoding="utf-8")
+            self.assertTrue(docs.refresh(path, required=("errors",)))
+            text = path.read_text(encoding="utf-8")
+            self.assertTrue(text.startswith("before\n<!-- generated:errors -->\n"))
+            self.assertTrue(text.endswith("<!-- /generated:errors -->\nafter\n"))
+            self.assertIn("| Code | What it means | How to fix it |", text)
+            self.assertNotIn("stale", text)
+            self.assertFalse(docs.refresh(path, required=("errors",)))
+
+    def test_missing_or_unbalanced_pair_raises(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "f.md"
+            path.write_text("<!-- generated:ops -->\nx\n<!-- /generated:ops -->\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "f.md.*switch"):
+                docs.refresh(path)
+            path.write_text("<!-- generated:errors -->\nx\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "errors"):
+                docs.refresh(path, required=("errors",))
+
+    def test_crlf_is_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "f.md"
+            path.write_bytes(b"a\r\n<!-- generated:errors -->\r\nold\r\n<!-- /generated:errors -->\r\nb\r\n")
+            self.assertTrue(docs.refresh(path, required=("errors",)))
+            data = path.read_bytes()
+            self.assertEqual(data.count(b"\n"), data.count(b"\r\n"))
+            self.assertFalse(docs.refresh(path, required=("errors",)))
+
+    def test_default_column_is_filled(self):
+        lines = docs.render_ops().splitlines()
+        self.assertTrue(any(l.startswith("| `max_chars` | integer | no | `800`") for l in lines))
+
+    def test_committed_docs_are_fresh(self):
+        files = [docs.EXAMPLES / name for name in docs.FILES]
+        if not all(f.exists() for f in files):
+            self.skipTest("the guide files are not committed yet")
+        for f in files:
+            with tempfile.TemporaryDirectory() as tmp:
+                copy = Path(tmp) / f.name
+                copy.write_bytes(f.read_bytes())
+                self.assertFalse(docs.refresh(copy, required=("ops", "switch", "errors")), f"{f.name} is stale; run: {COMMAND}")
+
+
+if __name__ == "__main__":
+    unittest.main()

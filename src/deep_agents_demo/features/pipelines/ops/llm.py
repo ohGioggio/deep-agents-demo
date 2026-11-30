@@ -147,7 +147,7 @@ register(Op(
     id="llm.summarize@1",
     description="Summarise text with the model; the length limit (max_chars, default 800) is enforced.",
     kind="model",
-    args={"text": {"type": "string", "required": True}, "max_chars": {"type": "integer"},
+    args={"text": {"type": "string", "required": True}, "max_chars": {"type": "integer", "default": DEFAULT_MAX_CHARS},
           "instructions": {"type": "string"}},
     output={"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
     run=_summarize,
