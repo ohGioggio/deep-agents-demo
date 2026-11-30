@@ -20,3 +20,6 @@ reports/
 
 # superpowers workspaces (plans in progress, brainstorm mockups)
 .superpowers/
+
+# Eval outputs
+evals/out/
