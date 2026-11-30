@@ -1,0 +1,64 @@
+"""The op catalog: every node type a pipeline can use."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Callable
+
+
+@dataclass(frozen=True)
+class Op:
+    id: str
+    description: str
+    kind: str  # "local" | "model" | "effect"
+    args: dict[str, dict]
+    output: dict | Callable[[dict], dict]
+    run: Callable[["OpContext", dict], dict]
+    needs: frozenset[str] = frozenset()
+    example: dict | None = None
+
+
+@dataclass
+class OpContext:
+    run_id: str
+    node_id: str
+    model: object
+    folder: object  # a ChatFolder
+    deliver: Callable[..., dict]
+    attachments: object
+    chat: str
+
+
+CATALOG: dict[str, Op] = {}
+
+
+def register(op: Op) -> Op:
+    CATALOG[op.id] = op
+    return op
+
+
+def catalog_view(op_id: str | None = None) -> list[dict]:
+    ops = [CATALOG[op_id]] if op_id is not None else list(CATALOG.values())
+    view = []
+    for op in ops:
+        entry: dict[str, Any] = {
+            "id": op.id,
+            "description": op.description,
+            "kind": op.kind,
+            "args": op.args,
+            "output": op.output if isinstance(op.output, dict) else "computed from the node's args",
+            "needs": sorted(op.needs),
+        }
+        if op.example is not None:
+            entry["example"] = op.example
+        view.append(entry)
+    return view
+
+
+def capabilities(settings) -> frozenset[str]:
+    caps = {"model"}
+    if settings.file_output != "never" and "send_file" not in settings.disabled_tools:
+        caps.add("file_output")
+    return frozenset(caps)
+
+
+from . import data  # noqa: E402,F401  (files and llm are added by later tasks)
