@@ -11,6 +11,7 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Protocol
 
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
@@ -58,14 +59,41 @@ class ChatInfo:
 ORCHESTRATION_THREADS = (":plan:", ":room:", ":swarm:")
 
 
+class ChatStore(Protocol):
+    """A per-chat store that follows /rename and /delete. It may also have a
+    ``thread_markers: tuple[str, ...]`` attribute: the markers of the agent threads it
+    runs under a chat ("<chat thread><marker>..."), which then move and go with the chat."""
+
+    def rename_chat(self, user: str, old: str, new: str) -> None: ...
+
+    def delete_chat(self, user: str, chat: str) -> None: ...
+
+
 class Chats:
     """List, show, rename and delete one user's chats."""
 
-    def __init__(self, saver, agent, user: str, outputs=None, runs=None, attachments=None):
+    def __init__(self, saver, agent, user: str, outputs=None, runs=None, attachments=None, stores=()):
         self.saver, self.agent, self.user = saver, agent, user
         self.outputs = outputs  # an OutputStore: a chat's delivered files go where the chat goes
         self.runs = runs  # a RunStore: a chat's recorded turns go where the chat goes
         self.attachments = attachments  # an AttachmentStore: a chat's attachment records go with it
+        self.stores = tuple(stores)  # more per-chat stores (ChatStore), after the attachments
+
+    @property
+    def _stores(self) -> list:
+        """The stores that follow a chat: outputs, attachments, the extra ones, runs last
+        (a rename of the runs is one UPDATE, so it needs no undo)."""
+        ordered = [self.outputs, self.attachments, *self.stores, self.runs]
+        return [s for s in ordered if s is not None]
+
+    def markers(self) -> tuple[str, ...]:
+        """The thread markers of a chat's sub-threads: the orchestration ones plus each store's."""
+        found = list(ORCHESTRATION_THREADS)
+        for store in self._stores:
+            for marker in getattr(store, "thread_markers", ()):
+                if marker not in found:
+                    found.append(marker)
+        return tuple(found)
 
     def _config(self, name):
         return {"configurable": {"thread_id": thread_id(self.user, name)}}
@@ -119,12 +147,8 @@ class Chats:
         before the checkpoints, so no run outlives its chat."""
         chat = thread_id(self.user, name)
         try:
-            if self.outputs is not None:
-                self.outputs.delete_thread(self.user, name)
-            if self.attachments is not None:
-                self.attachments.delete_chat(self.user, name)
-            if self.runs is not None:
-                self.runs.delete_chat(self.user, name)
+            for store in self._stores:
+                store.delete_chat(self.user, name)
             for extra in self._orchestration_threads(chat):  # its plans', rooms' and swarms' agent runs
                 self.saver.delete_thread(extra)
             self.saver.delete_thread(chat)
@@ -137,7 +161,7 @@ class Chats:
         "<chat thread>:room:..." (see orchestration and rooms)."""
         found = []
         with self.saver.cursor() as cur:
-            for marker in ORCHESTRATION_THREADS:
+            for marker in self.markers():
                 prefix = f"{chat}{marker}"
                 cur.execute("SELECT DISTINCT thread_id FROM checkpoints "
                             "WHERE substr(thread_id, 1, ?) = ?", (len(prefix), prefix))
@@ -151,7 +175,8 @@ class Chats:
             raise ValueError(f"Invalid chat name {new!r}: use letters, digits, '.', '_' or '-'.")
         if self.exists(new):
             raise ValueError(f"A chat named {new!r} already exists.")
-        # The steps run checkpoints, then files, then attachment records, then runs. A
+        # The steps run checkpoints, then each store (files, attachment records, extra
+        # stores, runs). A
         # failing step undoes the ones before it, last first. The runs go last because
         # their UPDATE is one statement: when it fails nothing has moved, so it needs no undo.
         #
@@ -166,14 +191,11 @@ class Chats:
         try:
             self._move_checkpoints(old, new)
             undo.append(lambda: self._move_checkpoints(new, old))
-            if self.outputs is not None:
-                self._move_files(old, new)
-                undo.append(lambda: self._move_files(new, old))
-            if self.attachments is not None:
-                self.attachments.rename_chat(self.user, old, new)
-                undo.append(lambda: self.attachments.rename_chat(self.user, new, old))
-            if self.runs is not None:
-                self.runs.rename_chat(self.user, old, new)
+            stores = self._stores
+            for i, store in enumerate(stores):
+                store.rename_chat(self.user, old, new)
+                if i < len(stores) - 1:  # the last needs no undo: nothing follows it
+                    undo.append(lambda s=store: s.rename_chat(self.user, new, old))
         except BaseException as error:
             for step in reversed(undo):
                 try:
@@ -198,13 +220,10 @@ class Chats:
             for table in ("checkpoints", "writes"):
                 cur.execute(f"UPDATE {table} SET thread_id = ? WHERE thread_id = ?", (target, source))
                 # Its plans' and rooms' agent threads move with it.
-                for marker in ORCHESTRATION_THREADS:
+                for marker in self.markers():
                     prefix = f"{source}{marker}"
                     cur.execute(f"UPDATE {table} SET thread_id = ? || substr(thread_id, ?) "
                                 "WHERE substr(thread_id, 1, ?) = ?",
                                 (target, len(source) + 1, len(prefix), prefix))
-
-    def _move_files(self, old: str, new: str) -> None:
-        self.outputs.rename_thread(self.user, old, new)
 
 

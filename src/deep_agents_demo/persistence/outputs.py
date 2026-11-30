@@ -351,3 +351,11 @@ class OutputStore:
                 except OSError:
                     pass  # the error the user sees is why the rename stopped
                 raise
+
+    def delete_chat(self, user: str, chat: str) -> None:
+        """The per-chat store name for ``delete_thread`` (Chats calls every store alike)."""
+        self.delete_thread(user, chat)
+
+    def rename_chat(self, user: str, old: str, new: str) -> None:
+        """The per-chat store name for ``rename_thread``."""
+        self.rename_thread(user, old, new)

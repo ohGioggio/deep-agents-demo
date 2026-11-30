@@ -170,6 +170,85 @@ class ChatAttachmentsTests(ChatsTestCase):
         self.assertEqual(self.attachments.list("alice", "gardens"), [])
 
 
+class FakeStore:
+    """A per-chat store that records its calls and can be told to fail."""
+
+    def __init__(self, calls, fail_on=None, markers=None):
+        self.calls, self.fail_on = calls, fail_on
+        if markers is not None:
+            self.thread_markers = markers
+
+    def rename_chat(self, user, old, new):
+        self.calls.append(("rename", user, old, new))
+        if self.fail_on == "rename" and old == "parks":
+            raise OSError("fake store is in use")
+
+    def delete_chat(self, user, chat):
+        self.calls.append(("delete", user, chat))
+        if self.fail_on == "delete":
+            self.fail_on = None  # fails once
+            raise OSError("fake store is in use")
+
+
+class ChatStoresTests(ChatsTestCase):
+    """Per-chat stores registered with Chats follow rename and delete."""
+
+    def setUp(self):
+        super().setUp()
+        from deep_agents_demo.persistence.outputs import OutputStore
+        self.calls = []
+        self.outputs = OutputStore(Path(self.tmp.name) / "outputs")
+        self.fake = FakeStore(self.calls)
+        self.chats = Chats(self.saver, self.agent, "alice", outputs=self.outputs, stores=(self.fake,))
+        self.say("alice", "parks", "plan a park")
+        self.outputs.save("alice", "parks", "plan.md", b"# Plan")
+
+    def test_extra_store_joins_delete(self):
+        self.chats.delete("parks")
+        self.assertEqual(self.calls, [("delete", "alice", "parks")])
+        self.assertFalse(self.chats.exists("parks"))
+
+    def test_extra_store_joins_rename(self):
+        self.chats.rename("parks", "gardens")
+        self.assertEqual(self.calls, [("rename", "alice", "parks", "gardens")])
+
+    def test_failing_store_undoes_rename(self):
+        self.fake.fail_on = "rename"
+        with self.assertRaisesRegex(ValueError, "nothing was changed"):
+            self.chats.rename("parks", "gardens")
+        self.assertTrue(self.chats.exists("parks"))
+        self.assertFalse(self.chats.exists("gardens"))
+        self.assertEqual(self.outputs.read("alice", "parks", "plan.md"), b"# Plan")
+
+    def test_failing_store_keeps_chat_on_delete(self):
+        self.fake.fail_on = "delete"
+        with self.assertRaisesRegex(ValueError, "partly deleted"):
+            self.chats.delete("parks")
+        self.assertIn("parks", self.chats.names())
+        self.chats.delete("parks")
+        self.assertNotIn("parks", self.chats.names())
+
+    def test_store_thread_markers_moved_and_deleted(self):
+        self.fake.thread_markers = (":pipeline:",)
+        self.assertIn(":pipeline:", self.chats.markers())
+        self.assertIn(":plan:", self.chats.markers())
+        extra = thread_id("alice", "parks") + ":pipeline:1"
+        self.say_on(extra)
+        self.chats.rename("parks", "gardens")
+        self.assertEqual(self.thread_ids(), {thread_id("alice", "gardens"),
+                                             thread_id("alice", "gardens") + ":pipeline:1"})
+        self.chats.delete("gardens")
+        self.assertEqual(self.thread_ids(), set())
+
+    def say_on(self, thread):
+        self.agent.invoke(turn_input("hello"), {"configurable": {"thread_id": thread}})
+
+    def thread_ids(self):
+        with self.saver.cursor() as cur:
+            cur.execute("SELECT DISTINCT thread_id FROM checkpoints")
+            return {r[0] for r in cur.fetchall()}
+
+
 class ChatsTests(ChatsTestCase):
     def test_lists_only_this_users_chats_newest_first(self):
         self.say("alice", "parks", "plan a park", "add pine trees")
