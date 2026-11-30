@@ -34,6 +34,17 @@ class OpContext:
     deliver: Callable[..., dict]
     attachments: object
     chat: str
+    # The run store's note for this node (the runner sets them): an op that does something it can't
+    # repeat records what it chose before doing it, and finds it again if the node runs a second time.
+    memo_set: Callable[[dict], object] | None = None
+    memo_get: Callable[[], dict | None] | None = None
+
+    def remember(self, memo: dict) -> None:
+        if self.memo_set is not None:
+            self.memo_set(memo)
+
+    def recalled(self) -> dict | None:
+        return self.memo_get() if self.memo_get is not None else None
 
 
 CATALOG: dict[str, Op] = {}

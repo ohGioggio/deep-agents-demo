@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from deep_agents_demo.features.pipelines.definition import parse_definition
-from deep_agents_demo.features.pipelines.validate import paths, validate
+from deep_agents_demo.features.pipelines.validate import _Graph, _count_bound, paths, validate
 from pipeline_stub_ops import STUB_CATALOG as CATALOG
 
 TRIAGE = json.loads((Path(__file__).parent / "fixtures" / "pipelines" / "triage.json").read_text(encoding="utf-8"))
@@ -355,6 +355,29 @@ class ValidateTest(unittest.TestCase):
         elapsed = time.monotonic() - started
         self.assertEqual(diags, [])
         self.assertLess(elapsed, 1.0)
+
+    def test_a_valid_pipeline_over_the_cheap_bound_is_counted_exactly(self):
+        """The cheap bound counts a barrier's target twice (16,386 > 10,000); the real count is 8,194."""
+        cond = {"left": 1, "op": "eq", "right": 1}
+        nodes = [switch("top", [{"when": cond, "go_to": "a"}, {"otherwise": "b"}]),
+                 merge("a"), merge("p"), merge("q"), merge("b"),
+                 switch("j", [{"when": cond, "go_to": "k1"}, {"otherwise": "k2"}]), merge("k1"), merge("k2")]
+        nxt = {"a": ["p", "q"], "b": ["s0"]}
+        for i in range(13):
+            nodes += [switch(f"s{i}", [{"when": cond, "go_to": f"x{i}"}, {"otherwise": f"y{i}"}]),
+                      merge(f"x{i}"), merge(f"y{i}")]
+            if i < 12:
+                nxt[f"x{i}"] = [f"s{i + 1}"]
+                nxt[f"y{i}"] = [f"s{i + 1}"]
+        d = graph(nodes, nxt, after_all=[{"from": ["p", "q"], "to": "j"}])
+        g = _Graph(parse_definition(d))
+        self.assertGreater(_count_bound(g), 10_000)
+        self.assertEqual(len(nodes), 8 + 39)
+        started = time.monotonic()
+        diags = check(d)
+        elapsed = time.monotonic() - started
+        self.assertEqual(diags, [])
+        self.assertLess(elapsed, 2.0)  # the exact fallback enumerates up to 10,001 scenarios
 
     def test_too_complex_is_refused_quickly(self):
         cond = {"left": 1, "op": "eq", "right": 1}

@@ -398,6 +398,41 @@ class OpTests(unittest.TestCase):
         self.assertEqual(self.attachments.read_bytes(record), b"hello")
         self.assertEqual(self.backend.files["/b/review/f.txt"], b"hello")
 
+    def memo_ctx(self):
+        memo = {}
+        self.ctx.memo_set = lambda value: memo.update(value) or True
+        self.ctx.memo_get = lambda: dict(memo) or None
+        return memo
+
+    def test_a_rerun_move_returns_the_target_the_first_run_chose(self):
+        memo = self.memo_ctx()
+        self.backend.files.update({"/b/inbox/m.txt": b"new", "/b/billing/m.txt": b"unrelated"})
+        self.assertEqual(self.run_op("file.move@1", file="inbox/m.txt", to_folder="billing"),
+                         {"path": "billing/m-2.txt"})
+        self.assertEqual(memo, {"target": "billing/m-2.txt"})
+        # a crash after the move, then a re-run: the source is gone and an unrelated billing/m.txt is there
+        self.assertEqual(self.run_op("file.move@1", file="inbox/m.txt", to_folder="billing"),
+                         {"path": "billing/m-2.txt"})
+        self.assertEqual(self.backend.files["/b/billing/m.txt"], b"unrelated")
+
+    def test_a_rerun_move_with_no_record_still_checks_the_plain_name(self):
+        self.memo_ctx()
+        self.backend.files["/b/billing/m.txt"] = b"x"
+        self.assertEqual(self.run_op("file.move@1", file="inbox/m.txt", to_folder="billing"),
+                         {"path": "billing/m.txt"})
+        del self.backend.files["/b/billing/m.txt"]
+        with self.assertRaisesRegex(NodeFailed, "not in the chat folder") as caught:
+            self.run_op("file.move@1", file="inbox/m.txt", to_folder="billing")
+        self.assertEqual(caught.exception.code, "move_failed")
+
+    def test_a_recorded_target_that_is_not_there_fails(self):
+        memo = self.memo_ctx()
+        memo["target"] = "billing/m-2.txt"
+        self.backend.files["/b/billing/m.txt"] = b"unrelated"
+        with self.assertRaises(NodeFailed) as caught:
+            self.run_op("file.move@1", file="inbox/m.txt", to_folder="billing")
+        self.assertEqual(caught.exception.code, "move_failed")
+
     def test_move_rejects_an_escaping_folder(self):
         self.attach()
         for file in ("a1", "x/y.txt"):

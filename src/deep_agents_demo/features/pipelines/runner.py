@@ -166,7 +166,11 @@ class PipelineRunner:
         try:
             self.store.finish(run_id, status, None, stored, pid=self.pid, host=self.host)
         except Exception:  # noqa: BLE001 - the row could not be ended: say what really went wrong, not "failed"
-            raise error from None  # (its heartbeat goes stale, and a resume takes it over)
+            try:  # one more fenced try, so the row reads "interrupted" now, not after the staleness window
+                self.store.mark_interrupted(run_id, pid=self.pid, host=self.host)
+            except Exception:  # noqa: BLE001 - the same database is failing: the heartbeat goes stale instead
+                pass
+            raise error from None
         if not isinstance(error, (Exception, KeyboardInterrupt)):
             raise error
         return RunResult(run_id, status, {}, result_error, self._delivered_copy())
@@ -393,7 +397,10 @@ class PipelineRunner:
             if node.op == "switch":
                 output = self._decide(node, inputs, results)
             else:
-                output = self.catalog[node.op].run(self.context(run_id, node_id), args)
+                ctx = self.context(run_id, node_id)
+                ctx.memo_set = lambda memo: self.store.node_memo(run_id, node_id, memo, pid=self.pid, host=self.host)
+                ctx.memo_get = lambda: self.store.node_memo_get(run_id, node_id)
+                output = self.catalog[node.op].run(ctx, args)
         except ConditionError as error:
             raise self._failed(node_id, started, "condition_error", str(error), epoch, tally) from None
         except ValueResolutionError as error:

@@ -426,6 +426,38 @@ class StoreOnlyChatTests(ChatsTestCase):
         with self.assertRaisesRegex(ValueError, "solo"):
             self.chats.rename("parks", "solo")
         self.assertTrue(self.chats.has_checkpoint("parks"))
+        self.assert_solo_intact()
+        self.assertEqual(self.pipeline_runs.list("alice", "parks"), [])
+        self.assertFalse(self.outputs.folder("alice", "parks").exists())
+        self.assertEqual(self.attachments.list("alice", "parks"), [])
+        self.assertIsNone(self.saver.get_tuple(self.config(thread_id("alice", "parks") + ":pipeline:r1")))
+        self.chats.delete("parks")  # deleting the source afterwards must not touch solo
+        self.assert_solo_intact()
+
+    def test_a_refused_rename_leaves_both_chats_their_own_data(self):
+        self.pipeline_runs.create("alice", "parks", "r9", "p", 1, "{}", {}, 1, "h")
+        self.outputs.save("alice", "parks", "mine.md", b"# Mine")
+        self.attachments.add("alice", "parks", {"name": "p.txt"})
+        parks_thread = thread_id("alice", "parks") + ":pipeline:r9"
+        self.agent.invoke(turn_input("hi"), {"configurable": {"thread_id": parks_thread}})
+        with self.assertRaisesRegex(ValueError, "solo"):
+            self.chats.rename("parks", "solo")
+        self.assert_solo_intact()
+        self.assertEqual([r.id for r in self.pipeline_runs.list("alice", "parks")], ["r9"])
+        self.assertEqual(self.outputs.read("alice", "parks", "mine.md"), b"# Mine")
+        self.assertEqual(len(self.attachments.list("alice", "parks")), 1)
+        self.assertIsNotNone(self.saver.get_tuple(self.config(parks_thread)))
+        self.assertTrue(self.chats.has_checkpoint("parks"))
+
+    @staticmethod
+    def config(thread):
+        return {"configurable": {"thread_id": thread}}
+
+    def assert_solo_intact(self):
+        self.assertEqual([r.id for r in self.pipeline_runs.list("alice", "solo")], ["r1"])
+        self.assertIsNotNone(self.saver.get_tuple(self.config(self.thread)))
+        self.assertEqual(self.outputs.read("alice", "solo", "out.md"), b"# Out")
+        self.assertEqual(len(self.attachments.list("alice", "solo")), 1)
 
 
 if __name__ == "__main__":

@@ -171,10 +171,11 @@ def _count_bound(g: _Graph) -> int:
 
 
 def _scenarios(d: Definition, cap: int = MAX_PATHS) -> tuple[_Graph, list[_Scenario]]:
-    """Every scenario, each built in one topological pass. Raises TooComplex above the cap."""
+    """Every scenario, each built in one topological pass. Raises TooComplex above the cap.
+
+    The cheap bound is only an upper bound, so it is a fast path for the clearly small; above the
+    cap the scenarios are counted exactly (the loop below stops at cap + 1)."""
     g = _Graph(d)
-    if _count_bound(g) > cap:
-        raise TooComplex(f"more than {cap} paths")
     out: list[_Scenario] = []
     prefix: list[list[int]] = []  # decisions [chosen option, option count], replayed depth first
     n = len(g.names)

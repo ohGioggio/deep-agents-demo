@@ -87,7 +87,9 @@ def _move(ctx, args: dict) -> dict:
             target = f"{ctx.folder.safe(to_folder)}/{record['stored_name']}"
             path = ctx.folder.write_new(target, ctx.attachments.read_bytes(record, ctx.chat))
             return {"path": path, "copied": True}
-        return {"path": ctx.folder.move(file, to_folder)}
+        # The name chosen is noted before each try, so a re-run after a crash finds where the file went.
+        return {"path": ctx.folder.move(file, to_folder, remember=lambda path: ctx.remember({"target": path}),
+                                        recalled=(ctx.recalled() or {}).get("target"))}
     except PathError as error:
         raise _path(error) from None
     except OSError as error:  # includes FileNotFoundError

@@ -105,6 +105,14 @@ class ChatFolder:
             yield f"{stem}-{number}{ext}"
         raise OSError(f"{rel}: too many files of that name")
 
+    @staticmethod
+    def _noting(candidates, remember):
+        """The candidate names, each passed to ``remember`` just before it is tried."""
+        for candidate in candidates:
+            if remember is not None:
+                remember(candidate)
+            yield candidate
+
     def _link(self, source: str, rels, remove_source: bool) -> str:
         """Hard-link ``source`` to the first free name of ``rels`` (never overwriting), and drop
         ``source`` when ``remove_source``; the name used."""
@@ -145,19 +153,24 @@ class ChatFolder:
             except Exception:
                 pass
 
-    def move(self, rel: str, to_folder: str) -> str:
+    def move(self, rel: str, to_folder: str, *, remember=None, recalled: str | None = None) -> str:
         """Move ``rel`` into ``to_folder`` keeping its name; a clash becomes ``-2``...; a no-op
         when it is already there. Returns the new path.
 
-        Idempotent: when ``rel`` is gone and ``to_folder`` holds a file of its name, the move is taken as
-        done (a rerun after a crash or a stop) and that path is returned. A different file of the same name
-        that was already there looks the same; so does a file a clash moved to ``-2`` on the first run."""
+        Idempotent. ``remember(path)`` is called with each name before it is tried, so the caller
+        keeps the one that was used; a rerun passes it back as ``recalled``. When ``rel`` is gone:
+        with a ``recalled`` path, that file there means the move was done; with none, a file of
+        ``rel``'s name in ``to_folder`` is taken as the done move (the first run may have used
+        ``-2``, or the file may be another one, which a recorded name rules out)."""
         rel, to_folder = self.safe(rel), self.safe(to_folder)
         if posixpath.dirname(rel) == to_folder:
             return rel
         wanted = f"{to_folder}/{posixpath.basename(rel)}"
         if not self.exists(rel):
-            if self.exists(wanted):
+            if recalled is not None:
+                if self.exists(recalled):
+                    return recalled
+            elif self.exists(wanted):
                 return wanted
             raise FileNotFoundError(f"{rel} is not in the chat folder")
         if self.mode == "local":
@@ -165,7 +178,7 @@ class ChatFolder:
             if source.is_dir():
                 from . import ops
                 raise ops.NodeFailed("not_a_file", f"{rel} is a folder, not a file")
-            for candidate in self._candidates(wanted):
+            for candidate in self._noting(self._candidates(wanted), remember):
                 destination = self._host(candidate)
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 try:
@@ -183,7 +196,7 @@ class ChatFolder:
         code, output = self._run(f"mkdir -p -- {shlex.quote(to_folder)}")
         if code != 0:
             raise OSError(f"{to_folder} could not be created ({output.strip()[:200] or 'exit code ' + str(code)})")
-        return self._link(rel, self._candidates(wanted), remove_source=True)
+        return self._link(rel, self._noting(self._candidates(wanted), remember), remove_source=True)
 
 
 def folder_for(runtime, scope) -> ChatFolder:

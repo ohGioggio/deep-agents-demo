@@ -122,13 +122,14 @@ class AttachmentStore:
                     found.add(name)
             return found
 
-    def rename_chat(self, user: str, old: str, new: str) -> None:
-        """Move a chat's records with the chat; refuse if ``new`` already has records."""
+    def rename_chat(self, user: str, old: str, new: str) -> bool:
+        """Move a chat's records with the chat; refuse if ``new`` already has records.
+        True if records moved."""
         with self.lock:
             source = self._inside(self.folder(user, old))
             target = self._inside(OutputStore._claim(source.parent, new))
             if not source.exists():
-                return
+                return False
             if target.exists() and target.resolve() != source.resolve():
                 raise ValueError(f"Attachments for a chat named {new!r} already exist in {target}.")
             source.rename(target)
@@ -140,6 +141,7 @@ class AttachmentStore:
                 except OSError:
                     pass  # the error the user sees is why the rename stopped
                 raise
+            return True
 
     def delete_chat(self, user: str, chat: str) -> None:
         """Remove a chat's records. The owner file goes last, so a delete stopped midway

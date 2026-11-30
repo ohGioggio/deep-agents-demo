@@ -66,7 +66,9 @@ class ChatStore(Protocol):
     It may also have ``chats(user) -> set[str]``: the chat names it holds something for, so a
     chat that never had an agent turn (only a pipeline run, say) is still a chat."""
 
-    def rename_chat(self, user: str, old: str, new: str) -> None: ...
+    def rename_chat(self, user: str, old: str, new: str) -> bool | None:
+        """Move the chat's data; True if something moved, False if there was nothing to move
+        (None counts as moved). Refuse, before moving anything, if ``new`` already has data."""
 
     def delete_chat(self, user: str, chat: str) -> None: ...
 
@@ -206,12 +208,13 @@ class Chats:
         markers = self.markers()
         undo = []  # the undo steps of the steps that have moved
         try:
-            self._move_checkpoints(old, new, markers)
-            undo.append(lambda: self._move_checkpoints(new, old, markers))
+            moved_threads = self._move_checkpoints(old, new, markers)
+            # Undo only what moved: the target's own data is never touched by a put-back.
+            undo.append(lambda: self._move_checkpoints(new, old, markers, only=moved_threads))
             stores = self._stores
             for i, store in enumerate(stores):
-                store.rename_chat(self.user, old, new)
-                if i < len(stores) - 1:  # the last needs no undo: nothing follows it
+                moved = store.rename_chat(self.user, old, new)
+                if i < len(stores) - 1 and moved is not False:  # the last needs no undo
                     undo.append(lambda s=store: s.rename_chat(self.user, new, old))
         except BaseException as error:
             for step in reversed(undo):
@@ -228,19 +231,31 @@ class Chats:
                                  "try again.") from error
             raise
 
-    def _move_checkpoints(self, old: str, new: str, markers: tuple[str, ...]) -> None:
+    def _move_checkpoints(self, old: str, new: str, markers: tuple[str, ...],
+                          only: list[str] | None = None) -> list[str]:
+        """Move a chat's thread and its sub-threads from ``old`` to ``new``; returns the thread
+        ids (under ``new``) it moved. With ``only`` (thread ids under ``old``), moves just those."""
         # SqliteSaver inherits copy_thread from the base class, which raises
         # NotImplementedError, so move the rows: a thread lives in exactly two
         # tables, both keyed by thread_id. One transaction keeps it all-or-nothing.
         source, target = thread_id(self.user, old), thread_id(self.user, new)
+        moved: list[str] = []
         with self.saver.cursor(transaction=True) as cur:
+            ids: set[str] = set()
             for table in ("checkpoints", "writes"):
-                cur.execute(f"UPDATE {table} SET thread_id = ? WHERE thread_id = ?", (target, source))
+                cur.execute(f"SELECT DISTINCT thread_id FROM {table} WHERE thread_id = ?", (source,))
+                ids |= {row[0] for row in cur.fetchall()}
                 # Its sub-threads (plans, rooms, swarms, the stores' own) move with it.
                 for marker in markers:
                     prefix = f"{source}{marker}"
-                    cur.execute(f"UPDATE {table} SET thread_id = ? || substr(thread_id, ?) "
-                                "WHERE substr(thread_id, 1, ?) = ?",
-                                (target, len(source) + 1, len(prefix), prefix))
-
-
+                    cur.execute(f"SELECT DISTINCT thread_id FROM {table} WHERE substr(thread_id, 1, ?) = ?",
+                                (len(prefix), prefix))
+                    ids |= {row[0] for row in cur.fetchall()}
+            if only is not None:
+                ids &= set(only)
+            for old_id in sorted(ids):
+                new_id = target + old_id[len(source):]
+                for table in ("checkpoints", "writes"):
+                    cur.execute(f"UPDATE {table} SET thread_id = ? WHERE thread_id = ?", (new_id, old_id))
+                moved.append(new_id)
+        return moved

@@ -31,6 +31,18 @@ class PipelineRunStoreTests(unittest.TestCase):
             self.store.db.execute("UPDATE pipeline_runs SET heartbeat = ? WHERE id = ?",
                                   (time.time() - seconds, rid))
 
+    def test_node_memo_is_fenced_survives_a_node_restart_and_goes_with_the_chat(self):
+        self.make()
+        self.assertIsNone(self.store.node_memo_get("r1", "n1"))
+        self.assertTrue(self.store.node_memo("r1", "n1", {"target": "a/b-2.txt"}, **self.me))
+        self.assertFalse(self.store.node_memo("r1", "n1", {"target": "x"}, pid=os.getpid() + 1, host=HOST))
+        self.store.node_started("r1", "n1", {}, **self.me)  # the node runs again: the memo stays
+        self.assertEqual(self.store.node_memo_get("r1", "n1"), {"target": "a/b-2.txt"})
+        self.assertTrue(self.store.node_memo("r1", "n1", {"target": "a/b-3.txt"}, **self.me))  # replaces
+        self.assertEqual(self.store.node_memo_get("r1", "n1"), {"target": "a/b-3.txt"})
+        self.store.delete_chat("u", "c")
+        self.assertIsNone(self.store.node_memo_get("r1", "n1"))
+
     def test_create_list_nodes_finish(self):
         self.make()
         row = self.store.get("u", "c", "r1")

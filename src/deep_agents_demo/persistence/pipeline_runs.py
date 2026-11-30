@@ -54,6 +54,12 @@ CREATE TABLE IF NOT EXISTS pipeline_nodes (
     truncated INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (run_id, node)
 );
+CREATE TABLE IF NOT EXISTS pipeline_memos (
+    run_id TEXT NOT NULL,
+    node TEXT NOT NULL,
+    memo TEXT NOT NULL,
+    PRIMARY KEY (run_id, node)
+);
 """
 
 RUN_COLUMNS = ("id, user, chat, pipeline, revision, definition, inputs, status, started, finished, "
@@ -226,6 +232,15 @@ class PipelineRunStore:
                  error, run_id, pid, host))
             return cursor.rowcount == 1
 
+    def mark_interrupted(self, run_id, *, pid, host) -> bool:
+        """Make a run this pid and host hold read as ``interrupted`` at once (its heartbeat goes to 0,
+        so it is stale and a resume can take it over); True if it was held."""
+        with self.lock:
+            cursor = self.db.execute(
+                "UPDATE pipeline_runs SET heartbeat = 0 WHERE id = ? AND pid = ? AND host = ? "
+                "AND status = 'running'", (run_id, pid, host))
+            return cursor.rowcount == 1
+
     def heartbeat(self, run_id, *, pid, host) -> bool:
         with self.lock:
             cursor = self.db.execute(
@@ -250,6 +265,21 @@ class PipelineRunStore:
                 f"truncated = MAX(truncated, ?) WHERE run_id = ? AND node = ? AND {self._OWNER}",
                 (status, time.time(), text, error, int(cut), run_id, node, run_id, pid, host))
             return cursor.rowcount == 1
+
+    def node_memo(self, run_id, node, memo: dict, *, pid, host) -> bool:
+        """Keep a note an op makes about its node's effect (kept apart from the node row, which a
+        re-run of the node rewrites); only for the pid and host that hold the running execution."""
+        with self.lock:
+            cursor = self.db.execute(
+                f"INSERT OR REPLACE INTO pipeline_memos (run_id, node, memo) SELECT ?,?,? WHERE {self._OWNER}",
+                (run_id, node, json.dumps(memo, default=str), run_id, pid, host))
+            return cursor.rowcount == 1
+
+    def node_memo_get(self, run_id, node) -> dict | None:
+        with self.lock:
+            raw = self.db.execute("SELECT memo FROM pipeline_memos WHERE run_id = ? AND node = ?",
+                                  (run_id, node)).fetchone()
+        return None if raw is None else json.loads(raw[0])
 
     def nodes(self, run_id) -> list[NodeRow]:
         with self.lock:
@@ -312,16 +342,19 @@ class PipelineRunStore:
             return {row[0] for row in self.db.execute("SELECT DISTINCT chat FROM pipeline_runs WHERE user = ?",
                                                       (user,)).fetchall()}
 
-    def rename_chat(self, user, old, new) -> None:
+    def rename_chat(self, user, old, new) -> bool:
         with self.lock:
             if old != new and self.db.execute("SELECT 1 FROM pipeline_runs WHERE user = ? AND chat = ? LIMIT 1",
                                               (user, new)).fetchone():
                 raise ValueError(f"Pipeline runs for a chat named {new!r} already exist.")
-            self.db.execute("UPDATE pipeline_runs SET chat = ? WHERE user = ? AND chat = ?", (new, user, old))
+            cursor = self.db.execute("UPDATE pipeline_runs SET chat = ? WHERE user = ? AND chat = ?",
+                                     (new, user, old))
+            return cursor.rowcount > 0
 
     def delete_chat(self, user, chat) -> None:
         def work():
-            self.db.execute("DELETE FROM pipeline_nodes WHERE run_id IN "
-                            "(SELECT id FROM pipeline_runs WHERE user = ? AND chat = ?)", (user, chat))
+            for table in ("pipeline_nodes", "pipeline_memos"):
+                self.db.execute(f"DELETE FROM {table} WHERE run_id IN "
+                                "(SELECT id FROM pipeline_runs WHERE user = ? AND chat = ?)", (user, chat))
             self.db.execute("DELETE FROM pipeline_runs WHERE user = ? AND chat = ?", (user, chat))
         self._tx(work)

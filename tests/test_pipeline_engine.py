@@ -1,6 +1,7 @@
 """The pipeline compiler and runner: the triage fixture through a real run store, folder and output store."""
 import dataclasses
 import json
+import sqlite3
 import tempfile
 import threading
 import time
@@ -612,6 +613,36 @@ class EngineTests(unittest.TestCase):
             result = runner.run(start(TRIAGE, {"file": "inbox/m.txt"}))
         self.assertEqual((result.status, result.error["code"]), ("failed", "internal_error"))
         self.assertIn("no graph", result.error["message"])
+        self.assertEqual(self.store.get("u", "c", result.run_id).status, "failed")
+
+    def test_a_run_whose_finish_fails_reads_interrupted_at_once(self):
+        runner = self.runner(StubModel())
+        with patch.object(runner_module, "compile_pipeline", side_effect=RuntimeError("no graph")),                 patch.object(self.store, "finish", side_effect=sqlite3.OperationalError("database is locked")):
+            with self.assertRaises(RuntimeError):  # the original error, as before
+                runner.run(start(TRIAGE, {"file": "inbox/m.txt"}))
+        [row] = self.store.list("u", "c")
+        self.assertEqual(row.status, "interrupted")
+        self.assertEqual(row.heartbeat, 0)
+
+    def test_an_op_can_remember_and_recall_through_the_run_store(self):
+        seen = {}
+
+        def summarize(ctx, args):
+            seen["before"] = ctx.recalled()
+            ctx.remember({"target": "billing/m-2.txt"})
+            seen["after"] = ctx.recalled()
+            return {"summary": "s"}
+        catalog = dict(CATALOG)
+        catalog["llm.summarize@1"] = dataclasses.replace(CATALOG["llm.summarize@1"], run=summarize)
+        result = self.runner(StubModel(), catalog).run(start(TRIAGE, {"file": "inbox/m.txt"}))
+        self.assertEqual(seen, {"before": None, "after": {"target": "billing/m-2.txt"}})
+        self.assertEqual(self.store.node_memo_get(result.run_id, "summary"), {"target": "billing/m-2.txt"})
+
+    def test_mark_interrupted_is_fenced(self):
+        runner = self.runner(StubModel())
+        with patch.object(runner_module, "compile_pipeline", side_effect=RuntimeError("no graph")):
+            result = runner.run(start(TRIAGE, {"file": "inbox/m.txt"}))  # failed: no longer running
+        self.assertFalse(self.store.mark_interrupted(result.run_id, pid=runner.pid, host=runner.host))
         self.assertEqual(self.store.get("u", "c", result.run_id).status, "failed")
 
     def test_an_exception_after_the_lease_on_resume_ends_the_run_failed(self):

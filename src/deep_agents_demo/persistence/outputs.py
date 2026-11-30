@@ -348,12 +348,12 @@ class OutputStore:
                         pass  # the error the user sees is why the delete stopped
                 raise
 
-    def rename_thread(self, user: str, old: str, new: str) -> None:
-        """Move a chat's files with the chat; refuse if ``new`` already has files."""
+    def rename_thread(self, user: str, old: str, new: str) -> bool:
+        """Move a chat's files with the chat; refuse if ``new`` already has files. True if files moved."""
         with self.lock:
             source, target = self._inside(self.folder(user, old)), self._inside(self.folder(user, new))
             if not source.exists():
-                return
+                return False
             if target.exists() and target.resolve() != source.resolve():
                 raise ValueError(f"Files for a chat named {new!r} already exist in {target}.")
             source.rename(target)
@@ -365,6 +365,7 @@ class OutputStore:
                 except OSError:
                     pass  # the error the user sees is why the rename stopped
                 raise
+            return True
 
     def chats(self, user: str) -> set[str]:
         """The names of this user's chats that have an index here (a chat's own folder, read by its owner file)."""
@@ -383,6 +384,6 @@ class OutputStore:
         """The per-chat store name for ``delete_thread`` (Chats calls every store alike)."""
         self.delete_thread(user, chat)
 
-    def rename_chat(self, user: str, old: str, new: str) -> None:
+    def rename_chat(self, user: str, old: str, new: str) -> bool:
         """The per-chat store name for ``rename_thread``."""
-        self.rename_thread(user, old, new)
+        return self.rename_thread(user, old, new)
