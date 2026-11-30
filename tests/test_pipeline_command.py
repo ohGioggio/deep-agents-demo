@@ -26,6 +26,9 @@ from deep_agents_demo.persistence.runs import RunStore
 from deep_agents_demo.persistence.versioned_store import RevisionConflict
 from deep_agents_demo.providers.chat import UsageCounter
 from deep_agents_demo.ui.cli.repl import pipeline_executor
+from langchain_core.messages import AIMessage
+from langchain_core.outputs import ChatGeneration, LLMResult
+from langchain_core.runnables import RunnableLambda
 from test_pipeline_engine import StubModel
 
 from deep_agents_demo.features.pipelines.service import PipelineService
@@ -203,6 +206,25 @@ class CommandTests(unittest.TestCase):
         self.assertIn("Saved triage revision 1.", self.text())
 
 
+class UsageModel(StubModel):
+    """Reports 10 tokens in and 2 out per call through the real UsageCounter callback."""
+
+    def __init__(self, counter):
+        super().__init__()
+        self.counter = counter
+
+    def with_structured_output(self, schema):
+        inner = super().with_structured_output(schema)
+
+        def respond(messages):
+            reply = inner.invoke(messages)
+            message = AIMessage(content="x", usage_metadata={"input_tokens": 10, "output_tokens": 2,
+                                                             "total_tokens": 12})
+            self.counter.on_llm_end(LLMResult(generations=[[ChatGeneration(message=message)]]))
+            return reply
+        return RunnableLambda(respond)
+
+
 class RunCommandTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -264,6 +286,28 @@ class RunCommandTests(unittest.TestCase):
         part = next(p for p in saved.parts if p.kind == "pipeline")
         self.assertEqual(part.label, "triage")
         self.assertTrue([p for p in saved.parts if p.kind == "step"])
+
+    def test_a_runs_model_calls_and_tokens_reach_its_pipeline_part(self):
+        counter = UsageCounter()
+        self.model = UsageModel(counter)
+        store = RunStore(self.root / "history.sqlite")
+        self.addCleanup(store.close)
+        recorder = RunRecorder(self.sink, store, counter, user="alice", model="m")
+        self.commands.execute = pipeline_executor(self.runtime, recorder, recorder, False, None)
+        shown = self.cmd("run triage file=inbox/m.txt")
+        self.assertIn("completed", shown)
+        saved = store.get("alice", store.recent("alice")[0].id)
+        part = next(p for p in saved.parts if p.kind == "pipeline")
+        # summary, keywords, classify (in parallel) and the normal answer
+        self.assertEqual((part.model_calls, part.input_tokens, part.output_tokens), (4, 40, 8))
+
+    def test_ctrl_c_message_names_the_run(self):
+        def interrupted(chat, text, name, request):
+            self.runs.create("alice", self.chat, "r7", name, 1, "{}", {}, 1, "h")
+            raise KeyboardInterrupt
+        self.commands.execute = interrupted
+        text = self.cmd("run triage file=inbox/m.txt")
+        self.assertEqual(text, "Stopped run r7. /pipeline resume r7 continues it.")
 
     def test_run_missing_required_input(self):
         text = self.cmd("run triage")

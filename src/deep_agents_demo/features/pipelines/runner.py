@@ -1,6 +1,7 @@
 """PipelineRunner: start a run, keep its execution record, and send its step events."""
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 import secrets
@@ -12,6 +13,7 @@ from typing import Any, Callable
 
 from deep_agents_demo.core.quiet import install_quiet_at_exit
 from deep_agents_demo.models.events import FileEvent, StepFinished, StepStarted
+from deep_agents_demo.providers.usage import CURRENT, Tally
 
 from .compile import compile_pipeline
 from .conditions import ConditionError, evaluate
@@ -93,6 +95,7 @@ class PipelineRunner:
         self._end: dict | None = None
         self._statuses: dict[str, str] = {}
         self._durations: dict[str, float] = {}
+        self._usage: dict[str, tuple[int, int, int]] = {}  # node -> (model calls, tokens in, tokens out)
         self._delivered: list[dict] = []
 
     # --- controls ---
@@ -175,7 +178,8 @@ class PipelineRunner:
 
         ticker = threading.Thread(target=self._beat, args=(done,), daemon=True)
         ticker.start()
-        worker = threading.Thread(target=work, daemon=True)
+        context = contextvars.copy_context()  # the turn's usage tally follows the run into its thread
+        worker = threading.Thread(target=context.run, args=(work,), daemon=True)
         worker.start()
         try:
             while not finished.wait(0.02):
@@ -304,13 +308,15 @@ class PipelineRunner:
         with self._lock:
             snapshot = list(self._statuses.items())
             durations = dict(self._durations)
+            usage = dict(self._usage)
         for node_id, status in snapshot:
             if status == "running":
                 if stopped:  # abandoned mid-run: it runs again on resume
                     continue
                 status = "failed"
-            self._emit(StepFinished(self.run_id, "pipeline", self._order[node_id], status, 1,
-                                    durations.get(node_id, 0.0), 0, 0))
+            calls, tokens_in, tokens_out = usage.get(node_id, (0, 0, 0))
+            self._emit(StepFinished(f"{self.run_id}:{node_id}", "pipeline", self._order[node_id], status, 1,
+                                    durations.get(node_id, 0.0), tokens_in, tokens_out, "", calls))
 
     # --- one node ---
     def _run_node(self, node_id: str, state: dict) -> dict:
@@ -332,10 +338,12 @@ class PipelineRunner:
         self._owned(self.store.node_started(run_id, node_id, args, pid=self.pid, host=self.host))
         with self._lock:
             self._statuses[node_id] = "running"
-        self._emit(StepStarted(run_id, "pipeline", self._order[node_id], len(definition.nodes),
+        self._emit(StepStarted(f"{run_id}:{node_id}", "pipeline", self._order[node_id], len(definition.nodes),
                                f"{node_id} ({node.op})"))
         if bad is not None:
             raise self._failed(node_id, started, "invalid_value", bad, epoch)
+        outer, tally = CURRENT.get(), Tally()  # the node's own count, passed on to the turn's when it ends
+        token = CURRENT.set(tally)
         try:
             if node.op == "switch":
                 output = self._decide(node, inputs, results)
@@ -349,6 +357,13 @@ class PipelineRunner:
             raise self._failed(node_id, started, error.code, error.message, epoch) from None
         except Exception as error:  # noqa: BLE001 - an op bug is a failed node, not a crashed run
             raise self._failed(node_id, started, "internal_error", str(error)[:ERROR_TEXT], epoch) from None
+        finally:
+            CURRENT.reset(token)
+            used = tally.snapshot()
+            if outer is not None:
+                outer.absorb(*used)
+            with self._lock:
+                self._usage[node_id] = used
         if self._discarded(epoch):  # the run was stopped while this node ran: drop its result
             raise _Halt()
         with self._lock:

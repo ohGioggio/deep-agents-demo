@@ -22,6 +22,13 @@ class Tally:
             self._input_tokens += tokens_in
             self._output_tokens += tokens_out
 
+    def absorb(self, calls: int, tokens_in: int, tokens_out: int) -> None:
+        """Add what a nested tally counted (a pipeline node's calls count for its turn too)."""
+        with self._lock:
+            self._calls += calls
+            self._input_tokens += tokens_in
+            self._output_tokens += tokens_out
+
     def snapshot(self) -> tuple[int, int, int]:
         with self._lock:
             return self._calls, self._input_tokens, self._output_tokens

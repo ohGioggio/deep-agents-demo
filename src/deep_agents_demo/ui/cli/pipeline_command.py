@@ -267,7 +267,9 @@ class PipelineCommands:
         try:
             result = self.execute(self.session.current, text, name, request)
         except KeyboardInterrupt:
-            self.say("Stopped. See /pipeline runs; /pipeline resume RUN continues it.")
+            run_id = request.get("run_id") or next(
+                (row.id for row in self.runtime.pipeline_runs.list(*self._who, name, limit=1)), "RUN")
+            self.say(f"Stopped run {run_id}. /pipeline resume {run_id} continues it.")
             return
         for line in self._summary(result):
             self.say(line)
