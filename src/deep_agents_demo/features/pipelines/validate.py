@@ -9,7 +9,7 @@ all such scenarios.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from .conditions import _BINARY, _COMPARE, _UNARY
@@ -34,25 +34,6 @@ class TooComplex(ValueError):
 
 
 # ---------------------------------------------------------------- scenarios
-
-
-@dataclass
-class _Scenario:
-    nodes: frozenset
-    fired: list  # (edge index, sources tuple, target)
-    _anc: dict = field(default_factory=dict)
-
-    def ancestors(self, node: str) -> frozenset:
-        if node in self._anc:
-            return self._anc[node]
-        out: set = set()
-        for _, srcs, tgt in self.fired:
-            if tgt == node:
-                for s in srcs:
-                    out.add(s)
-                    out |= self.ancestors(s)
-        self._anc[node] = frozenset(out)
-        return self._anc[node]
 
 
 def _edges(d: Definition) -> list[tuple[tuple[str, ...], str, str | None]]:
@@ -80,46 +61,6 @@ def _switch_targets(d: Definition, node_id: str) -> list[str]:
         if isinstance(t, str) and t in d.nodes and t not in targets:
             targets.append(t)
     return targets
-
-
-def _scenarios(d: Definition, cap: int = MAX_PATHS) -> list[_Scenario]:
-    edges = _edges(d)
-    out: list[_Scenario] = []
-
-    def closure(choices: dict):
-        reached = {d.start}
-        fired: list = []
-        done: set = set()
-        changed = True
-        while changed:
-            changed = False
-            for i, (srcs, tgt, sw) in enumerate(edges):
-                if i in done or not all(s in reached for s in srcs):
-                    continue
-                if sw is not None and choices.get(sw) != tgt:
-                    continue
-                done.add(i)
-                fired.append((i, srcs, tgt))
-                if tgt not in reached:
-                    reached.add(tgt)
-                changed = True
-        pending = [n for n in d.nodes if d.nodes[n].op == "switch" and n in reached and n not in choices]
-        return reached, fired, pending
-
-    def explore(choices: dict) -> None:
-        reached, fired, pending = closure(choices)
-        if pending:
-            sw = pending[0]
-            targets = _switch_targets(d, sw) or [None]
-            for t in targets:
-                explore({**choices, sw: t})
-            return
-        out.append(_Scenario(frozenset(reached), fired))
-        if len(out) > cap:
-            raise TooComplex(f"more than {cap} paths")
-
-    explore({})
-    return out
 
 
 def _has_cycle(d: Definition) -> list[str] | None:
@@ -152,6 +93,137 @@ def _has_cycle(d: Definition) -> list[str] | None:
     return None
 
 
+class _Graph:
+    """The node graph indexed for fast scenario building (nodes are bit positions)."""
+
+    def __init__(self, d: Definition) -> None:
+        self.names = list(d.nodes)
+        self.idx = {n: i for i, n in enumerate(self.names)}
+        n = len(self.names)
+        self.start = self.idx[d.start]
+        self.is_switch = [d.nodes[x].op == "switch" for x in self.names]
+        self.targets: list[list[int]] = [[] for _ in range(n)]  # switch routes
+        self.plain: list[list[int]] = [[] for _ in range(n)]  # next / route children, no barriers
+        self.barrier_to = [self.idx[to] for froms, to in d.after_all
+                           if froms and to in d.nodes and all(f in d.nodes for f in froms)]
+        self.incoming: list[list[tuple[int, tuple[int, ...], int]]] = [[] for _ in range(n)]
+        succ: list[set[int]] = [set() for _ in range(n)]
+        indeg = [0] * n
+        for srcs, tgt, sw in _edges(d):
+            si = tuple(self.idx[s] for s in srcs)
+            ti = self.idx[tgt]
+            mask = 0
+            for s in si:
+                mask |= 1 << s
+                if ti not in succ[s]:
+                    succ[s].add(ti)
+                    indeg[ti] += 1
+            self.incoming[ti].append((mask, si, self.idx[sw] if sw is not None else -1))
+            if sw is not None:
+                self.targets[self.idx[sw]].append(ti)
+        for src, targets in d.next.items():
+            if src in d.nodes and not self.is_switch[self.idx[src]]:
+                self.plain[self.idx[src]] = [self.idx[t] for t in dict.fromkeys(targets) if t in d.nodes]
+        for i in range(n):
+            if self.is_switch[i]:
+                self.plain[i] = list(self.targets[i])
+        self.order: list[int] = []
+        ready = [i for i in range(n) if indeg[i] == 0]
+        while ready:
+            i = ready.pop()
+            self.order.append(i)
+            for t in succ[i]:
+                indeg[t] -= 1
+                if indeg[t] == 0:
+                    ready.append(t)
+
+
+@dataclass
+class _Scenario:
+    reached: int  # bit mask of the nodes that run
+    anc: list  # per node: bit mask of the nodes that surely ran before it
+    multi: list  # nodes started by more than one fired edge
+
+
+def _count_bound(g: _Graph) -> int:
+    """An upper bound on the number of scenarios, by a DP over the DAG (no enumeration)."""
+    memo: dict[int, int] = {}
+
+    def count(i: int) -> int:
+        if i in memo:
+            return memo[i]
+        kids = g.plain[i]
+        if not kids:
+            r = 1
+        elif g.is_switch[i]:
+            r = sum(count(k) for k in kids)
+        else:
+            r = 1
+            for k in kids:
+                r *= count(k)
+        memo[i] = r
+        return r
+
+    total = count(g.start)
+    for to in set(g.barrier_to):  # a barrier's target counts once, not once per source
+        total *= count(to)
+    return total
+
+
+def _scenarios(d: Definition, cap: int = MAX_PATHS) -> tuple[_Graph, list[_Scenario]]:
+    """Every scenario, each built in one topological pass. Raises TooComplex above the cap."""
+    g = _Graph(d)
+    if _count_bound(g) > cap:
+        raise TooComplex(f"more than {cap} paths")
+    out: list[_Scenario] = []
+    prefix: list[list[int]] = []  # decisions [chosen option, option count], replayed depth first
+    n = len(g.names)
+    while True:
+        reached = 1 << g.start
+        anc = [0] * n
+        multi: list[int] = []
+        chosen: dict[int, int] = {}
+        pos = 0
+        for i in g.order:
+            if i != g.start:
+                fired = 0
+                a = 0
+                for srcmask, srcs, sw in g.incoming[i]:
+                    if srcmask & ~reached:
+                        continue
+                    if sw >= 0 and chosen.get(sw) != i:
+                        continue
+                    fired += 1
+                    a |= srcmask
+                    for s in srcs:
+                        a |= anc[s]
+                if not fired:
+                    continue
+                reached |= 1 << i
+                anc[i] = a
+                if fired > 1:
+                    multi.append(i)
+            if g.is_switch[i]:
+                options = g.targets[i] or [-1]
+                if pos < len(prefix):
+                    k = prefix[pos][0]
+                else:
+                    prefix.append([0, len(options)])
+                    k = 0
+                pos += 1
+                chosen[i] = options[k]
+        del prefix[pos:]
+        out.append(_Scenario(reached, anc, multi))
+        if len(out) > cap:
+            raise TooComplex(f"more than {cap} paths")
+        while prefix and prefix[-1][0] + 1 == prefix[-1][1]:
+            prefix.pop()
+        if not prefix:
+            return g, out
+        prefix[-1][0] += 1
+
+
+
 def paths(definition: Definition) -> list[tuple[str, ...]]:
     """Every start-to-terminal path, choosing one branch per switch.
 
@@ -163,15 +235,18 @@ def paths(definition: Definition) -> list[tuple[str, ...]]:
         return []
     if _has_cycle(definition):
         raise ValueError("the definition has a cycle")
-    order = {n: i for i, n in enumerate(definition.nodes)}
+    g, scenarios = _scenarios(definition)
     result: list[tuple[str, ...]] = []
     seen: set = set()
-    for scn in _scenarios(definition):
-        path = tuple(sorted(scn.nodes, key=lambda n: (len(scn.ancestors(n)), order[n])))
+    for scn in scenarios:
+        members = [i for i in range(len(g.names)) if scn.reached >> i & 1]
+        members.sort(key=lambda i: (bin(scn.anc[i]).count("1"), i))
+        path = tuple(g.names[i] for i in members)
         if path not in seen:
             seen.add(path)
             result.append(path)
     return result
+
 
 
 # ---------------------------------------------------------------- types
@@ -636,23 +711,30 @@ def _check_graph(chk: _Checker) -> None:
                 hint="release 1 has no loops", node=cycle[0])
         return
     try:
-        scenarios = _scenarios(d)
+        g, scenarios = _scenarios(d)
     except TooComplex:
         chk.add("too_complex", "control", f"the definition has more than {MAX_PATHS} paths",
                 hint="split it into smaller pipelines")
         return
-    _check_barriers(chk, scenarios)
-    _check_joins(chk, scenarios, edges)
-    _check_one_ofs(chk, scenarios)
-    _check_ready(chk, scenarios)
+    _check_barriers(chk, g, scenarios)
+    _check_joins(chk, g, scenarios)
+    _check_one_ofs(chk, g, scenarios)
+    _check_ready(chk, g, scenarios)
 
 
-def _check_barriers(chk: _Checker, scenarios: list[_Scenario]) -> None:
+def _popcount(x: int) -> int:
+    return bin(x).count("1")
+
+
+def _check_barriers(chk: _Checker, g: _Graph, scenarios: list[_Scenario]) -> None:
     for i, (froms, to) in enumerate(chk.d.after_all):
         if not froms or to not in chk.d.nodes or not all(f in chk.d.nodes for f in froms):
             continue
-        counts = [sum(f in s.nodes for f in set(froms)) for s in scenarios]
-        whole = len(set(froms))
+        mask = 0
+        for f in froms:
+            mask |= 1 << g.idx[f]
+        whole = _popcount(mask)
+        counts = {_popcount(s.reached & mask) for s in scenarios}
         if whole not in counts:
             chk.add("barrier_across_branches", f"control.after_all[{i}]",
                     "these nodes can never all run on one path (they lie on different switch branches)",
@@ -663,54 +745,56 @@ def _check_barriers(chk: _Checker, scenarios: list[_Scenario]) -> None:
                     hint="wait only for nodes that always run together", node=to)
 
 
-def _check_joins(chk: _Checker, scenarios: list[_Scenario], edges: list) -> None:
+def _check_joins(chk: _Checker, g: _Graph, scenarios: list[_Scenario]) -> None:
     flagged: set = set()
     for scn in scenarios:
-        incoming: dict[str, int] = {}
-        for _, _, tgt in scn.fired:
-            incoming[tgt] = incoming.get(tgt, 0) + 1
-        for tgt, count in incoming.items():
-            if count > 1 and tgt not in flagged:
-                flagged.add(tgt)
-                chk.add("join_not_exclusive", f"nodes[{chk.index[tgt]}]",
-                        f"'{tgt}' has several incoming edges that can run together, so it would run more than once",
-                        hint="join parallel branches with control.after_all, not several next edges", node=tgt)
+        flagged.update(scn.multi)
+    for i in sorted(flagged):
+        tgt = g.names[i]
+        chk.add("join_not_exclusive", f"nodes[{chk.index[tgt]}]",
+                f"'{tgt}' has several incoming edges that can run together, so it would run more than once",
+                hint="join parallel branches with control.after_all, not several next edges", node=tgt)
 
 
-def _check_one_ofs(chk: _Checker, scenarios: list[_Scenario]) -> None:
+def _check_one_ofs(chk: _Checker, g: _Graph, scenarios: list[_Scenario]) -> None:
+    reached_sets = {s.reached for s in scenarios}  # scenarios often share a node set
     for path, consumer, names in chk.one_ofs:
-        pairs = [(a, b) for i, a in enumerate(names) for b in names[i + 1:]]
-        clash = next(((a, b) for a, b in pairs if any(a in s.nodes and b in s.nodes for s in scenarios)), None)
-        if clash:
+        mask = 0
+        for nm in names:
+            mask |= 1 << g.idx[nm]
+        both = next((r & mask for r in reached_sets if (r & mask) & ((r & mask) - 1)), None)
+        if both is not None:
+            clash = [g.names[i] for i in range(len(g.names)) if both >> i & 1][:2]
             chk.add("one_of_not_exclusive", path,
                     f"'{clash[0]}' and '{clash[1]}' can both run, so one_of cannot choose between them",
                     hint="one_of is for alternatives on different branches of one switch", node=consumer)
+        elif len(set(names)) < len(names) and any(r & mask for r in reached_sets):
+            chk.add("one_of_not_exclusive", path, "the same node is listed twice", node=consumer)
 
 
-def _check_ready(chk: _Checker, scenarios: list[_Scenario]) -> None:
-    seen: set = set()
+def _check_ready(chk: _Checker, g: _Graph, scenarios: list[_Scenario]) -> None:
+    pending = {}
     for use in chk.uses:
-        if (use.path, use.target) in seen:
-            continue
-        ok = True
-        for scn in scenarios:
+        pending.setdefault((use.path, use.target), use)
+    for scn in scenarios:
+        if not pending:
+            break
+        reached, anc = scn.reached, scn.anc
+        for key, use in list(pending.items()):
+            t = g.idx[use.target]
+            tbit = 1 << t
             if use.kind == "end":
-                bad = use.target not in scn.nodes and not use.alt
-            elif use.consumer not in scn.nodes:
-                bad = False
-            elif use.alt and use.target not in scn.nodes:
-                bad = False
+                bad = not reached & tbit and not use.alt
             else:
-                bad = use.target not in scn.ancestors(use.consumer) \
-                    and not (use.kind == "finish" and use.target == use.consumer)
+                c = g.idx[use.consumer]
+                if not reached >> c & 1 or (use.alt and not reached & tbit):
+                    bad = False
+                else:
+                    bad = not anc[c] & tbit and not (use.kind == "finish" and t == c)
             if bad:
-                ok = False
-                break
-        if ok:
-            continue
-        seen.add((use.path, use.target))
-        where = "at the end" if use.kind == "end" else f"before '{use.consumer}'"
-        chk.add("not_ready", use.path,
-                f"node '{use.target}' has not surely run {where} on every path",
-                hint="wrap it in one_of with its sibling branches, or reference a node that always runs earlier",
-                node=use.consumer if use.kind != "end" else None)
+                del pending[key]
+                where = "at the end" if use.kind == "end" else f"before '{use.consumer}'"
+                chk.add("not_ready", use.path,
+                        f"node '{use.target}' has not surely run {where} on every path",
+                        hint="wrap it in one_of with its sibling branches, or reference a node that always runs earlier",
+                        node=use.consumer if use.kind != "end" else None)

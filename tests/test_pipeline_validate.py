@@ -1,5 +1,6 @@
 import copy
 import json
+import time
 import unittest
 from pathlib import Path
 
@@ -334,6 +335,38 @@ class ValidateTest(unittest.TestCase):
         d = graph(nodes, nxt)
         d_ = only(self, check(d))
         self.assertEqual(d_.code, "too_complex")
+
+    def test_twelve_chained_switches_validate_quickly(self):
+        cond = {"left": 1, "op": "eq", "right": 1}
+        nodes, nxt = [merge("r")], {"r": ["s0"]}
+        for i in range(12):
+            nodes += [switch(f"s{i}", [{"when": cond, "go_to": f"x{i}"}, {"otherwise": f"y{i}"}]),
+                      merge(f"x{i}"), merge(f"y{i}"), merge(f"j{i}", {"a": {"$ref": f"nodes.r"}})]
+            nxt[f"x{i}"] = [f"j{i}"]
+            nxt[f"y{i}"] = [f"j{i}"]
+            if i < 11:
+                nxt[f"j{i}"] = [f"s{i + 1}"]
+        self.assertEqual(len(nodes), 49)
+        started = time.monotonic()
+        diags = check(graph(nodes, nxt))
+        elapsed = time.monotonic() - started
+        self.assertEqual(diags, [])
+        self.assertLess(elapsed, 1.0)
+
+    def test_too_complex_is_refused_quickly(self):
+        cond = {"left": 1, "op": "eq", "right": 1}
+        nodes, nxt = [], {}
+        for i in range(14):
+            nodes += [switch(f"s{i}", [{"when": cond, "go_to": f"x{i}"}, {"otherwise": f"y{i}"}]),
+                      merge(f"x{i}"), merge(f"y{i}")]
+            if i < 13:
+                nxt[f"x{i}"] = [f"s{i + 1}"]
+                nxt[f"y{i}"] = [f"s{i + 1}"]
+        started = time.monotonic()
+        diags = check(graph(nodes, nxt))
+        elapsed = time.monotonic() - started
+        self.assertEqual(codes(diags), ["too_complex"])
+        self.assertLess(elapsed, 0.5)
 
 
 if __name__ == "__main__":
