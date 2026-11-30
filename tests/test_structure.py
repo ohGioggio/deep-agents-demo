@@ -112,7 +112,14 @@ class LayerTests(unittest.TestCase):
             top = module.split(".")[0]
             if layer_of(module) is None or top == "ui" or module in IO_PENDING:
                 continue
-            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            # a parameter or field named ``input`` (a pipeline node's input) is data, not the builtin
+            own_input = any(isinstance(n, ast.arg) and n.arg == "input" for n in ast.walk(tree)) or any(
+                isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name) and n.target.id == "input"
+                for n in ast.walk(tree))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Name) and own_input and node.id == "input":
+                    continue
                 if isinstance(node, ast.Name) and node.id in ("print", "input"):
                     # a call, or the function passed on (e.g. ``say=print`` as a default)
                     wrong.append(f"{module}:{node.lineno} uses {node.id}")
