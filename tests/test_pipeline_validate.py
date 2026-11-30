@@ -65,7 +65,7 @@ class ValidateTest(unittest.TestCase):
     def test_default_catalog_is_the_real_one(self):
         d = graph([merge("a")], {})
         self.assertEqual(validate(d), [])
-        d["nodes"][0]["op"] = "file.read_text@1"
+        d["nodes"][0]["op"] = "nope@1"
         self.assertEqual(codes(validate(d)), ["unknown_op"])
 
     def test_unknown_op(self):

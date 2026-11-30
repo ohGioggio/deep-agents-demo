@@ -5,6 +5,14 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 
+class NodeFailed(Exception):
+    """A node that can't finish: a short ``code`` and a message for the run's log."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code, self.message = code, message
+
+
 @dataclass(frozen=True)
 class Op:
     id: str
@@ -61,4 +69,5 @@ def capabilities(settings) -> frozenset[str]:
     return frozenset(caps)
 
 
-from . import data  # noqa: E402,F401  (files and llm are added by later tasks)
+from . import data  # noqa: E402,F401
+from . import files  # noqa: E402,F401  (llm is added by a later task)
