@@ -820,6 +820,64 @@ into one answer. Give it only tasks that don't depend on each other.
   (eight folders took 61 s with three workers). For small questions the single agent
   is cheaper; see [Evaluating orchestration](#evaluating-orchestration-one-agent-or-a-room).
 
+## Pipelines: fixed workflows you run with `/pipeline`
+
+A pipeline is a JSON file of steps (read a file, summarise, classify, file it, write a
+report) that runs the same way every time. You write or import it, approve it once, and
+run it by name. The agent does not run or edit pipelines.
+
+| Command | What it does |
+| --- | --- |
+| `/pipeline list` | your pipelines |
+| `/pipeline show NAME [--revision N] [--json]` | inputs, nodes and routes in reading order, or the JSON |
+| `/pipeline create NAME --from FILE.json` | import a file: preview, then approve to save |
+| `/pipeline edit NAME --from FILE.json` | a new revision: diff, then approve |
+| `/pipeline delete NAME` | retire it (`[y/N]`); history is kept and the name stays taken |
+| `/pipeline run NAME [key=value ...]` | run it in this chat |
+| `/pipeline runs [NAME]` | this chat's runs, newest first |
+| `/pipeline trace RUN [NODE]` | every node's status and time and the route taken; with `NODE`, its input and output |
+| `/pipeline resume RUN` | continue a stopped or interrupted run |
+| `/pipeline stop RUN` | stop a run from another window; a stopped run becomes `cancelled` for good |
+
+A value in `key=value` is read as JSON when it is valid JSON (`n=3`, `l='["a"]'`), else
+as text. A `file` input takes an attachment id (`a2`) or a path in the chat folder
+(`inbox/mail.txt`). `--from` reads a UTF-8 JSON file of at most 1 MB on this machine.
+
+**Example.** `tests/fixtures/pipelines/triage.json` reads a customer message, summarises
+it, pulls keywords and classifies it in parallel, routes it (low confidence to review,
+urgent or normal to a reply), files the message, and delivers a Markdown report:
+
+```
+/pipeline create triage --from tests/fixtures/pipelines/triage.json
+/pipeline run triage file=inbox/m.txt
+Run 3f9a1c20: completed
+  summary: ...
+  report: triage-m.md v1 (see /files)
+```
+
+**The format**, in short:
+
+- **`inputs`:** named, typed values (`string`, `number`, `list`, `file`, ...) with
+  `required`, `default` and limits.
+- **`nodes`:** steps with an `id`, an `op` (such as `file.read_text@1`, `llm.classify@1`,
+  `file.move@1`, `report.render@1`, `file.deliver@1`; `switch` picks a route) and `args`.
+- **Values in `args`:** `{"$ref": "nodes.read.text"}` takes an input or an earlier node's
+  field; `{"$template": "triage-{nodes.read.stem}.md"}` builds text;
+  `{"one_of": [...], "else": ...}` takes the first of several that exist (the branch
+  that ran).
+- **`control`:** `start`; `next` (what runs after a node, several at once if parallel);
+  `after_all` (run a node when all of a group is done); a `switch` node's `routes`
+  (`when` a condition `go_to` a node, else `otherwise`).
+- **`outputs` and `finish`:** what the run returns, and what the last node adds.
+
+Each node is a step in the chat and in `/runs` (kind `pipeline`), with its model calls
+and tokens. Ctrl+C pauses after the running nodes (twice: stops now); `/pipeline resume`
+continues from the nodes already done.
+
+**Folders.** A pipeline reads and writes the chat's own folder. With
+`SANDBOX_ISOLATION=none` (shared mode) all chats share one folder, so pipelines get no
+folder isolation there.
+
 ## Files the agent delivers
 
 Ask for something you will keep (a document, a report, a dataset, a page) and the

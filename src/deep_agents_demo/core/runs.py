@@ -4,7 +4,7 @@ It is the sink the chat emits to: every event goes on to the sink unchanged, and
 never raises into the chat. A turn is recorded inside ``turn()``: its calls and tokens are the
 ones that started in it (its tally, providers/usage.py: a worker's call counts, a call that ends
 after the turn closed does not), and its parts (subagents, plans,
-rooms, swarms, plan steps) come from the events, nested by run id and by the open call or step.
+rooms, swarms, pipelines, plan steps) come from the events, nested by run id and by the open call or step.
 A recording failure stops that turn's recording and is reported once, through ``say``.
 """
 import threading
@@ -29,6 +29,7 @@ from deep_agents_demo.persistence.runs import Run, RunPart
 from deep_agents_demo.providers.usage import CURRENT, Tally
 
 # The tools that run orchestration (their part is a plan, room or swarm).
+# Part kinds: subagent, plan, room, swarm, pipeline (a /pipeline run or resume, from scope()), step.
 ORCHESTRATION = {"run_plan": "plan", "start_room": "room", "run_swarm": "swarm"}
 PROMPT_WIDTH = 120
 LABEL_WIDTH = 60

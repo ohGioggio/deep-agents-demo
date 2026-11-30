@@ -112,13 +112,31 @@ def runners_for(runtime, settings, thread: str, approver, interactive: bool, qui
     swarms.quiet = quiet
 
     def with_ctrl_c(runner):
-        """Ctrl+C pauses the runner (twice: stops it) while it runs."""
-        def run(request):
-            with ctrl_c_controls(runner, interactive, runner.label, notify=notify):
-                return runner.run(request)
-        return run
+        return ctrl_c_runner(runner, interactive, notify)
     return {"run_plan": with_ctrl_c(plans), "start_room": with_ctrl_c(rooms),
             "run_swarm": with_ctrl_c(swarms)}
+
+
+def ctrl_c_runner(runner, interactive: bool, notify=None):
+    """Ctrl+C pauses the runner (twice: stops it) while it runs."""
+    def run(request):
+        with ctrl_c_controls(runner, interactive, runner.label, notify=notify):
+            return runner.run(request)
+    return run
+
+
+def pipeline_executor(runtime, recorder, sink, interactive: bool, notify=None):
+    """What /pipeline run and resume call: ``execute(chat, text, name, request) -> RunResult``. Like /room,
+    it is one recorded turn with a ``pipeline`` part, and Ctrl+C pauses or stops the runner."""
+    def execute(chat, text, name, request):
+        with recorder.turn(chat, text):
+            runner = ctrl_c_runner(runtime.pipeline_runner(sink), interactive, notify)
+            with recorder.scope("pipeline", name) as part:
+                result = runner(request)
+                if result.status in ("refused", "failed"):
+                    part.status = result.status
+                return result
+    return execute
 
 
 def command(*names, usage, summary):
@@ -540,7 +558,9 @@ def run_chat(settings: Settings, user: str, thread: str, prompt: str | None = No
                                     approver=approver, runners=active, quiet=quiet, sink=sink)
                 session.room = run_room
                 from deep_agents_demo.ui.cli.pipeline_command import PipelineCommands, parse_pipeline_command
-                pipeline_commands = PipelineCommands(runtime, session, interaction)
+                pipeline_commands = PipelineCommands(
+                    runtime, session, interaction,
+                    execute=pipeline_executor(runtime, recorder, sink, prompt is None, notify))
 
                 def run_pipeline(arg):
                     parsed = parse_pipeline_command(arg)

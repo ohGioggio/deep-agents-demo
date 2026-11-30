@@ -1,10 +1,32 @@
 """The /pipeline command: parsing, list, show, create/edit --from, delete."""
 import json
+import os
 import shlex
+import socket
+import stat
 import tempfile
+import threading
 import unittest
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
+
+from deepagents.backends import FilesystemBackend
+from langgraph.checkpoint.memory import InMemorySaver
+
+from deep_agents_demo.core.runs import RunRecorder
+from deep_agents_demo.features.files.feature import deliver_file
+from deep_agents_demo.features.pipelines.folder import ChatFolder
+from deep_agents_demo.features.pipelines.ops import CATALOG, OpContext
+from deep_agents_demo.features.pipelines.runner import PipelineRunner
+from deep_agents_demo.persistence.outputs import OutputStore
+from deep_agents_demo.persistence.pipeline_runs import PipelineRunStore
+from deep_agents_demo.persistence.runs import RunStore
+from deep_agents_demo.persistence.versioned_store import RevisionConflict
+from deep_agents_demo.providers.chat import UsageCounter
+from deep_agents_demo.ui.cli.repl import pipeline_executor
+from test_pipeline_engine import StubModel
 
 from deep_agents_demo.features.pipelines.service import PipelineService
 from deep_agents_demo.models.approvals import Decision
@@ -140,8 +162,6 @@ class CommandTests(unittest.TestCase):
         self.run_cmd("list")
         self.assertIn("triage  revision 1", self.text())
         self.out.clear()
-        self.run_cmd("run triage")
-        self.assertEqual(self.out, ["coming in the next step"])
 
     def test_registered_in_repl(self):
         calls = []
@@ -149,6 +169,174 @@ class CommandTests(unittest.TestCase):
         session.pipeline = calls.append
         session.pipeline_command("list")
         self.assertEqual(calls, ["list"])
+
+    def test_delete_conflict_is_reported(self):
+        self.run_cmd(f"create triage --from {shlex.quote(str(TRIAGE_PATH))}")
+        self.answers[:] = ["y"]
+        with patch.object(PipelineService, "delete", side_effect=RevisionConflict(2)):
+            self.run_cmd("delete triage")
+        self.assertEqual(self.out[-1], "triage changed meanwhile; run the delete again.")
+
+    def test_from_refuses_a_fifo_without_blocking(self):
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("no FIFOs here")
+        fifo = Path(self.tmp.name) / "pipe.json"
+        os.mkfifo(fifo)
+        done = []
+        thread = threading.Thread(target=lambda: (self.run_cmd(f"create a --from {shlex.quote(str(fifo))}"),
+                                                  done.append(1)), daemon=True)
+        thread.start()
+        thread.join(5)
+        self.assertTrue(done, "blocked on the FIFO")
+        self.assertIn("not a regular file", self.text())
+
+    def test_from_refuses_a_device_before_opening(self):
+        with patch("deep_agents_demo.ui.cli.pipeline_command.os.stat",
+                   return_value=SimpleNamespace(st_mode=stat.S_IFCHR)):
+            self.run_cmd("create a --from /dev/zero")
+        self.assertIn("not a regular file", self.text())
+
+    def test_from_accepts_a_utf8_bom(self):
+        bom = Path(self.tmp.name) / "bom.json"
+        bom.write_bytes(b"\xef\xbb\xbf" + TRIAGE_PATH.read_bytes())
+        self.run_cmd(f"create triage --from {shlex.quote(str(bom))}")
+        self.assertIn("Saved triage revision 1.", self.text())
+
+
+class RunCommandTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.files = self.root / "files"
+        (self.files / "inbox").mkdir(parents=True)
+        (self.files / "inbox" / "m.txt").write_text("my invoice is wrong")
+        self.folder = ChatFolder(FilesystemBackend(root_dir=self.files, virtual_mode=True), "", "local", self.files)
+        self.outputs = OutputStore(self.root / "out")
+        self.runs = PipelineRunStore(self.root / "runs.db")
+        self.addCleanup(self.runs.close)
+        pstore = VersionedStore(self.root / "p.sqlite", PIPELINE_TABLES)
+        self.addCleanup(pstore.close)
+        self.service = PipelineService(pstore, "alice")
+        self.saver = InMemorySaver()
+        self.model = StubModel()
+        self.chat = "c1"
+        self.out, self.events = [], []
+        self.sink = SimpleNamespace(emit=self.events.append)
+        self.session = SimpleNamespace(say=lambda *a, **k: self.out.append(" ".join(map(str, a))),
+                                       ask=lambda prompt: "y", current="c1")
+        self.runtime = SimpleNamespace(pipelines=self.service, pipeline_runs=self.runs,
+                                       chats=SimpleNamespace(user="alice"), pipeline_runner=self.make_runner)
+        self.commands = PipelineCommands(self.runtime, self.session, FakeInteraction())
+        self.service.save(self.service.prepare("triage", TRIAGE_PATH.read_text("utf-8"), edit=False))
+
+    def make_runner(self, sink):
+        def context(run_id, node_id):
+            return OpContext(run_id=run_id, node_id=node_id, model=self.model, folder=self.folder,
+                             deliver=partial(deliver_file, self.outputs, "alice", self.chat), attachments=None,
+                             chat=self.chat)
+        return PipelineRunner(store=self.runs, catalog=CATALOG, checkpointer=self.saver, context=context,
+                              chat_thread=f"alice:{self.chat}", user="alice", chat=self.chat, sink=sink,
+                              capabilities=frozenset({"model", "file_output"}), pid=4242, host="h")
+
+    def cmd(self, text):
+        self.out.clear()
+        parsed = parse_pipeline_command(text)
+        self.assertNotIsInstance(parsed, str, parsed)
+        self.commands.handle(parsed)
+        return "\n".join(self.out)
+
+    def last_run(self):
+        return self.runs.list("alice", self.chat)[0]
+
+    def test_run_prints_nodes_and_result_and_records_in_runs(self):
+        store = RunStore(self.root / "history.sqlite")
+        self.addCleanup(store.close)
+        recorder = RunRecorder(self.sink, store, UsageCounter(), user="alice", model="m")
+        self.commands.execute = pipeline_executor(self.runtime, recorder, recorder, False, None)
+        text = self.cmd("run triage file=inbox/m.txt")
+        run = self.last_run()
+        self.assertIn(f"Run {run.id}: completed", text)
+        self.assertIn("  summary: short summary", text)
+        self.assertIn("  report: triage-m.md v1 (see /files)", text)
+        saved = store.get("alice", store.recent("alice")[0].id)
+        self.assertTrue(saved.prompt.startswith("/pipeline run triage"))
+        part = next(p for p in saved.parts if p.kind == "pipeline")
+        self.assertEqual(part.label, "triage")
+        self.assertTrue([p for p in saved.parts if p.kind == "step"])
+
+    def test_run_missing_required_input(self):
+        text = self.cmd("run triage")
+        self.assertIn("file", text)
+        self.assertIn("required", text)
+        self.assertEqual(self.runs.list("alice", self.chat), [])
+
+    def test_run_unknown_or_deleted_pipeline(self):
+        self.assertIn("No pipeline named nope", self.cmd("run nope"))
+        self.service.delete("triage")
+        self.assertIn("deleted", self.cmd("run triage file=inbox/m.txt"))
+        self.assertEqual(self.runs.list("alice", self.chat), [])
+
+    def test_runs_trace_and_node_detail(self):
+        self.model.urgency = "high"
+        self.cmd("run triage file=inbox/m.txt")
+        run = self.last_run()
+        table = self.cmd("runs")
+        self.assertRegex(table.splitlines()[0], r"RUN\s+PIPELINE\s+REV\s+STATUS\s+STARTED\s+TIME")
+        self.assertIn(run.id, table)
+        self.assertIn("completed", table)
+        self.assertIn(run.id, self.cmd("runs triage"))
+        self.assertNotIn(run.id, self.cmd("runs other"))
+        trace = self.cmd(f"trace {run.id}")
+        self.assertRegex(trace, r"NODE\s+OP\s+STATUS\s+TIME")
+        self.assertRegex(trace, r"urgent_answer\s+llm.write@1\s+ok")
+        self.assertRegex(trace, r"normal_answer\s+llm.write@1\s+skipped")
+        self.assertIn("route: urgent_answer", trace)
+        detail = self.cmd(f"trace {run.id} classify")
+        self.assertIn('"category": "billing"', detail)
+        self.assertIn("input", detail)
+        self.assertIn("No node nope", self.cmd(f"trace {run.id} nope"))
+
+    def test_node_detail_is_cut_for_display(self):
+        self.cmd("run triage file=inbox/m.txt")
+        run = self.last_run()
+        row = SimpleNamespace(node="read", status="ok", started=1.0, finished=2.0, input={},
+                              output={"blob": "x" * 9000}, error=None, truncated=False)
+        with patch.object(PipelineRunStore, "nodes", return_value=[row]):
+            detail = self.cmd(f"trace {run.id} read")
+        self.assertLess(len(detail), 5000)
+        self.assertIn("cut", detail)
+
+    def test_stop_and_resume_commands(self):
+        self.cmd("run triage file=inbox/m.txt")
+        run = self.last_run()
+        self.assertEqual(self.cmd(f"stop {run.id}"), f"{run.id} has already finished.")
+        self.assertEqual(self.cmd("stop nope"), "No run nope in this chat.")
+        self.assertIn("has already finished", self.cmd(f"resume {run.id}"))
+        self.assertEqual(self.cmd("resume nope"), "No run nope in this chat.")
+        self.runs.create("alice", self.chat, "r9", "triage", 1, "{}", {}, 1, "h")
+        self.runs.finish("r9", "stopped", pid=1, host="h")
+        self.assertEqual(self.cmd("stop r9"), "r9 cancelled; it can't be resumed.")
+        self.assertIn("cancelled", self.cmd("resume r9"))
+        self.runs.create("alice", self.chat, "r8", "triage", 1, "{}", {}, os.getpid(), socket.gethostname())
+        self.assertEqual(self.cmd("stop r8"), "Stopping r8 after its running nodes.")
+        self.assertTrue(self.runs.stop_requested("r8"))
+
+    def test_resume_a_stopped_run(self):
+        self.cmd("run triage file=inbox/m.txt")
+        run = self.last_run()
+        self.runs.db.execute("UPDATE pipeline_runs SET status = 'stopped' WHERE id = ?", (run.id,))
+        text = self.cmd(f"resume {run.id}")
+        self.assertIn(f"Run {run.id}: completed", text)
+
+    def test_run_in_another_chat_is_not_found(self):
+        self.cmd("run triage file=inbox/m.txt")
+        run = self.last_run()
+        self.session.current = "other"
+        for sub in ("trace", "stop", "resume"):
+            self.assertEqual(self.cmd(f"{sub} {run.id}"), f"No run {run.id} in this chat.", sub)
+        self.assertEqual(self.cmd(f"trace {run.id} read"), f"No run {run.id} in this chat.")
+        self.assertIn("No runs", self.cmd("runs"))
 
 
 if __name__ == "__main__":

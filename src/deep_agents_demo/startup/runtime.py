@@ -74,6 +74,7 @@ class Runtime:
     attachments_store: object = None  # the AttachmentStore: records of the files attached to chats
     attachments: object = None  # the Attachments service: attaches a file to the current chat
     pipelines: object = None  # the PipelineService: this user's pipelines
+    pipeline_runs: object = None  # the PipelineRunStore: executions of pipelines, for /pipeline runs and trace
     pipeline_runner: object = None  # (sink) -> a PipelineRunner bound to the current chat when called
     lookup_tools: frozenset = frozenset()  # the enabled lookup tools (swarm workers may use them too)
     lock: object = field(default_factory=threading.RLock, repr=False, compare=False)  # one rebuild at a time
@@ -285,6 +286,7 @@ def build_runtime(resources: Resources, user: str, notify=None, chat: str = "def
                       lookup_tools=frozenset(tool_name(tool) for f in enabled for tool in f.lookups)
                       - frozenset(settings.disabled_tools))
     runtime.pipelines = PipelineService(resources.pipelines, user)
+    runtime.pipeline_runs = resources.pipeline_runs
     runtime.pipeline_runner = lambda sink: pipeline_runner(resources, runtime, user, sink)
     my_agents.refresh = runtime.refresh  # list_agents shows an agent approved in this message
     return runtime

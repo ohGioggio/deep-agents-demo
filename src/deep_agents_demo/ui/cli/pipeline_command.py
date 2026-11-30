@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 import json
+import os
 import shlex
+import stat
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from deep_agents_demo.features.pipelines.definition import canonical_json
+from deep_agents_demo.features.pipelines.definition import canonical_json, parse_definition
+from deep_agents_demo.features.pipelines.values import InputError, bind_inputs
 from deep_agents_demo.features.pipelines.view import describe
 from deep_agents_demo.persistence.versioned_store import RevisionConflict
 
@@ -16,8 +20,8 @@ USAGE = ("/pipeline list | show NAME [--revision N] [--json] | create NAME --fro
          "In key=value a value is read as JSON when it is valid JSON (n=3, l=[\"a\"]), else as text; "
          "to keep \"3\" as text write s='\"3\"'.")
 NEXT_RELEASE = "Writing a pipeline from a description comes in the next release; use --from FILE.json for now."
-COMING = "coming in the next step"
 MAX_FILE = 1_000_000
+MAX_DETAIL = 4000
 
 
 @dataclass(frozen=True)
@@ -108,8 +112,10 @@ def parse_pipeline_command(arg: str) -> PipelineCommand | str:
 
 
 class PipelineCommands:
-    def __init__(self, runtime, session, interaction=None):
+    def __init__(self, runtime, session, interaction=None, execute=None):
+        """``execute(chat, text, name, request) -> RunResult`` runs a pipeline (the REPL records it as a turn)."""
         self.runtime, self.session = runtime, session
+        self.execute = execute or self._execute
         if interaction is None:
             from deep_agents_demo.ui.cli.prompts import CliInteraction
             interaction = CliInteraction()
@@ -120,12 +126,8 @@ class PipelineCommands:
         return self.session.say
 
     def handle(self, cmd: PipelineCommand) -> None:
-        method = getattr(self, f"_{cmd.sub}", None)
-        if method is None:  # run, runs, trace, resume, stop: Task 12
-            self.say(COMING)
-            return
         try:
-            method(cmd)
+            getattr(self, f"_{cmd.sub}")(cmd)
         except KeyError as error:
             self.say(error.args[0] if error.args else str(error))
         except ValueError as error:
@@ -146,8 +148,16 @@ class PipelineCommands:
     @staticmethod
     def _read(path: str) -> str:
         file = Path(path).expanduser()
-        if file.is_dir():
+        try:
+            mode = os.stat(file).st_mode
+        except FileNotFoundError:
+            raise ValueError(f"No file {path}") from None
+        except OSError as error:
+            raise ValueError(f"Can't read {path}: {error.strerror or error}") from None
+        if stat.S_ISDIR(mode):
             raise ValueError(f"{path} is a folder, not a file")
+        if not stat.S_ISREG(mode):  # a FIFO or device would block on open
+            raise ValueError(f"{path} is not a regular file")
         try:
             with file.open("rb") as handle:
                 data = handle.read(MAX_FILE + 1)
@@ -158,7 +168,7 @@ class PipelineCommands:
         if len(data) > MAX_FILE:
             raise ValueError(f"{path} is larger than 1 MB")
         try:
-            return data.decode("utf-8")
+            return data.decode("utf-8-sig")
         except UnicodeDecodeError:
             raise ValueError(f"{path} is not UTF-8 text") from None
 
@@ -201,5 +211,157 @@ class PipelineCommands:
         if not confirm(f"Delete pipeline {cmd.name}? Its history is kept.", ask=self.session.ask):
             self.say("Not deleted.")
             return
-        self.runtime.pipelines.delete(cmd.name)
+        try:
+            self.runtime.pipelines.delete(cmd.name)
+        except RevisionConflict:
+            self.say(f"{cmd.name} changed meanwhile; run the delete again.")
+            return
         self.say(f"Deleted {cmd.name}.")
+
+    # running and inspecting ---------------------------------------------------------------------
+    def _execute(self, chat, text, name, request):
+        class Quiet:
+            def emit(self, event):
+                pass
+        return self.runtime.pipeline_runner(Quiet()).run(request)
+
+    @property
+    def _who(self) -> tuple[str, str]:
+        return self.runtime.chats.user, self.session.current
+
+    def _own(self, run_id):
+        """This chat's run, or None after saying so: node and stop lookups are not scoped by chat."""
+        row = self.runtime.pipeline_runs.get(*self._who, run_id)
+        if row is None:
+            self.say(f"No run {run_id} in this chat.")
+        return row
+
+    def _run(self, cmd) -> None:
+        try:
+            revision, raw, retired = self.runtime.pipelines.get(cmd.name)
+        except KeyError:
+            self.say(f"No pipeline named {cmd.name} (see /pipeline list)")
+            return
+        if retired:
+            self.say(f"{cmd.name} was deleted; its history is kept but it can't be run.")
+            return
+        try:  # so a missing input leaves no run behind
+            bind_inputs(parse_definition(raw), cmd.values)
+        except InputError as error:
+            self.say(str(error))
+            return
+        except Exception:  # an invalid definition: the runner says why
+            pass
+        words = [cmd.name] + [f"{key}={json.dumps(value, ensure_ascii=False)}" for key, value in cmd.values.items()]
+        request = {"action": "start", "pipeline": cmd.name, "revision": revision, "definition": raw,
+                   "inputs": cmd.values}
+        self._finish(f"/pipeline run {' '.join(words)}", cmd.name, request)
+
+    def _resume(self, cmd) -> None:
+        row = self._own(cmd.run_id)
+        if row is not None:
+            self._finish(f"/pipeline resume {cmd.run_id}", row.pipeline,
+                         {"action": "resume", "run_id": cmd.run_id})
+
+    def _finish(self, text, name, request) -> None:
+        try:
+            result = self.execute(self.session.current, text, name, request)
+        except KeyboardInterrupt:
+            self.say("Stopped. See /pipeline runs; /pipeline resume RUN continues it.")
+            return
+        for line in self._summary(result):
+            self.say(line)
+
+    @staticmethod
+    def _summary(result) -> list[str]:
+        run_id, error = result.run_id, result.error or {}
+        if result.status == "refused":
+            code, message = error.get("code"), error.get("message", "")
+            return [{"unknown": f"No run {run_id} in this chat.",
+                     "cancelled": f"{run_id} was cancelled; it can't be resumed.",
+                     "finished": f"{run_id} has already finished."}.get(code, message or f"{run_id}: refused")]
+        lines = [f"Run {run_id}: {result.status}"]
+        if result.status == "stopped" and not error:
+            lines.append(f"  /pipeline resume {run_id} continues it.")
+        if error:
+            where = f" at {error['node']}" if error.get("node") else ""
+            lines.append(f"  error{where}: {error.get('message', error.get('code', ''))}")
+        for key, value in result.outputs.items():
+            lines.append(f"  {key}: {_show_value(value)}")
+        return lines
+
+    def _runs(self, cmd) -> None:
+        rows = self.runtime.pipeline_runs.list(*self._who, cmd.name or None)
+        if not rows:
+            self.say(f"No runs of {cmd.name} in this chat." if cmd.name else "No runs yet in this chat.")
+            return
+        body = [("RUN", "PIPELINE", "REV", "STATUS", "STARTED", "TIME")]
+        for row in rows:
+            body.append((row.id, row.pipeline, str(row.revision), row.status,
+                         time.strftime("%Y-%m-%d %H:%M", time.localtime(row.started)),
+                         _duration(row.started, row.finished)))
+        self.say(_table(body))
+
+    def _trace(self, cmd) -> None:
+        run = self._own(cmd.run_id)
+        if run is None:
+            return
+        nodes = self.runtime.pipeline_runs.nodes(run.id)
+        if cmd.node:
+            node = next((n for n in nodes if n.node == cmd.node), None)
+            if node is None:
+                self.say(f"No node {cmd.node} in run {run.id}.")
+                return
+            parts = [f"{node.node}: {node.status}", f"input:\n{_indent(node.input)}",
+                     f"output:\n{_indent(node.output)}"]
+            if node.error:
+                parts.append(f"error: {node.error}")
+            self.say("\n".join(parts))
+            return
+        try:
+            ops = {n["id"]: n.get("op", "") for n in json.loads(run.definition).get("nodes", [])}
+        except (ValueError, AttributeError, TypeError, KeyError):
+            ops = {}
+        body = [("NODE", "OP", "STATUS", "TIME")]
+        routes = []
+        for node in nodes:
+            body.append((node.node, ops.get(node.node, ""), node.status, _duration(node.started, node.finished)))
+            if (node.status == "ok" and ops.get(node.node) == "switch" and isinstance(node.output, dict)
+                    and node.output.get("go_to")):
+                routes.append((node.node, node.output["go_to"]))
+        lines = [f"{run.id}: {run.pipeline} revision {run.revision}, {run.status}", _table(body)]
+        for node_id, go_to in routes:
+            lines.append(f"route: {go_to}" if len(routes) == 1 else f"route ({node_id}): {go_to}")
+        self.say("\n".join(lines))
+
+    def _stop(self, cmd) -> None:
+        if self._own(cmd.run_id) is None:
+            return
+        outcome = self.runtime.pipeline_runs.request_stop(*self._who, cmd.run_id)
+        self.say({"stopping": f"Stopping {cmd.run_id} after its running nodes.",
+                  "cancelled": f"{cmd.run_id} cancelled; it can't be resumed.",
+                  "finished": f"{cmd.run_id} has already finished."}.get(
+                      outcome, f"No run {cmd.run_id} in this chat."))
+
+
+def _show_value(value) -> str:
+    if isinstance(value, dict) and "name" in value and "version" in value:  # a delivered file
+        return f"{value['name']} v{value['version']} (see /files)"
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+    return text if len(text) <= 500 else text[:500] + f"... ({len(text)} characters)"
+
+
+def _duration(started, finished) -> str:
+    return "-" if finished is None else f"{max(0.0, finished - started):.1f}s"
+
+
+def _table(rows: list[tuple]) -> str:
+    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+    return "\n".join("  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip() for row in rows)
+
+
+def _indent(value) -> str:
+    text = json.dumps(value, ensure_ascii=False, indent=2, default=str)
+    if len(text) > MAX_DETAIL:
+        text = text[:MAX_DETAIL] + f"\n... (cut: {len(text)} characters in all)"
+    return "\n".join("  " + line for line in text.splitlines())
