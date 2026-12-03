@@ -398,9 +398,12 @@ class PipelineRunner:
                 output = self._decide(node, inputs, results)
             else:
                 ctx = self.context(run_id, node_id)
-                ctx.memo_set = lambda memo: self.store.node_memo(run_id, node_id, memo, pid=self.pid, host=self.host)
+                ctx.memo_set = lambda memo: self._owned(
+                    self.store.node_memo(run_id, node_id, memo, pid=self.pid, host=self.host))
                 ctx.memo_get = lambda: self.store.node_memo_get(run_id, node_id)
                 output = self.catalog[node.op].run(ctx, args)
+        except _Halt:  # a lost lease raised inside the op (a failed memo write): not an op bug
+            raise
         except ConditionError as error:
             raise self._failed(node_id, started, "condition_error", str(error), epoch, tally) from None
         except ValueResolutionError as error:

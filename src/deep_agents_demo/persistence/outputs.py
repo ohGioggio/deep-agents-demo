@@ -35,7 +35,7 @@ INDEX = ".index.json"  # a delivered file can't be named this (clean_name refuse
 OWNER = ".owner"
 _RECORD_KEYS = {"name": str, "version": int, "bytes": int, "kind": str, "caption": str, "saved_at": str}
 _VERSION = re.compile(r"^(?P<name>.+)\.v(?P<version>\d+)$")  # not a ".key" sidecar: it ends in digits
-_KEY = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+_KEY = re.compile(r"^[A-Za-z0-9._:-]{1,128}\Z")
 DIFF_MAX_LINES = 10_000  # longer versions are not compared line by line (the matcher is slow on them)
 
 

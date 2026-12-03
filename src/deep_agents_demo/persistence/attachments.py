@@ -22,7 +22,7 @@ from deep_agents_demo.persistence.outputs import OWNER, OutputStore, _owner, _wr
 
 INDEX = ".index.json"
 NEXT = ".next"  # the highest id ever issued in the chat, so a broken index never makes one reusable
-_ID = re.compile(r"a\d+", re.ASCII)
+_ID = re.compile(r"^a\d+\Z", re.ASCII)
 
 
 def _valid(index) -> bool:

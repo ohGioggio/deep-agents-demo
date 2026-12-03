@@ -32,6 +32,7 @@ class FakeBackend:
 
     def __init__(self, base="/b"):
         self.base, self.files, self.commands, self.fail_code, self.before_ln = base, {}, [], None, None
+        self.dirs = set()
 
     def download_files(self, paths):
         return [FileDownloadResponse(path=p, content=self.files.get(p),
@@ -61,6 +62,10 @@ class FakeBackend:
             if "rm" in words:  # a move: the source goes
                 del self.files[source]
             return reply(0)
+        if "[" in words and "-d" in words:
+            return reply(20 if self._abs(words[words.index("-d") + 1]) in self.dirs else 0)
+        if "[" in words and "-ef" in words:
+            return reply(1)
         if "[" in words:
             return reply(17 if self._abs(words[words.index("-e") + 1]) in self.files else 0)
         if "rm" in words:
@@ -123,6 +128,29 @@ class LocalFolderTests(unittest.TestCase):
             self.folder.move("inbox", "billing")
         self.assertEqual(caught.exception.code, "not_a_file")
         self.assertTrue((self.root / "inbox" / "m.txt").exists())
+
+    def test_local_rerun_after_an_interrupted_move_drops_the_source(self):
+        (self.root / "billing").mkdir()
+        os.link(self.root / "inbox" / "m.txt", self.root / "billing" / "m.txt")  # linked, not yet unlinked
+        self.assertEqual(self.folder.move("inbox/m.txt", "billing", recalled="billing/m.txt"), "billing/m.txt")
+        self.assertFalse((self.root / "inbox" / "m.txt").exists())
+        self.assertEqual(sorted(p.name for p in (self.root / "billing").iterdir()), ["m.txt"])
+
+    def test_local_rerun_with_a_symlink_target_to_the_source_keeps_the_source(self):
+        (self.root / "billing").mkdir()
+        try:
+            (self.root / "billing" / "m.txt").symlink_to(self.root / "inbox" / "m.txt")
+        except OSError:
+            self.skipTest("no symlinks here")
+        moved = self.folder.move("inbox/m.txt", "billing", recalled="billing/m.txt")  # not finished as an old move
+        self.assertEqual(moved, "billing/m-2.txt")
+        self.assertEqual((self.root / moved).read_text(), "one")
+
+    def test_local_rerun_with_a_different_file_at_the_recorded_target_keeps_going(self):
+        (self.root / "billing").mkdir()
+        (self.root / "billing" / "m.txt").write_text("other")
+        self.assertEqual(self.folder.move("inbox/m.txt", "billing", recalled="billing/m.txt"), "billing/m-2.txt")
+        self.assertEqual((self.root / "billing" / "m.txt").read_text(), "other")
 
     def test_local_move_never_overwrites(self):
         (self.root / "billing").mkdir()
@@ -200,6 +228,53 @@ class RemoteFolderTests(unittest.TestCase):
         self.assertEqual(backend.files, {"/w/c/billing/m.txt": b"x"})
         with self.assertRaises(FileNotFoundError):  # neither the source nor the target: still an error
             folder.move("inbox/other.txt", "billing")
+
+    def test_remote_move_of_a_folder_is_not_a_file(self):
+        backend = FakeBackend("/b")
+        folder = ChatFolder(backend, "/b", "sandbox")
+        backend.dirs.add("/b/inbox")
+        backend.files["/b/inbox"] = b""  # the fake lists a folder as a path that exists
+        with self.assertRaises(NodeFailed) as caught:
+            folder.move("inbox", "billing")
+        self.assertEqual(caught.exception.code, "not_a_file")
+        self.assertEqual(caught.exception.message, "inbox is a folder, not a file")
+
+    @unittest.skipUnless(shutil.which("sh"), "needs a POSIX sh")
+    def test_remote_rerun_after_an_interrupted_move_drops_the_source(self):
+        class Shell:
+            def __init__(self, cwd):
+                self.cwd = cwd
+
+            def execute(self, command, timeout=None):
+                done = subprocess.run(["sh", "-c", command], cwd=self.cwd, capture_output=True, text=True)
+                return reply(done.returncode, done.stdout + done.stderr)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "inbox").mkdir()
+            (root / "billing").mkdir()
+            (root / "inbox" / "m.txt").write_text("one")
+            os.link(root / "inbox" / "m.txt", root / "billing" / "m.txt")
+            folder = ChatFolder(Shell(tmp), root.as_posix(), "sandbox")
+            self.assertEqual(folder.move("inbox/m.txt", "billing", recalled="billing/m.txt"), "billing/m.txt")
+            self.assertFalse((root / "inbox" / "m.txt").exists())
+            self.assertEqual(sorted(p.name for p in (root / "billing").iterdir()), ["m.txt"])
+            # a different file at the recorded target: today's behaviour (a -2 name)
+            (root / "inbox" / "m.txt").write_text("two")
+            (root / "billing" / "m.txt").write_text("other")
+            self.assertEqual(folder.move("inbox/m.txt", "billing", recalled="billing/m.txt"), "billing/m-2.txt")
+            self.assertEqual((root / "billing" / "m.txt").read_text(), "other")
+            # a symlink at the recorded target that points to the source: the source stays
+            (root / "inbox" / "n.txt").write_text("n")
+            (root / "billing" / "n.txt").symlink_to(root / "inbox" / "n.txt")
+            moved = folder.move("inbox/n.txt", "billing", recalled="billing/n.txt")
+            self.assertEqual(moved, "billing/n-2.txt")
+            self.assertEqual((root / moved).read_text(), "n")
+            # a real directory is refused
+            (root / "dir").mkdir()
+            with self.assertRaises(NodeFailed) as caught:
+                folder.move("dir", "billing")
+            self.assertEqual(caught.exception.code, "not_a_file")
 
     def test_move_already_there_is_a_noop_without_commands(self):
         backend = FakeBackend()

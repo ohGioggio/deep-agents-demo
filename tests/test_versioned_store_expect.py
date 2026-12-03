@@ -25,6 +25,14 @@ class ExpectTests(unittest.TestCase):
             store.save("user", "u", "p", {"a": "3"}, "create", expect=NEW)
         self.assertEqual(caught.exception.current, 2)
 
+    def test_an_expect_that_is_not_none_new_or_an_int_is_refused(self):
+        for bad in (True, False, "2", 1.0, "nEw", [1]):
+            with self.subTest(expect=bad):
+                with self.assertRaises(ValueError):
+                    self.store.save("user", "u", "p", {"a": "1"}, "create", expect=bad)
+                with self.assertRaises(ValueError):
+                    self.store.remove("user", "u", "p", expect=bad)
+
     def test_expect_checks_the_current_version(self):
         store = self.store
         self.assertEqual(store.save("user", "u", "p", {"a": "1"}, "create", expect=NEW), 1)

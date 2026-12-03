@@ -299,6 +299,21 @@ class EngineTests(unittest.TestCase):
         self.assertEqual((result.status, result.error["code"]), ("stopped", "lost_lease"))
         self.assertNotIn("deliver", self.statuses(result.run_id))
 
+    def test_a_failed_memo_write_stops_the_node_before_it_moves(self):
+        moved = []
+
+        def move(ctx, args):
+            ctx.remember({"target": "x"})
+            moved.append(True)
+            return {"text": "t"}
+        catalog = dict(CATALOG)
+        catalog["llm.summarize@1"] = dataclasses.replace(CATALOG["llm.summarize@1"], run=move)
+        runner = self.runner(StubModel(), catalog)
+        self.store.node_memo = lambda *args, **kwargs: False
+        result = runner.run(start(TRIAGE, {"file": "inbox/m.txt"}))
+        self.assertEqual((result.status, result.error["code"]), ("stopped", "lost_lease"))
+        self.assertEqual(moved, [])
+
     def test_losing_the_lease_stops_the_run(self):
         runner = self.runner(StubModel())
         real = self.store.node_started

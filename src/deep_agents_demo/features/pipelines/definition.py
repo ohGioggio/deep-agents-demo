@@ -9,8 +9,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,47}")
-INPUT_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}\Z")
+INPUT_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 SCHEMA_VERSION = 1
 MAX_NODES = 50
 MAX_INPUTS = 20

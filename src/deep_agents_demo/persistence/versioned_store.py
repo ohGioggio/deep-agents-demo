@@ -181,6 +181,9 @@ class VersionedStore:
     def _add_version(self, scope, owner, name, files, action, removed, expect=None):
         """``files`` None (a removal) keeps the current files. The check and the write share one
         ``BEGIN IMMEDIATE`` transaction, so another connection or process cannot slip in between."""
+        if not (expect is None or expect == NEW and isinstance(expect, str)
+                or isinstance(expect, int) and not isinstance(expect, bool)):
+            raise ValueError(f"expect must be None, NEW or an int version, not {expect!r}")
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
         if not self.db.in_transaction:   # else join one the caller opened with its own writes
             self.db.execute("BEGIN IMMEDIATE")

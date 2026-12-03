@@ -26,6 +26,16 @@ def _base(**changes):
     return d
 
 
+class NameRegexTests(unittest.TestCase):
+    def test_name_patterns_are_anchored(self):
+        from deep_agents_demo.features.pipelines.definition import INPUT_NAME_RE, NAME_RE
+        self.assertIsNone(NAME_RE.match("ok name"))
+        self.assertIsNone(NAME_RE.match("ok\n"))
+        self.assertIsNone(INPUT_NAME_RE.match("ok name"))
+        self.assertIsNone(INPUT_NAME_RE.match("ok\n"))
+        self.assertTrue(NAME_RE.match("ok-name") and INPUT_NAME_RE.match("ok_name"))
+
+
 class DefinitionTests(unittest.TestCase):
     def test_triage_example_parses(self):
         d = parse_definition(TRIAGE)

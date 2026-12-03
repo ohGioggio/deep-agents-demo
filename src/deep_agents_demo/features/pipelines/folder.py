@@ -19,6 +19,9 @@ import uuid
 from pathlib import Path
 
 EXISTS = 17  # exit code of "this path is already there"
+IS_DIR = 20  # exit code of "this path is a folder"
+FAILED = 22  # exit code of "the source could not be removed"
+SAME = 21  # exit code of "the recorded target is the source's own link: the source is gone now"
 MAX_SUFFIX = 1000
 DRIVE = re.compile(r"^[A-Za-z]:")
 MODES = ("sandbox", "shared", "local")
@@ -173,11 +176,20 @@ class ChatFolder:
             elif self.exists(wanted):
                 return wanted
             raise FileNotFoundError(f"{rel} is not in the chat folder")
+        if recalled is not None:
+            recalled = self.safe(recalled)
         if self.mode == "local":
             source = self._host(rel)
             if source.is_dir():
                 from . import ops
                 raise ops.NodeFailed("not_a_file", f"{rel} is a folder, not a file")
+            if recalled is not None:  # a crash between the link and the unlink left both names
+                target = self._host(recalled)
+                plain = self.host_root / recalled  # _host resolves links: the name itself must be no link
+                if (target.is_file() and not plain.is_symlink() and not (self.host_root / rel).is_symlink()
+                        and os.path.samefile(source, target)):
+                    source.unlink()
+                    return recalled
             for candidate in self._noting(self._candidates(wanted), remember):
                 destination = self._host(candidate)
                 destination.parent.mkdir(parents=True, exist_ok=True)
@@ -193,6 +205,23 @@ class ChatFolder:
                     continue
                 source.unlink()
                 return candidate
+        quoted = shlex.quote(rel)
+        code, output = self._run(f"[ -d {quoted} ] && exit {IS_DIR}; exit 0")
+        if code == IS_DIR:
+            from . import ops
+            raise ops.NodeFailed("not_a_file", f"{rel} is a folder, not a file")
+        if recalled is not None:
+            target = shlex.quote(recalled)
+            code, output = self._run(
+                f"if [ -f {target} ] && [ ! -L {target} ] && [ ! -L {quoted} ] && [ {quoted} -ef {target} ]; "
+                f"then rm -f -- {quoted} || exit {FAILED}; exit {SAME}; fi; exit 0")
+            if code == FAILED:
+                from . import ops
+                first = next((line.strip() for line in output.splitlines() if line.strip()), "")
+                raise ops.NodeFailed("move_failed", f"{rel} could not be removed after the move "
+                                                    f"({first or 'exit code ' + str(code)})")
+            if code == SAME:
+                return recalled
         code, output = self._run(f"mkdir -p -- {shlex.quote(to_folder)}")
         if code != 0:
             raise OSError(f"{to_folder} could not be created ({output.strip()[:200] or 'exit code ' + str(code)})")

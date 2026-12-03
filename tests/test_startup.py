@@ -64,7 +64,8 @@ class StartupTests(unittest.TestCase):
         def run_store(*args, **kwargs):
             runs.append(real_runs(*args, **kwargs))
             return runs[-1]
-        with patch.object(resources_module, "VersionedStore", side_effect=store),                 patch.object(resources_module, "PipelineRunStore", side_effect=run_store), \
+        with patch.object(resources_module, "VersionedStore", side_effect=store), \
+                patch.object(resources_module, "PipelineRunStore", side_effect=run_store), \
                 patch.object(resources_module, "make_memory", side_effect=RuntimeError("qdrant locked")):
             with self.assertRaisesRegex(RuntimeError, "qdrant locked"):
                 Resources.open(self.settings)

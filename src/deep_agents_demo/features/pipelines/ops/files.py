@@ -12,7 +12,7 @@ from ..folder import PathError
 from . import NodeFailed, Op, register
 
 PIPELINE_TEXT_MAX = 200_000  # characters a node may read as text
-ATTACHMENT_ID = re.compile(r"a\d+")
+ATTACHMENT_ID = re.compile(r"^a\d+\Z")
 
 
 def _record(ctx, file) -> dict | None:
