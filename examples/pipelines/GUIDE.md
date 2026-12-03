@@ -889,7 +889,26 @@ and `finish` attaches the delivered file to the end of the path.
    node's input and output, which is where to look when a route surprises you.
 5. **Change it.** `/pipeline edit NAME --from FILE.json` saves a new revision after a diff.
 
-## 11. Writing one with an LLM
+## 11. Let the designer write it
+
+You don't have to write the JSON yourself. Describe the pipeline and the built-in designer
+agent writes it:
+
+```
+/pipeline create inbox-triage -- read a customer message, summarise it, classify it and file it
+/pipeline edit inbox-triage -- also deliver a report of the classification
+```
+
+The designer works in its own thread. It checks its pipeline against the same rules as
+`/pipeline check` and fixes what they report, submitting at most three times. You then see
+the usual preview (a diff for `edit`) and approve it before anything is saved. Ctrl+C stops
+the design and saves nothing. A design is one turn in `/runs`, so you can see its steps and
+tokens. If you have your own agent named `pipeline-designer`, rename it; the built-in one is
+the one `/pipeline create` uses.
+
+To use another LLM instead, see the next section.
+
+## 12. Writing one with an LLM
 
 [`PIPELINE-LLM.md`](PIPELINE-LLM.md) is one self-contained file you can paste, with your
 request, into ChatGPT, Claude or a local model. It tells the model to answer with one JSON

@@ -34,6 +34,8 @@ from deep_agents_demo.features.memory.service import (
 )
 from deep_agents_demo.features.memory.updates import MemoryDecider
 from deep_agents_demo.features.orchestration.feature import orchestration_feature
+from deep_agents_demo.features.pipelines.designer import INTERNAL_AGENTS
+from deep_agents_demo.features.pipelines.feature import pipelines_feature
 from deep_agents_demo.features.pipelines.folder import folder_for
 from deep_agents_demo.features.pipelines.ops import CATALOG, OpContext, capabilities
 from deep_agents_demo.features.pipelines.runner import PipelineRunner
@@ -177,7 +179,7 @@ def chat_folders(settings, setup, user: str) -> ChatFolders:
 
 
 def features(resources: Resources, user: str, skills=None, guardrails=None, agents=None, scope=None,
-             attachments=None):
+             attachments=None, pipelines=None):
     """The features this configuration turns on, in prompt order."""
     settings, setup = resources.settings, resources.sandbox
     yield catalog_feature()  # example tools, always available
@@ -209,6 +211,8 @@ def features(resources: Resources, user: str, skills=None, guardrails=None, agen
         yield chat_folder_feature(folder)  # names the chat's folder on every model call
     if attachments is not None:
         yield attachments_feature(attachments)  # attached files: how to read them, list_attachments
+    if pipelines is not None:
+        yield pipelines_feature(pipelines)  # the pipeline-designer's own tools
     if guardrails is not None:
         yield guardrails.feature()  # risky actions pause for the user
 
@@ -226,7 +230,8 @@ def build_runtime(resources: Resources, user: str, notify=None, chat: str = "def
     my_agents = agent_manager(resources, user)
     guardrails = Guardrails()
     attachments = attachments_service(resources, user, scope)
-    enabled = list(features(resources, user, skills, guardrails, my_agents, scope, attachments))
+    pipelines = PipelineService(resources.pipelines, user, capabilities=capabilities(settings))
+    enabled = list(features(resources, user, skills, guardrails, my_agents, scope, attachments, pipelines))
     registry = ToolRegistry(enabled)
     for problem in registry.problems(settings.disabled_tools):
         say(f"Warning: {problem}")
@@ -260,10 +265,12 @@ def build_runtime(resources: Resources, user: str, notify=None, chat: str = "def
         agent = build_agent(chat_model(settings), saver, backend, enabled,
                             max_parallel=settings.subagent_max_parallel,
                             newest_workers=newest_workers,
-                            newest_settled=my_agents.settled.get, **shared)
+                            newest_settled=my_agents.settled.get,
+                            internal=tuple(INTERNAL_AGENTS.values()), **shared)
         # Plan workers and reviewers: the same agents and limits, run by the chat loop.
         make = worker_factory(chat_model(settings), saver, backend, enabled,
-                              builtins=tuple(BUILTIN_AGENTS.values()), **shared)
+                              builtins=tuple(BUILTIN_AGENTS.values()),
+                              internal=tuple(INTERNAL_AGENTS.values()), **shared)
         return agent, agents, make
 
     agent, agents, make = make_agent()
@@ -285,7 +292,7 @@ def build_runtime(resources: Resources, user: str, notify=None, chat: str = "def
                       folders=chat_folders(settings, setup, user),
                       lookup_tools=frozenset(tool_name(tool) for f in enabled for tool in f.lookups)
                       - frozenset(settings.disabled_tools))
-    runtime.pipelines = PipelineService(resources.pipelines, user, capabilities=capabilities(settings))
+    runtime.pipelines = pipelines
     runtime.pipeline_runs = resources.pipeline_runs
     runtime.pipeline_runner = lambda sink: pipeline_runner(resources, runtime, user, sink)
     my_agents.refresh = runtime.refresh  # list_agents shows an agent approved in this message

@@ -139,6 +139,17 @@ def pipeline_executor(runtime, recorder, sink, interactive: bool, notify=None):
     return execute
 
 
+def pipeline_design_recorder(recorder):
+    """What /pipeline create and edit with ``--`` call: ``record(chat, text, name, work)`` runs ``work()`` (the
+    designer) as one recorded turn with a ``pipeline`` part, so /runs shows its steps and tokens. Ctrl+C
+    reaches ``work`` as a KeyboardInterrupt; the turn is saved as interrupted."""
+    def record(chat, text, name, work):
+        with recorder.turn(chat, text):
+            with recorder.scope("pipeline", name):
+                return work()
+    return record
+
+
 def command(*names, usage, summary):
     """Register a ChatSession method as a slash command: /name, any aliases, and its help line."""
     def register(method):
@@ -341,7 +352,7 @@ class ChatSession:
             self.room(names, question, room_format)
 
     @command("pipeline", usage="/pipeline list|show|create|edit|check|delete|run|runs|trace|resume|stop ...",
-             summary="your pipelines: manage, check, run and inspect them")
+             summary="your pipelines: write (create NAME -- DESCRIPTION), manage, run and inspect them")
     def pipeline_command(self, arg):
         if self.pipeline is None:
             self.say("Pipelines can't run here.")
@@ -560,7 +571,8 @@ def run_chat(settings: Settings, user: str, thread: str, prompt: str | None = No
                 from deep_agents_demo.ui.cli.pipeline_command import PipelineCommands, parse_pipeline_command
                 pipeline_commands = PipelineCommands(
                     runtime, session, interaction,
-                    execute=pipeline_executor(runtime, recorder, sink, prompt is None, notify))
+                    execute=pipeline_executor(runtime, recorder, sink, prompt is None, notify),
+                    record_design=pipeline_design_recorder(recorder), sink=sink)
 
                 def run_pipeline(arg):
                     parsed = parse_pipeline_command(arg)

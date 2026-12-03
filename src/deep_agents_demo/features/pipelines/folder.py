@@ -187,7 +187,8 @@ class ChatFolder:
                 target = self._host(recalled)
                 plain = self.host_root / recalled  # _host resolves links: the name itself must be no link
                 if (target.is_file() and not plain.is_symlink() and not (self.host_root / rel).is_symlink()
-                        and os.path.samefile(source, target)):
+                        and os.path.samefile(source, target)
+                        and os.path.realpath(source) != os.path.realpath(target)):  # not a folder alias
                     source.unlink()
                     return recalled
             for candidate in self._noting(self._candidates(wanted), remember):
@@ -213,7 +214,8 @@ class ChatFolder:
         if recalled is not None:
             target = shlex.quote(recalled)
             code, output = self._run(
-                f"if [ -f {target} ] && [ ! -L {target} ] && [ ! -L {quoted} ] && [ {quoted} -ef {target} ]; "
+                f"if [ -f {target} ] && [ ! -L {target} ] && [ ! -L {quoted} ] && [ {quoted} -ef {target} ] "
+                f"&& [ \"$(readlink -f -- {quoted})\" != \"$(readlink -f -- {target})\" ]; "
                 f"then rm -f -- {quoted} || exit {FAILED}; exit {SAME}; fi; exit 0")
             if code == FAILED:
                 from . import ops

@@ -152,6 +152,23 @@ class LocalFolderTests(unittest.TestCase):
         self.assertEqual(self.folder.move("inbox/m.txt", "billing", recalled="billing/m.txt"), "billing/m-2.txt")
         self.assertEqual((self.root / "billing" / "m.txt").read_text(), "other")
 
+    def test_local_rerun_through_a_symlinked_folder_keeps_the_only_copy(self):
+        (self.root / "a").mkdir()
+        (self.root / "a" / "x.txt").write_text("only")
+        try:
+            (self.root / "b").symlink_to(self.root / "a", target_is_directory=True)
+        except OSError:
+            self.skipTest("no symlinks here")
+        self.folder.move("a/x.txt", "b", recalled="b/x.txt")
+        self.assertEqual([p.read_text() for p in (self.root / "a").iterdir()], ["only"])
+
+    def test_local_rerun_with_a_hard_link_in_another_folder_still_recovers(self):
+        (self.root / "c").mkdir()
+        os.link(self.root / "inbox" / "m.txt", self.root / "c" / "m.txt")
+        self.assertEqual(self.folder.move("inbox/m.txt", "c", recalled="c/m.txt"), "c/m.txt")
+        self.assertFalse((self.root / "inbox" / "m.txt").exists())
+        self.assertEqual((self.root / "c" / "m.txt").read_text(), "one")
+
     def test_local_move_never_overwrites(self):
         (self.root / "billing").mkdir()
         (self.root / "billing" / "m.txt").write_text("old")
@@ -238,6 +255,34 @@ class RemoteFolderTests(unittest.TestCase):
             folder.move("inbox", "billing")
         self.assertEqual(caught.exception.code, "not_a_file")
         self.assertEqual(caught.exception.message, "inbox is a folder, not a file")
+
+    @unittest.skipUnless(shutil.which("sh"), "needs a POSIX sh")
+    def test_remote_rerun_through_a_symlinked_folder_keeps_the_file_and_a_real_leftover_is_cleaned(self):
+        class Shell:
+            def __init__(self, cwd):
+                self.cwd = cwd
+
+            def execute(self, command, timeout=None):
+                done = subprocess.run(["sh", "-c", command], cwd=self.cwd, capture_output=True, text=True)
+                return reply(done.returncode, done.stdout + done.stderr)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "a").mkdir()
+            (root / "a" / "x.txt").write_text("only")
+            try:
+                (root / "b").symlink_to(root / "a", target_is_directory=True)
+            except OSError:
+                self.skipTest("no symlinks here")
+            folder = ChatFolder(Shell(tmp), root.as_posix(), "sandbox")
+            folder.move("a/x.txt", "b", recalled="b/x.txt")
+            self.assertEqual([p.read_text() for p in (root / "a").iterdir()], ["only"])
+            (root / "c").mkdir()
+            (root / "a" / "y.txt").write_text("y")
+            os.link(root / "a" / "y.txt", root / "c" / "y.txt")
+            self.assertEqual(folder.move("a/y.txt", "c", recalled="c/y.txt"), "c/y.txt")
+            self.assertFalse((root / "a" / "y.txt").exists())
+            self.assertEqual((root / "c" / "y.txt").read_text(), "y")
 
     @unittest.skipUnless(shutil.which("sh"), "needs a POSIX sh")
     def test_remote_rerun_after_an_interrupted_move_drops_the_source(self):

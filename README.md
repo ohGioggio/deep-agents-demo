@@ -843,7 +843,9 @@ It works like an n8n workflow:
 | `/pipeline list` | your pipelines |
 | `/pipeline show NAME [--revision N] [--json]` | inputs, nodes and routes in reading order, or the JSON |
 | `/pipeline create NAME --from FILE.json` | import a file: preview, then approve to save |
+| `/pipeline create NAME -- DESCRIPTION` | the designer agent writes it from your description, checks it, then you preview and approve |
 | `/pipeline edit NAME --from FILE.json` | a new revision: diff, then approve |
+| `/pipeline edit NAME -- WHAT TO CHANGE` | the designer changes it: diff, then approve |
 | `/pipeline check --from FILE.json` | validate a file without saving it; unlike `create` it also checks what this chat can do (capabilities); problems print as `path: message (hint) [code]` |
 | `/pipeline delete NAME` | retire it (`[y/N]`); history is kept and the name stays taken |
 | `/pipeline run NAME [key=value ...]` | run it in this chat |
@@ -855,6 +857,8 @@ It works like an n8n workflow:
 A value in `key=value` is read as JSON when it is valid JSON (`n=3`, `l='["a"]'`), else
 as text. A `file` input takes an attachment id (`a2`) or a path in the chat folder
 (`inbox/mail.txt`). `--from` reads a UTF-8 JSON file of at most 1 MB on this machine.
+With `--` the built-in designer writes the JSON (at most three tries to pass the checks); Ctrl+C
+stops it and saves nothing, and `/runs` records the design as a turn.
 
 **Example: inbox triage** (the diagram above). It reads a customer message, summarises it,
 pulls keywords and classifies it in parallel, and routes it:
@@ -877,6 +881,17 @@ README has the results.
 Run 3f9a1c20: completed
   summary: ...
   report: triage-m.md v1 (see /files)
+```
+
+Or describe it and let the designer write it:
+
+```
+/pipeline create mail-triage -- read a message, classify it, file it and deliver a report
+Designing mail-triage...
+  round 1: fixing 2 problems
+  round 2: accepted
+(the preview; approve it with y)
+Saved mail-triage revision 1.
 ```
 
 **The format**, in short:

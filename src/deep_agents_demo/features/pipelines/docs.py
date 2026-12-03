@@ -233,6 +233,10 @@ def _render_op(op: Op, compact: bool = False) -> str:
     return "\n".join(out)
 
 
+def render_op(op_id: str, compact: bool = False) -> str:
+    return _render_op(CATALOG[op_id], compact)
+
+
 def render_ops(compact: bool = False) -> str:
     return "\n\n".join(_render_op(op, compact) for op in CATALOG.values())
 

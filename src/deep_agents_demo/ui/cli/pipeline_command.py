@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shlex
 import stat
@@ -9,6 +10,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from deep_agents_demo.features.pipelines.design_loop import DESIGNER, REFUSED_REPLACED, DesignRefused, design
 from deep_agents_demo.features.pipelines.definition import canonical_json, parse_definition
 from deep_agents_demo.features.pipelines.values import InputError, bind_inputs
 from deep_agents_demo.features.pipelines.service import format_diagnostic, format_ok
@@ -16,11 +18,13 @@ from deep_agents_demo.features.pipelines.view import describe
 from deep_agents_demo.persistence.versioned_store import RevisionConflict
 
 USAGE = ("/pipeline list | show NAME [--revision N] [--json] | create NAME --from FILE.json | "
-         "edit NAME --from FILE.json | check --from FILE.json | delete NAME | run NAME [key=value ...] | runs [NAME] | "
+         "create NAME -- DESCRIPTION | edit NAME --from FILE.json | edit NAME -- WHAT TO CHANGE | check --from FILE.json | delete NAME | run NAME [key=value ...] | runs [NAME] | "
          "trace RUN [NODE] | resume RUN | stop RUN\n"
          "In key=value a value is read as JSON when it is valid JSON (n=3, l='[\"a\"]'), else as text; "
          "to keep \"3\" as text write s='\"3\"'.")
-NEXT_RELEASE = "Writing a pipeline from a description comes in the next release; use --from FILE.json for now."
+NO_CANDIDATE = "The designer did not produce a valid pipeline:"
+NO_SUBMISSION = "The designer did not submit a pipeline; nothing saved."
+DESIGN_STOPPED = "Design stopped; nothing saved."
 MAX_FILE = 1_000_000
 MAX_DETAIL = 4000
 
@@ -53,16 +57,18 @@ def parse_values(words: list[str]) -> dict:
 
 def parse_pipeline_command(arg: str) -> PipelineCommand | str:
     usage = f"Usage: {USAGE}"
+    first = arg.split(None, 1)[0] if arg.strip() else ""
+    # create and edit: the description is kept exactly as typed, not shell-parsed
+    head, sep, tail = arg.partition(" -- ") if first in {"create", "edit"} else (arg, "", "")
+    description = tail.strip() if sep else ""
+    if sep and not description:
+        return usage
     try:
-        words = shlex.split(arg)
+        words = shlex.split(head)
     except ValueError as error:
         return f"{error}. {usage}"
-    description = ""
-    if "--" in words:
-        at = words.index("--")
-        description, words = " ".join(words[at + 1:]), words[:at]
-        if not description:
-            return usage
+    if description and "--from" in words:
+        return f"Use either --from FILE.json or -- DESCRIPTION, not both. {usage}"
     if not words:
         return usage
     sub, rest = words[0], words[1:]
@@ -117,10 +123,12 @@ def parse_pipeline_command(arg: str) -> PipelineCommand | str:
 
 
 class PipelineCommands:
-    def __init__(self, runtime, session, interaction=None, execute=None):
-        """``execute(chat, text, name, request) -> RunResult`` runs a pipeline (the REPL records it as a turn)."""
-        self.runtime, self.session = runtime, session
+    def __init__(self, runtime, session, interaction=None, execute=None, record_design=None, sink=None):
+        """``execute(chat, text, name, request) -> RunResult`` runs a pipeline (the REPL records it as a turn).
+        ``record_design(chat, text, name, work)`` calls ``work()`` for a design (the REPL records a turn)."""
+        self.runtime, self.session, self.sink = runtime, session, sink
         self.execute = execute or self._execute
+        self.record_design = record_design or (lambda chat, text, name, work: work())
         if interaction is None:
             from deep_agents_demo.ui.cli.prompts import CliInteraction
             interaction = CliInteraction()
@@ -184,11 +192,13 @@ class PipelineCommands:
         self._write(cmd, edit=True)
 
     def _write(self, cmd, *, edit: bool) -> None:
-        if not cmd.from_path:
-            self.say(NEXT_RELEASE)
-            return
         service = self.runtime.pipelines
-        candidate = service.prepare(cmd.name, self._read(cmd.from_path), edit=edit)
+        if cmd.from_path:
+            candidate = service.prepare(cmd.name, self._read(cmd.from_path), edit=edit)
+        else:
+            candidate = self._design(cmd, edit=edit)
+            if candidate is None:
+                return
         request = candidate.request
         if request.errors:
             self.say("This pipeline is not valid:\n" + "\n".join(f"  {line}" for line in request.errors))
@@ -207,6 +217,77 @@ class PipelineCommands:
             self.say(f"{cmd.name} changed since this preview (now revision {now}); run the edit again.")
             return
         self.say(f"Saved {cmd.name} revision {revision}.")
+
+    def _design(self, cmd, *, edit: bool):
+        """Run the designer for ``cmd``; the candidate, or None after saying why there is none."""
+        service, runtime = self.runtime.pipelines, self.runtime
+        if edit:
+            service.prepare(cmd.name, {}, edit=True)  # the readable refusal: unknown, deleted, bad name
+            revision, raw, retired = service.get(cmd.name)
+            if retired:
+                raise KeyError(f"{cmd.name} was deleted; its history is kept but it can't be edited")
+            base = (revision, raw)
+        else:  # a taken name is refused before any model call
+            base = None
+            service.prepare(cmd.name, {}, edit=False)
+        verb = "edit" if edit else "create"
+        text = f"/pipeline {verb} {cmd.name} -- {cmd.description}"
+
+        from deep_agents_demo.startup.runtime import newest_worker_factory
+        worker = newest_worker_factory(runtime)  # a waiting agent change is rebuilt in first
+        agents = runtime.agents
+        existing = agents.get(DESIGNER)
+        if existing is not None and existing.source != "built-in":  # refused before a turn is recorded
+            self.say(REFUSED_REPLACED)
+            return None
+        if worker is None:
+            self.say("The pipeline designer is not available here.")
+            return None
+
+        def work():
+            self.say(f"Designing {cmd.name}...")
+            return design(service, worker, chat_thread=self._thread(), name=cmd.name,
+                          request=cmd.description, base=base, agents=agents, sink=self.sink,
+                          on_round=self._round)
+        try:
+            result = self.record_design(self.session.current, text, f"design {cmd.name}", work)
+        except KeyboardInterrupt:
+            self.say(DESIGN_STOPPED)
+            return None
+        except DesignRefused as error:
+            self.say(str(error))
+            return None
+        except (KeyError, ValueError) as error:  # a name check after the design, as the rest of /pipeline
+            self.say(error.args[0] if isinstance(error, KeyError) and error.args else str(error))
+            return None
+        except Exception as error:  # a provider or model error: the chat goes on
+            logging.getLogger(__name__).exception("pipeline design failed")
+            reason = next((line.strip() for line in str(error).splitlines() if line.strip()), "")
+            self.say(f"The designer stopped: {(reason or type(error).__name__)[:200]}; nothing saved.")
+            return None
+        if result.candidate is None and result.rounds == 0:
+            self.say(NO_SUBMISSION)
+            return None
+        if result.candidate is None:
+            lines = [f"  {format_diagnostic(d)}" for d in result.diagnostics[-5:]]
+            self.say("\n".join([NO_CANDIDATE, *lines]))
+            return None
+        if result.note:
+            self.say(result.note)
+        return result.candidate
+
+    def _round(self, n: int, accepted: bool, problems) -> None:
+        if accepted:
+            self.say(f"  round {n}: accepted")
+        elif problems is None:
+            self.say(f"  round {n}: submission limit reached")
+        else:
+            k = len(problems)
+            self.say(f"  round {n}: fixing {k} problem{'s' if k != 1 else ''}")
+
+    def _thread(self) -> str:
+        from deep_agents_demo.persistence.chats import thread_id
+        return thread_id(self.runtime.chats.user, self.session.current)
 
     def _check(self, cmd) -> None:
         result = self.runtime.pipelines.check(self._read(cmd.from_path))

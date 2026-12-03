@@ -35,7 +35,7 @@ from deep_agents_demo.features.pipelines.service import PipelineService
 from deep_agents_demo.models.approvals import Decision
 from deep_agents_demo.persistence.versioned_store import PIPELINE_TABLES, VersionedStore
 from deep_agents_demo.ui.cli.pipeline_command import (
-    NEXT_RELEASE, PipelineCommand, PipelineCommands, parse_pipeline_command, parse_values)
+    PipelineCommand, PipelineCommands, parse_pipeline_command, parse_values)
 from deep_agents_demo.ui.cli.repl import ChatSession
 
 TRIAGE_PATH = Path(__file__).parent / "fixtures" / "pipelines" / "triage.json"
@@ -92,6 +92,27 @@ class CommandTests(unittest.TestCase):
             result = parse_pipeline_command(bad)
             self.assertIsInstance(result, str, bad)
             self.assertIn("/pipeline list", result)
+
+    def test_a_description_is_kept_as_typed(self):
+        for text in ["read the customer's message and file it", 'write "Urgent:" first', "two  spaces   kept",
+                     "  padded  "]:
+            with self.subTest(text=text):
+                self.assertEqual(parse_pipeline_command(f"create a -- {text}"),
+                                 PipelineCommand("create", "a", description=text.strip()))
+        self.assertEqual(parse_pipeline_command("edit a -- x -- y"),
+                         PipelineCommand("edit", "a", description="x -- y"))
+
+    def test_from_and_a_description_together_are_refused(self):
+        for text in ["create a --from f.json -- do it", "edit a --from f.json -- x"]:
+            result = parse_pipeline_command(text)
+            self.assertIsInstance(result, str, text)
+            self.assertIn("Use either --from FILE.json or -- DESCRIPTION, not both.", result)
+
+    def test_only_create_and_edit_split_at_a_dash_dash(self):
+        self.assertEqual(parse_pipeline_command('run x note="a -- b"'),
+                         PipelineCommand("run", "x", values={"note": "a -- b"}))
+        self.assertEqual(parse_pipeline_command("check --from 'my -- file.json'"),
+                         PipelineCommand("check", from_path="my -- file.json"))
 
     def test_check_parses(self):
         self.assertEqual(parse_pipeline_command("check --from x.json"),
@@ -171,9 +192,12 @@ class CommandTests(unittest.TestCase):
         self.assertIn("not valid", self.text())
         self.assertEqual(self.service.list(), [])
 
-    def test_create_with_description_says_next_release(self):
-        self.run_cmd("create a -- make me one")
-        self.assertEqual(self.out, [NEXT_RELEASE])
+    def test_the_description_forms_parse(self):
+        self.assertEqual(parse_pipeline_command("create a -- make me one"),
+                         PipelineCommand("create", "a", description="make me one"))
+        self.assertEqual(parse_pipeline_command("edit a -- add a step"),
+                         PipelineCommand("edit", "a", description="add a step"))
+        self.assertIn("create NAME -- DESCRIPTION", parse_pipeline_command("create"))
 
     def test_from_file_too_large_or_not_utf8(self):
         big = Path(self.tmp.name) / "big.json"

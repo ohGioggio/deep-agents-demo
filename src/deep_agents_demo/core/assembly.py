@@ -237,7 +237,7 @@ def _assemble(model, features, *, skills_prefix, disabled_tools, agents, model_f
 
 def build_agent(model, checkpointer, backend, features=(), *, skills_prefix="", disabled_tools=(),
                 agents=(), model_for=None, max_calls=25, max_parallel=3, newest_workers=None,
-                newest_settled=None):
+                newest_settled=None, internal=()):
     """Assemble a deep agent from features.
 
     ``backend`` is where the file tools act (local files or a sandbox);
@@ -255,14 +255,20 @@ def build_agent(model, checkpointer, backend, features=(), *, skills_prefix="", 
     ``newest_settled(call_id)`` says whether a tool call that creates an agent saved it (True), did not
     (False) or still runs (None); a ``task`` waiting for an agent made in the same reply stops once
     every creating call has settled (None: it waits out the full time).
+    ``internal`` are built-in agents that only code runs (not ``task``): they are assembled so their
+    specialist tools resolve, then left out of the subagents; one of ``agents`` with the same name wins.
     """
+    named = {agent.name for agent in agents}
+    hidden = [agent for agent in internal if agent.name not in named]
     a = _assemble(model, features, skills_prefix=skills_prefix, disabled_tools=disabled_tools,
-                  agents=agents, model_for=model_for, max_calls=max_calls)
+                  agents=[*agents, *hidden], model_for=model_for, max_calls=max_calls)
+    hidden_names = {agent.name for agent in hidden}
+    subagents = [spec for spec in a.subagents if spec["name"] not in hidden_names]
     return create_deep_agent(
         model=model,
         tools=a.tools,
         system_prompt=system_prompt(a.features, has_researcher=any(
-            spec["name"] == "researcher" for spec in a.subagents)),
+            spec["name"] == "researcher" for spec in subagents)),
         backend=backend,
         # None, not []: any list (even empty) adds Deep Agents' file-memory middleware,
         # whose prompt tells the agent to save memories to files, competing with Mem0.
@@ -273,10 +279,10 @@ def build_agent(model, checkpointer, backend, features=(), *, skills_prefix="", 
         interrupt_on=a.interrupt_on or None,
         middleware=[TodoListMiddleware(), *(m for f in a.features for m in f.middleware),
                     ToolAccess(*a.access), TaskLimiter(max_parallel),
-                    *([NewAgentDelegation({spec["name"] for spec in a.subagents}, newest_workers,
+                    *([NewAgentDelegation({spec["name"] for spec in subagents}, newest_workers,
                                           newest_settled)]
                       if newest_workers is not None else [])],
-        subagents=a.subagents,
+        subagents=subagents,
         checkpointer=checkpointer,
         # Deep Agents supplies summarization and large-output offloading.
         # Do not add a second summarizer just to demonstrate context management.
@@ -284,15 +290,20 @@ def build_agent(model, checkpointer, backend, features=(), *, skills_prefix="", 
 
 
 def worker_factory(model, checkpointer, backend, features=(), *, skills_prefix="", disabled_tools=(),
-                   agents=(), model_for=None, max_calls=25, builtins=()):
+                   agents=(), model_for=None, max_calls=25, builtins=(), internal=()):
     """``make(name, extra_middleware=(), backend=None)``: one agent as a standalone graph, for runners
     on the chat loop's thread (plan workers and reviewers). It gets exactly what the
     same agent gets as a subagent: its tools and limits, DISABLED_TOOLS, skill gates,
     the call cap, the deny rules and the main agent's approvals. Returns None for an
     unknown name. ``backend=`` rebinds the file and execute tools only; feature tools follow the
     live scope. ``builtins`` (the composition root passes the reviewer and the
-    moderator) come first; ``agents`` with the same name replace them."""
+    moderator) come first; ``agents`` with the same name replace them. ``internal`` agents (the
+    pipeline-designer) can be built with ``make(name)`` by the code that owns them, but are left
+    out of ``make.names`` and ``make.read_only``: ``task``, plans, rooms and swarms never find
+    them. An agent of ``agents`` with the same name replaces one."""
     by_name = {**{agent.name: agent for agent in builtins}, **{agent.name: agent for agent in agents}}
+    hidden = {agent.name for agent in internal if agent.name not in by_name}
+    by_name.update({agent.name: agent for agent in internal if agent.name in hidden})
     a = _assemble(model, features, skills_prefix=skills_prefix, disabled_tools=disabled_tools,
                   agents=list(by_name.values()), model_for=model_for, max_calls=max_calls)
     specs = {spec["name"]: spec for spec in a.subagents}
@@ -318,10 +329,10 @@ def worker_factory(model, checkpointer, backend, features=(), *, skills_prefix="
         return create_agent(model=spec["model"], tools=spec.get("tools", shared_tools),
                             system_prompt=spec["system_prompt"], middleware=middleware,
                             checkpointer=checkpointer)
-    make.names = frozenset(specs)  # check a name without building its agent
+    make.names = frozenset(specs) - hidden  # check a name without building its agent
     # The agents that only read: a definition marked read-only, or one whose listed tools are all
     # read-only. The default general-purpose and researcher have no definition, so they are not.
     read_only = {agent.name for agent in by_name.values()
                  if agent.read_only or (agent.tools is not None and set(agent.tools) <= set(READ_ONLY))}
-    make.read_only = frozenset(name for name in specs if name in read_only)
+    make.read_only = frozenset(name for name in specs if name in read_only and name not in hidden)
     return make

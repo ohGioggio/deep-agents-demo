@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import difflib
 import json
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 from deep_agents_demo.models.approvals import ApprovalRequest
@@ -36,6 +38,18 @@ class Candidate:
     request: ApprovalRequest | None = None
 
 
+@dataclass
+class DesignHolder:
+    """What the designer agent hands back for one design: the last accepted definition (None when
+    the last submission was refused or there is none yet), that refusal's diagnostics, and how many
+    submissions were made."""
+    candidate: dict | None = None
+    diagnostics: list = field(default_factory=list)
+    submissions: int = 0
+    on_submit: object = None  # optional (n, accepted, problems) called after each submission, under the lock
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+
+
 def format_diagnostic(d: Diagnostic) -> str:
     """`path: message (hint) [code]`; the code is what the guide's error table is keyed by."""
     text = f"{d.path or '$'}: {d.message}"
@@ -56,6 +70,26 @@ def format_ok(result: CheckResult) -> str:
 class PipelineService:
     def __init__(self, store: VersionedStore, user: str, capabilities: frozenset[str] | None = None):
         self.store, self.user, self.capabilities = store, user, capabilities
+        self._designs: dict[str, DesignHolder] = {}  # thread id -> the design in progress there
+        self._designs_lock = threading.Lock()
+
+    @contextmanager
+    def open_design(self, thread_id: str):
+        """A holder for the designer agent running on ``thread_id``; removed on exit."""
+        holder = DesignHolder()
+        with self._designs_lock:
+            if thread_id in self._designs:
+                raise ValueError(f"a pipeline is already being designed in {thread_id}")
+            self._designs[thread_id] = holder
+        try:
+            yield holder
+        finally:
+            with self._designs_lock:
+                self._designs.pop(thread_id, None)
+
+    def design_holder(self, thread_id) -> DesignHolder | None:
+        with self._designs_lock:
+            return self._designs.get(thread_id)
 
     def check(self, source: dict | str, capabilities: frozenset[str] | None = None) -> CheckResult:
         """Validate a definition against the current capabilities and count what it does. Saves nothing."""
