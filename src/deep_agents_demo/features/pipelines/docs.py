@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 import re
 import sys
+from functools import lru_cache
+from importlib.resources import files
 from pathlib import Path
 
 from .ops import CATALOG, Op
@@ -292,6 +294,27 @@ _BLOCKS = {"ops": render_ops, "switch": render_switch, "errors": render_errors,
            "errors-compact": lambda: render_errors(True)}
 
 
+def _fill(text: str, required: tuple[str, ...] = ()) -> str:
+    """Render every generated block into LF ``text``; a block in ``required`` that is missing is an error."""
+    for name, render in _BLOCKS.items():
+        pattern = re.compile(rf"(<!-- generated:{name} -->)[ \t]*\n?.*?\n?(<!-- /generated:{name} -->)", re.S)
+        body = render()
+        text, count = pattern.subn(lambda m: f"{m.group(1)}\n{body}\n{m.group(2)}", text)
+        if count == 0 and name in required:
+            raise ValueError(f"the block generated:{name} could not be refreshed")
+    return text
+
+
+@lru_cache(maxsize=1)
+def llm_guide() -> str:
+    """The instructions for an LLM that writes pipelines: the packaged template with the compact blocks filled.
+
+    One source for ``examples/pipelines/PIPELINE-LLM.md`` and the pipeline-designer agent's prompt.
+    """
+    template = files("deep_agents_demo.features.pipelines").joinpath("llm_guide.md").read_text(encoding="utf-8")
+    return _fill(template.replace("\r\n", "\n"), REQUIRED["PIPELINE-LLM.md"])
+
+
 def refresh(path: Path, required: tuple[str, ...] = REQUIRED["GUIDE.md"]) -> bool:
     """Rewrite the generated blocks of ``path``; True when the file changed.
 
@@ -311,12 +334,7 @@ def refresh(path: Path, required: tuple[str, ...] = REQUIRED["GUIDE.md"]) -> boo
         if text.index(f"<!-- generated:{name} -->") > text.index(f"<!-- /generated:{name} -->"):
             raise ValueError(f"{path.name}: the markers of generated:{name} are in the wrong order")
     before = text
-    for name, render in _BLOCKS.items():
-        pattern = re.compile(rf"(<!-- generated:{name} -->)[ \t]*\n?.*?\n?(<!-- /generated:{name} -->)", re.S)
-        body = render()
-        text, count = pattern.subn(lambda m: f"{m.group(1)}\n{body}\n{m.group(2)}", text)
-        if count == 0 and name in required:
-            raise ValueError(f"{path.name}: the block generated:{name} could not be refreshed")
+    text = _fill(text, required)
     if text == before:
         return False
     out = text.replace("\n", "\r\n") if crlf else text
@@ -325,11 +343,26 @@ def refresh(path: Path, required: tuple[str, ...] = REQUIRED["GUIDE.md"]) -> boo
     return True
 
 
+def write_llm_guide(path: Path) -> bool:
+    """Write ``llm_guide()`` to ``path``, keeping the file's line-ending style; True when it changed."""
+    path = Path(path)
+    old = path.read_bytes() if path.exists() else b""
+    text = llm_guide()
+    new = (text.replace("\n", "\r\n") if b"\r\n" in old else text).encode("utf-8")
+    if new == old:
+        return False
+    path.write_bytes(new)
+    return True
+
+
 def main() -> None:
     changed = []
     for name in FILES:
         path = EXAMPLES / name
-        if refresh(path, REQUIRED[name]):
+        if name == "PIPELINE-LLM.md":
+            if write_llm_guide(path):
+                changed.append(name)
+        elif refresh(path, REQUIRED[name]):
             changed.append(name)
     sys.stdout.write(("updated: " + ", ".join(changed) if changed else "nothing changed") + "\n")
 

@@ -142,5 +142,28 @@ class DocsTest(unittest.TestCase):
                 self.assertFalse(docs.refresh(copy, required=docs.REQUIRED[f.name]), f"{f.name} is stale; run: {COMMAND}")
 
 
+class LlmGuideTests(unittest.TestCase):
+    def test_guide_matches_committed_file(self):
+        committed = (docs.EXAMPLES / "PIPELINE-LLM.md").read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+        self.assertEqual(docs.llm_guide().replace("\r\n", "\n"), committed, f"stale; run: {COMMAND}")
+
+    def test_guide_has_every_op(self):
+        text = docs.llm_guide()
+        for op_id in CATALOG:
+            self.assertIn(f"### {op_id}", text)
+        self.assertIn("### switch", text)
+
+    def test_guide_found_from_another_directory(self):
+        import os
+        old = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmp:
+            os.chdir(tmp)
+            try:
+                docs.llm_guide.cache_clear()
+                self.assertIn("### switch", docs.llm_guide())
+            finally:
+                os.chdir(old)
+
+
 if __name__ == "__main__":
     unittest.main()
