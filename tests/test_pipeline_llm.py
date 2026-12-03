@@ -63,6 +63,58 @@ class SummarizeTests(unittest.TestCase):
         self.assertEqual(run("llm.summarize@1", {"text": "t"}, model), {"text": "ok"})
 
 
+class CutOffTests(unittest.TestCase):
+    def classify(self, *replies):
+        model = ScriptedModel(replies)
+        return model, run("llm.classify@1", {"text": "t", "labels": {"urgency": ["high", "low"]}}, model)
+
+    def good(self, reason="fine"):
+        return {"urgency": "low", "confidence": 0.5, "reason": reason}
+
+    def test_cut_reason_is_retried(self):
+        model, out = self.classify(self.good("unspecified prior matter ("), self.good())
+        self.assertEqual(out["reason"], "fine")
+        self.assertEqual(len(model.calls), 2)
+        self.assertIn("$.reason looks cut off", text_of(model.calls[1][1]))
+
+    def test_cut_draft_body_is_retried(self):
+        model = ScriptedModel([{"text": 'Thanks, [Your name]"}'}, {"text": "Thanks."}])
+        out = run("llm.write@1", {"instructions": "go", "context": {}}, model)
+        self.assertEqual(out, {"text": "Thanks."})
+        self.assertEqual(len(model.calls), 2)
+
+    def test_normal_text_is_not_flagged(self):
+        for text in ("(see below)", "Costs (EUR) are fine.", 'He said "yes".'):
+            model = ScriptedModel([{"text": text}])
+            self.assertEqual(run("llm.write@1", {"instructions": "go", "context": {}}, model), {"text": text})
+            self.assertEqual(len(model.calls), 1)
+
+    def test_nested_value_is_checked(self):
+        self.assertIn("$.a[1].b", llm._damaged({"a": [{"b": "ok"}, {"b": "x ("}]}))
+        self.assertIsNone(llm._damaged({"a": [1, None, True]}))
+
+    def test_balanced_quotes_are_not_flagged(self):
+        for text in ('{"a": "b"}', '["a","b"]', 'He said "ok",', 'say "hi"}'):
+            self.assertIsNone(llm._damaged({"t": text}), text)
+
+    def test_observed_cuts_and_other_endings(self):
+        for text in ('unspecified prior matter (', 'Thanks, [Your name]"}', 'see the list [', 'object {',
+                     'a b"]', 'x y"}]', 'x y"]}', 'x y",', 'cut off (' + chr(10), 'cut off ( '):
+            self.assertIsNotNone(llm._damaged({"t": text}), text)
+
+    def test_single_token_is_not_flagged(self):
+        self.assertIsNone(llm._damaged({"keywords": ["f(", "arr[", "{"]}))
+
+    def test_cut_in_list_of_objects_names_path(self):
+        msg = llm._damaged({"items": [{"body": "fine"}, {"body": "went wrong ("}]})
+        self.assertIn("$.items[1].body", msg)
+
+    def test_cut_twice_fails(self):
+        with self.assertRaises(NodeFailed) as cm:
+            self.classify(self.good("a ("), self.good('b",'))
+        self.assertEqual(cm.exception.code, "invalid_output")
+
+
 class ExtractTests(unittest.TestCase):
     def test_extract_invalid_then_valid(self):
         model = ScriptedModel([{}, {"keywords": ["a"]}])

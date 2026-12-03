@@ -43,6 +43,34 @@ def _problems(schema: dict, value: Any) -> list[str]:
     return errors
 
 
+_OPENERS = ("(", "[", "{")
+_LEFTOVERS = ('"}', '"]', '"}]', '"]}', '",')
+
+
+def _damaged(value: Any, path: str = "$") -> str | None:
+    """A message for the first string that looks cut off (an unescaped quote ended it early), else None."""
+    if isinstance(value, str):
+        tail = value.rstrip()
+        ends = list(_OPENERS) if " " in tail else []  # a single token like "f(" is not cut-off prose
+        if tail.count('"') % 2:  # an unescaped quote cut the value: the quotes no longer pair up
+            ends += _LEFTOVERS
+        for end in ends:
+            if tail.endswith(end):
+                return (f"field {path} looks cut off (ends with {end!r}); return the full value, "
+                        "escaping quotes inside strings")
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            found = _damaged(v, f"{path}.{k}")
+            if found:
+                return found
+    elif isinstance(value, list):
+        for i, v in enumerate(value):
+            found = _damaged(v, f"{path}[{i}]")
+            if found:
+                return found
+    return None
+
+
 def _ask(ctx, schema: dict, task: str, text: str | None = None, label: str = "The document:") -> dict:
     """One structured call, checked; one retry with the errors; then NodeFailed."""
     clean = {k: v for k, v in schema.items() if k != "_confidence"}
@@ -67,6 +95,9 @@ def _ask(ctx, schema: dict, task: str, text: str | None = None, label: str = "Th
             value = raw.model_dump() if isinstance(raw, BaseModel) else raw
             value = _prune(clean, value)
             errors = _problems(schema, value)
+            if not errors:
+                cut = _damaged(value)
+                errors = [cut] if cut else []
             if not errors:
                 return value
             reply = json.dumps(value, ensure_ascii=False, default=str)
