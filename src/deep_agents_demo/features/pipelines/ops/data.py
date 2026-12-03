@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import re
+import string
 from typing import Any
 
 from ..conditions import evaluate
@@ -29,11 +31,48 @@ def _merge(ctx, args: dict) -> dict:
     return dict(args["values"])
 
 
-def _cell(v: Any) -> str:
+_ENTITY = re.compile(r"&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);")
+_LIST_NUMBER = re.compile(r"[0-9]+[.)]")
+_NBSP = " "
+
+
+def _lines(text: str) -> list[str]:
+    """The lines of a text: `\r\n` and a lone `\r` are line breaks (a lone one would escape the quote), and
+    NUL becomes U+FFFD, as a Markdown parser reads it."""
+    return text.replace("\r\n", "\n").replace("\r", "\n").replace("\0", "\ufffd").split("\n")
+
+
+def _escape(text: str, line_start: bool = False) -> str:
+    """One line of model text that Markdown shows as written: only what Markdown would act on is escaped.
+    `line_start` also escapes the first character, where every block construct (heading, list, quote, rule,
+    fence, table, ...) begins, and the `.` or `)` of a leading number."""
+    out = []
+    for i, c in enumerate(text):
+        if c in "\\`*[<~":
+            out.append("\\" + c)
+        elif c == "_":
+            inside_word = 0 < i < len(text) - 1 and text[i - 1].isalnum() and text[i + 1].isalnum()
+            out.append(c if inside_word else "\\_")
+        elif c == "&":
+            out.append("\\&" if _ENTITY.match(text, i) else c)
+        else:
+            out.append(c)
+    if line_start and text:
+        if text[0] in string.punctuation and not out[0].startswith("\\"):
+            out[0] = "\\" + text[0]
+        number = _LIST_NUMBER.match(text)
+        if number:
+            out[number.end() - 1] = "\\" + text[number.end() - 1]
+    return "".join(out)
+
+
+def _cell(v: Any, line_start: bool = False) -> str:
+    """A table cell, or one list item: the text on one line, escaped, with `|` kept from ending the cell."""
     if v is None:
         return "—"
     text = json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else str(v)
-    return text.replace("|", "\\|").replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
+    one_line = " ".join(_lines(text))
+    return _escape(one_line, line_start).replace("|", "\\|")
 
 
 def _table(header: list[str], rows: list[list[str]]) -> str:
@@ -42,18 +81,83 @@ def _table(header: list[str], rows: list[list[str]]) -> str:
     return "\n".join(lines)
 
 
+def _cell_text(v: Any) -> str:
+    return "—" if v is None else str(v)
+
+
+def _short(v: Any) -> bool:
+    """True for a scalar of at most 120 characters on one line."""
+    text = _cell_text(v)
+    return not isinstance(v, (dict, list)) and len(text) <= 120 and "\n" not in text and "\r" not in text
+
+
+def _simple(value: dict) -> bool:
+    return all(_short(v) for v in value.values())
+
+
+def _literal(line: str) -> str:
+    """One line of a quote: escaped from its first visible character, indentation as no-break spaces so it
+    can't start a code block."""
+    body = line.lstrip(" \t")
+    indent = line[:len(line) - len(body)].replace("\t", "    ")
+    return _NBSP * len(indent) + _escape(body, line_start=True)
+
+
+def _quote(text: str) -> str:
+    """Model text as a block quote of literal lines: a line break stays one (a trailing backslash is a hard
+    break, only before a non-blank line) and a blank line stays a paragraph break inside the one quote."""
+    lines = _lines(text)
+    out = []
+    for i, line in enumerate(lines):
+        if not line.strip():
+            out.append(">")
+            continue
+        hard = i + 1 < len(lines) and lines[i + 1].strip()
+        out.append("> " + _literal(line) + ("\\" if hard else ""))
+    return "\n".join(out)
+
+
+def _fenced_json(v: Any) -> str:
+    body = json.dumps(v, ensure_ascii=False, indent=2)
+    runs = re.findall(r"`+", body)
+    fence = "`" * max(3, max(map(len, runs), default=0) + 1)
+    return f"{fence}json\n{body}\n{fence}"
+
+
+def _key(k: Any) -> str:
+    """A field name on one bold line; never empty (`****` is a thematic break)."""
+    name = " ".join(str(k).splitlines()).strip()
+    return _escape(name) if name else "(no name)"
+
+
+def _fields(value: dict) -> str:
+    """Each field as a bold key line, then its text with the line breaks kept."""
+    def text(v: Any) -> str:
+        return _fenced_json(v) if isinstance(v, (dict, list)) else _quote(_cell_text(v))
+    return "\n\n".join(f"**{_key(k)}**\n\n{text(v)}" for k, v in value.items())
+
+
 def _block(value: Any) -> str:
     if isinstance(value, dict):
-        return _table(["Field", "Value"], [[_cell(k), _cell(v)] for k, v in value.items()])
+        short = {k: v for k, v in value.items() if _short(v)}
+        long = {k: v for k, v in value.items() if not _short(v)}
+        parts = []
+        if short or not long:
+            parts.append(_table(["Field", "Value"], [[_cell(k), _cell(v)] for k, v in short.items()]))
+        if long:
+            parts.append(_fields(long))
+        return "\n\n".join(parts)
     if isinstance(value, list):
         if not value:
             return "(none)"
         if all(isinstance(v, dict) for v in value):
+            if not all(_simple(r) for r in value):
+                return "\n\n---\n\n".join(_fields(r) for r in value)
             cols: list[str] = []
             for row in value:
                 cols += [k for k in row if k not in cols]
             return _table([_cell(c) for c in cols], [[_cell(r.get(c)) for c in cols] for r in value])
-        return "\n".join(f"- {_cell(v)}" for v in value)
+        return "\n".join("- " + _cell(v, line_start=True) for v in value)
     return "—" if value is None else str(value)
 
 
@@ -92,7 +196,7 @@ register(Op(
 ))
 register(Op(
     id="report.render@1",
-    description="Render sections as Markdown (string: paragraph, list: bullets or table, object: table) or JSON.",
+    description="Render sections as Markdown (string: paragraph, list: bullets or table, object: a table of the short fields, then the long or multi-line ones as quoted paragraphs) or JSON.",
     kind="local",
     args={"format": {"type": "string", "enum": ["markdown", "json"], "required": True},
           "title": {"type": "string", "required": True},

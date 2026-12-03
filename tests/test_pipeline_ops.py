@@ -24,10 +24,25 @@ class OpsTest(unittest.TestCase):
                          "| category | billing |\n| urgency | — |\n\n## R\n\n| a | b |\n|---|---|\n| 1 | 2 |\n")
         self.assertEqual(out["format"], "markdown")
 
-    def test_render_escapes_pipes_and_newlines_in_cells(self):
+    def test_render_escapes_pipes_in_cells(self):
         out = CATALOG["report.render@1"].run(ctx, {"format": "markdown", "title": "T", "sections": [
-            {"heading": "C", "value": {"k": "x|y\nz"}}]})
-        self.assertIn("| k | x\\|y z |", out["content"])
+            {"heading": "C", "value": {"k": "x|y"}}]})
+        self.assertIn(r"| k | x\|y |", out["content"])
+
+    def test_render_nested_value_is_a_fenced_json_block(self):
+        out = CATALOG["report.render@1"].run(ctx, {"format": "markdown", "title": "T", "sections": [
+            {"heading": "D", "value": {"a": {"x": "```"}, "b": "line1\nline2"}}]})
+        self.assertIn("**a**\n\n````json\n{\n  \"x\": \"```\"\n}\n````", out["content"])
+
+    def test_render_long_or_multi_line_objects_are_not_tables(self):
+        for value in ({"a": "x" * 121}, {"a": "x\ny"}, [{"s": "one", "b": "a\nb"},{"s": "two", "b": "c"}]):
+            out = CATALOG["report.render@1"].run(ctx, {"format": "markdown", "title": "T", "sections": [
+                {"heading": "D", "value": value}]})
+            self.assertNotIn("| ", out["content"])
+            self.assertIn("**a**" if isinstance(value, dict) else "**s**", out["content"])
+        out = CATALOG["report.render@1"].run(ctx, {"format": "markdown", "title": "T", "sections": [
+            {"heading": "D", "value": {"a": "x" * 120}}]})
+        self.assertIn("| a | " + "x" * 120 + " |", out["content"])
 
     def test_render_json(self):
         out = CATALOG["report.render@1"].run(ctx, {"format": "json", "title": "T", "sections": [
