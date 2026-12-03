@@ -4,6 +4,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from langchain_core.messages import AIMessage
@@ -126,6 +127,16 @@ class DesignCliTests(unittest.TestCase):
         self.assertRegex(text, r"round 1: fixing \d+ problems?")
         self.assertIn("round 2: accepted", text)
         self.assertLess(text.index("round 1: fixing"), text.index("round 2: accepted"))
+
+    def test_the_round_lines_go_to_the_sink_as_notices_in_order(self):
+        from deep_agents_demo.models.events import NoticeEvent
+        from deep_agents_demo.ui.cli.pipeline_command import PipelineCommands
+        events = []
+        commands = PipelineCommands(None, None, interaction=object(), sink=SimpleNamespace(emit=events.append))
+        commands._round(1, False, ["a", "b"])
+        commands._round(2, True, [])
+        self.assertEqual([type(e) for e in events], [NoticeEvent, NoticeEvent])
+        self.assertEqual([e.text for e in events], ["  round 1: fixing 2 problems", "  round 2: accepted"])
 
     def test_the_limit_is_shown(self):
         text = self.session(["/pipeline create triage -- triage my mail"],

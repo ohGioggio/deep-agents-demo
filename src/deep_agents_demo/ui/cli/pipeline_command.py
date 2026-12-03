@@ -15,6 +15,7 @@ from deep_agents_demo.features.pipelines.definition import canonical_json, parse
 from deep_agents_demo.features.pipelines.values import InputError, bind_inputs
 from deep_agents_demo.features.pipelines.service import format_diagnostic, format_ok
 from deep_agents_demo.features.pipelines.view import describe
+from deep_agents_demo.models.events import NoticeEvent
 from deep_agents_demo.persistence.versioned_store import RevisionConflict
 
 USAGE = ("/pipeline list | show NAME [--revision N] [--json] | create NAME --from FILE.json | "
@@ -278,12 +279,16 @@ class PipelineCommands:
 
     def _round(self, n: int, accepted: bool, problems) -> None:
         if accepted:
-            self.say(f"  round {n}: accepted")
+            line = f"  round {n}: accepted"
         elif problems is None:
-            self.say(f"  round {n}: submission limit reached")
+            line = f"  round {n}: submission limit reached"
         else:
             k = len(problems)
-            self.say(f"  round {n}: fixing {k} problem{'s' if k != 1 else ''}")
+            line = f"  round {n}: fixing {k} problem{'s' if k != 1 else ''}"
+        if self.sink is None:
+            self.say(line)
+        else:  # from the tool thread: the sink serialises, a bare print would interleave
+            self.sink.emit(NoticeEvent(line))
 
     def _thread(self) -> str:
         from deep_agents_demo.persistence.chats import thread_id
