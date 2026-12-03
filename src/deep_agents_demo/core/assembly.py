@@ -229,6 +229,14 @@ def _assemble(model, features, *, skills_prefix, disabled_tools, agents, model_f
     permissions = [FilesystemPermission(operations=["write"], mode="deny",
                                         paths=[*(f"{source}**" for source in skill_sources),
                                                f"{skills_prefix}/agents/**"])]
+    if skills_prefix:
+        # With a sandbox, this prefix is the host workspace; a misplaced write there can
+        # succeed and be reported as done. Rules are first-match, so the memory file's
+        # folder is allowed before everything else under the prefix is denied.
+        permissions += [
+            FilesystemPermission(operations=["write"], mode="allow",
+                                 paths=[f"{skills_prefix}/memories/**"]),
+            FilesystemPermission(operations=["write"], mode="deny", paths=[f"{skills_prefix}/**"])]
     main_features = tuple(replace(f, prompt="") if f.only_for else f for f in features)
     return _Assembly(_without_prompts_for_off_tools(main_features, off), registry, off, skill_sources,
                      interrupt_on, tools, memory_sources, access, permissions, [*subagents, *own],

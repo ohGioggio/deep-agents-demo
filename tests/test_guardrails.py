@@ -219,6 +219,50 @@ class EndToEndTests(unittest.TestCase):
         self.assertFalse((tmp / "skills" / "evil").exists())
         self.assertEqual((tmp / "skills" / "seeded" / "SKILL.md").read_text(), "Original")
 
+    def _workspace_run(self, prefix, calls, backend_kind="sandbox"):
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / "memories").mkdir()
+        (tmp / "memories" / "AGENTS.md").write_text("Original")
+        (tmp / "skills").mkdir()
+        if prefix:
+            backend = CompositeBackend(default=FakeSandbox(), routes={
+                "/instructions/": FilesystemBackend(root_dir=str(tmp), virtual_mode=True)})
+        else:
+            backend = FilesystemBackend(root_dir=str(tmp), virtual_mode=True)
+        model = Model(responses=[*(call(n, a, f"c{i}") for i, (n, a) in enumerate(calls)),
+                                 AIMessage(content="done")])
+        agent = build_agent(model, InMemorySaver(), backend, [], skills_prefix=prefix)
+        out = agent.invoke({"messages": [{"role": "user", "content": "x"}]},
+                           {"configurable": {"thread_id": "t"}})
+        return tmp, [str(m.content) for m in out["messages"] if m.type == "tool"]
+
+    def test_the_local_workspace_is_read_only_except_memories_with_a_sandbox(self):
+        tmp, results = self._workspace_run("/instructions", [
+            ("write_file", {"file_path": "/instructions/inbox/x.txt", "content": "x"}),
+            ("edit_file", {"file_path": "/instructions/memories/AGENTS.md",
+                           "old_string": "Original", "new_string": "Edited"}),
+            ("write_file", {"file_path": "/instructions/memories/new.md", "content": "n"}),
+            ("write_file", {"file_path": "/instructions/agents/a.md", "content": "x"}),
+            ("write_file", {"file_path": "/instructions/skills/evil/SKILL.md", "content": "x"}),
+            ("edit_file", {"file_path": "/instructions/uploads/u.txt",
+                           "old_string": "a", "new_string": "b"})])
+        self.assertIn("permission denied", results[0])
+        self.assertNotIn("permission denied", results[1])
+        self.assertNotIn("permission denied", results[2])
+        for r in (results[0], results[3], results[4], results[5]):
+            self.assertIn("permission denied", r)
+        self.assertFalse((tmp / "inbox").exists())
+        self.assertEqual((tmp / "memories" / "AGENTS.md").read_text(), "Edited")
+        self.assertTrue((tmp / "memories" / "new.md").exists())
+
+    def test_local_mode_writes_are_not_restricted(self):
+        tmp, results = self._workspace_run("", [
+            ("write_file", {"file_path": "/inbox/x.txt", "content": "x"}),
+            ("write_file", {"file_path": "/agents/a.md", "content": "x"})])
+        self.assertNotIn("permission denied", results[0])
+        self.assertTrue((tmp / "inbox" / "x.txt").exists())
+        self.assertIn("permission denied", results[1])
+
     def test_one_shot_runs_refuse_risky_actions(self):
         guardrails = Guardrails()
         sandbox = FakeSandbox()
