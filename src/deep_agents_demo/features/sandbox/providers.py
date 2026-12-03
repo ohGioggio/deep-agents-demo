@@ -1,5 +1,6 @@
 """Backend selection: local files only, or a Daytona / OpenShell sandbox."""
 import shlex
+import threading
 from dataclasses import dataclass
 
 from deepagents.backends.protocol import (
@@ -76,6 +77,7 @@ class LazySandbox(BaseSandbox):
     def __init__(self, connect, label, say=None):
         self._connect, self._label, self._say = connect, label, say or _quiet
         self._backend = None
+        self._lock = threading.Lock()
 
     @property
     def connected(self) -> bool:
@@ -86,10 +88,14 @@ class LazySandbox(BaseSandbox):
         return self._backend.id if self._backend is not None else self._label
 
     def _get(self):
-        if self._backend is None:
-            self._backend = self._connect()
-            self._say(f"Connected to {self._label} (first use in this session).")
-        return self._backend
+        backend = self._backend
+        if backend is not None:
+            return backend
+        with self._lock:  # parallel callers share one connection
+            if self._backend is None:
+                self._backend = self._connect()
+                self._say(f"Connected to {self._label} (first use in this session).")
+            return self._backend
 
     def scoped(self, scope) -> "LazySandbox":
         """The same connection, working for one ``ChatScope`` (each user's runtime has its own).
@@ -180,7 +186,7 @@ def _openshell(settings, data, stack, say, scope=None) -> Remote:
     def connect():
         from deep_agents_demo.features.sandbox.openshell import OpenShellBackend
         from deep_agents_demo.features.sandbox.openshell import connect as open_session
-        client, session = open_session(settings.openshell_name, settings.openshell_workspace)
+        client, session = open_session(settings.openshell_name, settings.openshell_workspace, say=say)
         stack.callback(client.close)
         return OpenShellBackend(session, workdir=settings.openshell_workdir,
                                 scope=scope, isolation=settings.isolation)

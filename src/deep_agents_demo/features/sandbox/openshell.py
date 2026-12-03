@@ -12,6 +12,8 @@ import base64
 import hashlib
 import posixpath
 import shlex
+import threading
+import time
 import uuid
 
 import grpc
@@ -212,16 +214,70 @@ class OpenShellBackend(BaseSandbox):
         return responses
 
 
-def connect(name, workspace="default", timeout_seconds=120):
+# Restarting a sandbox stuck in Error is tried once per process for each (workspace, name). The lock
+# is held for the whole recovery, so a parallel caller waits for it and then sees the result.
+_error_recovery_lock = threading.Lock()
+_error_recovery_tried: set[tuple[str, str]] = set()
+
+
+def _reset_error_recovery():
+    """Forget which sandboxes were tried (for tests)."""
+    with _error_recovery_lock:
+        _error_recovery_tried.clear()
+
+
+def _error_state_message(name):
+    return (f"Sandbox {name!r} is in an error state (usually after Windows shuts down). Fix: in WSL run "
+            f"`openshell sandbox stop {name} && openshell sandbox start {name}` — your files are kept")
+
+
+def _wait_for_phase(client, name, workspace, done, timeout_seconds):
+    """Read the sandbox's phase about once a second until ``done(phase)``; False at the deadline."""
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        if done(client.get(name, workspace=workspace).phase):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(1)
+
+
+def _recover_from_error(client, name, workspace, timeout_seconds, say, openshell_pb2):
+    """Stop and start a sandbox in the Error phase (the caller holds the lock). True once tried."""
+    key = (workspace, name)
+    if key in _error_recovery_tried:
+        raise RuntimeError(_error_state_message(name))
+    _error_recovery_tried.add(key)
+    if say:
+        say("The sandbox was in an error state after a restart; restarting it (your files are kept)…")
+    stuck = (openshell_pb2.SANDBOX_PHASE_ERROR, openshell_pb2.SANDBOX_PHASE_STOPPING)
+    try:
+        client.stop(name, workspace=workspace)
+        if not _wait_for_phase(client, name, workspace, lambda phase: phase not in stuck, timeout_seconds):
+            raise RuntimeError(_error_state_message(name))
+        client.start(name, workspace=workspace)
+        if not _wait_for_phase(client, name, workspace,
+                               lambda phase: phase == openshell_pb2.SANDBOX_PHASE_READY, timeout_seconds):
+            raise RuntimeError(_error_state_message(name))
+    except grpc.RpcError:
+        raise RuntimeError(_error_state_message(name)) from None
+    return True
+
+
+def connect(name, workspace="default", timeout_seconds=120, say=None):
     """Return ``(client, session)`` for an existing, ready sandbox.
 
     The sandbox must be created beforehand with the CLI and ``--policy``, so the
-    agent never runs in a sandbox that lacks the project policy.
+    agent never runs in a sandbox that lacks the project policy. One in the Error
+    phase (the gateway leaves it so after a Windows shutdown) is stopped and started
+    once per process; if that does not help, the error names the command to run.
     """
-    from openshell import SandboxClient, SandboxSession
+    from openshell import SandboxClient, SandboxError, SandboxSession
+    from openshell._proto import openshell_pb2
     client = SandboxClient.from_active_cluster()
+    recovering = False
     try:
-        client.get(name, workspace=workspace)
+        ref = client.get(name, workspace=workspace)
     except grpc.RpcError as error:
         client.close()
         if error.code() == grpc.StatusCode.NOT_FOUND:
@@ -233,7 +289,17 @@ def connect(name, workspace="default", timeout_seconds=120):
             ) from None
         raise
     try:
+        if getattr(ref, "phase", None) == openshell_pb2.SANDBOX_PHASE_ERROR:
+            with _error_recovery_lock:
+                # Another caller may have recovered it while this one waited for the lock.
+                if getattr(client.get(name, workspace=workspace), "phase", None) == openshell_pb2.SANDBOX_PHASE_ERROR:
+                    recovering = _recover_from_error(client, name, workspace, timeout_seconds, say, openshell_pb2)
         ref = client.wait_ready(name, workspace=workspace, timeout_seconds=timeout_seconds)
+    except SandboxError:
+        client.close()
+        if recovering:
+            raise RuntimeError(_error_state_message(name)) from None
+        raise
     except BaseException:
         client.close()
         raise

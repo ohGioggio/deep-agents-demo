@@ -294,6 +294,149 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual(session.id, "sbx-1")
 
 
+class ErrorPhaseTests(unittest.TestCase):
+    def setUp(self):
+        openshell_backend._reset_error_recovery()
+        self.addCleanup(openshell_backend._reset_error_recovery)
+        for target in ("time.sleep",):
+            patcher = patch(f"deep_agents_demo.features.sandbox.openshell.{target}")
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _client(self, *phases):
+        """A fake whose get() returns the phases in turn (the last one repeats)."""
+        client = Mock()
+        sequence = list(phases)
+        def get(name, workspace):
+            phase = sequence.pop(0) if len(sequence) > 1 else sequence[0]
+            return Mock(id="sbx-1", workspace=workspace, phase=phase)
+        client.get.side_effect = get
+        client.wait_ready.return_value = Mock(id="sbx-1", workspace="default")
+        return client
+
+    def _connect(self, client, say=None, timeout_seconds=120):
+        with patch("openshell.SandboxClient.from_active_cluster", return_value=client):
+            return openshell_backend.connect("demo", "default", timeout_seconds=timeout_seconds, say=say)
+
+    def test_error_phase_waits_for_each_step_then_recovers(self):
+        from openshell._proto import openshell_pb2 as pb
+        client = self._client(pb.SANDBOX_PHASE_ERROR,  # connect's own read
+                              pb.SANDBOX_PHASE_ERROR,  # the re-read under the lock
+                              pb.SANDBOX_PHASE_ERROR, pb.SANDBOX_PHASE_ERROR, pb.SANDBOX_PHASE_STOPPED,
+                              pb.SANDBOX_PHASE_STOPPED, pb.SANDBOX_PHASE_PROVISIONING, pb.SANDBOX_PHASE_READY)
+        order = []
+        client.stop.side_effect = lambda *a, **k: order.append("stop")
+        client.start.side_effect = lambda *a, **k: order.append("start")
+        notes = []
+        _, session = self._connect(client, say=notes.append)
+        self.assertEqual(order, ["stop", "start"])
+        self.assertEqual(session.id, "sbx-1")
+        self.assertIn("your files are kept", notes[0])
+
+    def test_stuck_in_error_after_stop_gives_the_fix_and_does_not_loop(self):
+        from openshell._proto import openshell_pb2 as pb
+        client = self._client(pb.SANDBOX_PHASE_ERROR)
+        clock = iter(range(0, 1000, 50))
+        with patch("deep_agents_demo.features.sandbox.openshell.time.monotonic", side_effect=lambda: next(clock)):
+            with self.assertRaisesRegex(RuntimeError, "openshell sandbox stop demo && openshell sandbox start demo"):
+                self._connect(client)
+        with self.assertRaisesRegex(RuntimeError, "error state"):
+            self._connect(client)
+        client.stop.assert_called_once()
+        client.start.assert_not_called()
+
+    def test_stop_failing_gives_the_fix(self):
+        from openshell._proto import openshell_pb2 as pb
+        client = self._client(pb.SANDBOX_PHASE_ERROR)
+        client.stop.side_effect = FakeRpcError(grpc.StatusCode.UNAVAILABLE)
+        with self.assertRaisesRegex(RuntimeError, "error state"):
+            self._connect(client)
+        client.start.assert_not_called()
+
+    def test_ready_and_stopped_are_left_alone(self):
+        from openshell._proto import openshell_pb2 as pb
+        for phase in (pb.SANDBOX_PHASE_READY, pb.SANDBOX_PHASE_STOPPED):
+            client = self._client(phase)
+            self._connect(client)
+            client.stop.assert_not_called()
+            client.start.assert_not_called()
+
+    def test_failed_recovery_gives_every_later_caller_the_fix_without_a_restart(self):
+        from openshell._proto import openshell_pb2 as pb
+        client = self._client(pb.SANDBOX_PHASE_ERROR)
+        clock = iter(range(0, 10000, 50))
+        with patch("deep_agents_demo.features.sandbox.openshell.time.monotonic", side_effect=lambda: next(clock)):
+            with self.assertRaisesRegex(RuntimeError, "openshell sandbox stop demo && openshell sandbox start demo"):
+                self._connect(client)
+        for _ in range(2):
+            with self.assertRaisesRegex(RuntimeError, "openshell sandbox stop demo && openshell sandbox start demo"):
+                self._connect(client)
+        client.stop.assert_called_once()
+        client.start.assert_not_called()
+
+    def test_each_sandbox_name_is_tried_once(self):
+        from openshell._proto import openshell_pb2 as pb
+        client = self._client(pb.SANDBOX_PHASE_ERROR)
+        clock = iter(range(0, 100000, 50))
+        with patch("deep_agents_demo.features.sandbox.openshell.time.monotonic", side_effect=lambda: next(clock)),                 patch("openshell.SandboxClient.from_active_cluster", return_value=client):
+            for name in ("one", "two", "one", "two"):
+                with self.assertRaisesRegex(RuntimeError, f"sandbox start {name}"):
+                    openshell_backend.connect(name, "default", timeout_seconds=120)
+        self.assertEqual([c.args[0] for c in client.stop.call_args_list], ["one", "two"])
+
+    def test_two_parallel_connects_share_one_restart(self):
+        import threading
+        from openshell._proto import openshell_pb2 as pb
+        state = {"phase": pb.SANDBOX_PHASE_ERROR}
+        calls = {"stop": 0, "start": 0}
+        stopping, release = threading.Event(), threading.Event()
+        second_read = threading.Event()
+        first_thread = []
+
+        def get(name, workspace):
+            me = threading.current_thread()
+            if first_thread and me is not first_thread[0]:
+                second_read.set()
+            return Mock(id="sbx-1", workspace=workspace, phase=state["phase"])
+
+        def stop(*_a, **_k):
+            calls["stop"] += 1
+            stopping.set()
+            release.wait(5)
+            state["phase"] = pb.SANDBOX_PHASE_STOPPED
+
+        def start(*_a, **_k):
+            calls["start"] += 1
+            state["phase"] = pb.SANDBOX_PHASE_READY
+
+        client = Mock()
+        client.get.side_effect = get
+        client.stop.side_effect, client.start.side_effect = stop, start
+        client.wait_ready.return_value = Mock(id="sbx-1", workspace="default")
+        results, notes = [], []
+
+        def run():
+            try:
+                results.append(self._connect(client, say=notes.append)[1].id)
+            except Exception as error:  # reported by the assertions below
+                results.append(error)
+
+        with patch("openshell.SandboxClient.from_active_cluster", return_value=client):
+            first = threading.Thread(target=run)
+            first_thread.append(first)
+            first.start()
+            self.assertTrue(stopping.wait(5))
+            second = threading.Thread(target=run)
+            second.start()
+            self.assertTrue(second_read.wait(5))
+            release.set()
+            first.join(10)
+            second.join(10)
+        self.assertEqual(results, ["sbx-1", "sbx-1"])
+        self.assertEqual(calls, {"stop": 1, "start": 1})
+        self.assertEqual(len(notes), 1)
+
+
 class ProviderSelectionTests(unittest.TestCase):
     def test_local_shell_provider_is_rejected(self):
         from deep_agents_demo.config import Settings
@@ -373,6 +516,31 @@ class ProviderSelectionTests(unittest.TestCase):
                          {"configurable": {"thread_id": "t"}})
         self.assertFalse(lazy.connected)
         self.assertIn("execute", model.tool_names, "the agent must still be offered execute")
+
+    def test_parallel_first_uses_share_one_connection(self):
+        import threading
+        import time
+        entered, release, calls, said = threading.Event(), threading.Event(), [], []
+
+        def connect():
+            calls.append(1)
+            entered.set()
+            release.wait(5)
+            return OpenShellBackend(Mock(exec=Mock(return_value=ExecResult(0, "ok", ""))))
+
+        lazy = LazySandbox(connect, "demo", say=said.append)
+        got = []
+        threads = [threading.Thread(target=lambda: got.append(lazy._get())) for _ in range(2)]
+        threads[0].start()
+        self.assertTrue(entered.wait(5))
+        threads[1].start()
+        time.sleep(0.1)  # let the second caller reach the lock while the first is connecting
+        release.set()
+        for thread in threads:
+            thread.join(10)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(said), 1)
+        self.assertIs(got[0], got[1])
 
 
 class PolicyFileTests(unittest.TestCase):
