@@ -2,6 +2,7 @@
 as written.
 
 Parses the Markdown with markdown-it (as rich does) and compares what a reader sees with the original text."""
+import json
 import random
 import re
 import string
@@ -384,26 +385,11 @@ class BooleanTests(unittest.TestCase):
 
 
 def _triage_texts():
-    """The plain text a model wrote in the example triage reports: summaries, keywords, reasons, subjects and
-    draft bodies, without the Markdown the report put around them."""
-    folder = Path(__file__).resolve().parent.parent / "examples" / "pipelines" / "inbox-triage" / "reports"
-    out = []
-    for path in sorted(folder.glob("*.md")):
-        text = path.read_text(encoding="utf-8")
-        for block in re.split(r"\n\n(?=## )", text)[1:]:
-            heading, _, body = block.partition("\n\n")
-            body = body.strip()
-            if heading in ("## Summary", "## Filed in") or body == "Needs manual review.":
-                out.append(body)
-            elif heading == "## Keywords":
-                out += [line[2:] for line in body.splitlines()]
-            else:
-                for line in body.splitlines()[2:]:
-                    value = line.split("|")[2].strip() if line.count("|") >= 3 else ""
-                    if value.endswith("}"):
-                        value = value[:-1]
-                    out.append(value)
-    return [t for t in out if t]
+    """The plain text a model wrote in the example triage reports (summaries, keywords, reasons, subjects and
+    draft bodies), taken once from the live run's reports into a committed fixture, since the reports
+    themselves are not in git."""
+    path = Path(__file__).resolve().parent / "fixtures" / "report_texts.json"
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 REALISTIC = [
