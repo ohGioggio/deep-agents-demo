@@ -13,7 +13,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from recording_ui import Approver
 from test_memory import FakeMemory
 
-from deep_agents_demo.core.assembly import build_agent
+from deep_agents_demo.core.assembly import build_agent, worker_factory
 from deep_agents_demo.core.feature import Feature, approval_configs
 from deep_agents_demo.features.guardrails.feature import Guardrails
 from deep_agents_demo.features.guardrails.patterns import risky_command
@@ -219,7 +219,7 @@ class EndToEndTests(unittest.TestCase):
         self.assertFalse((tmp / "skills" / "evil").exists())
         self.assertEqual((tmp / "skills" / "seeded" / "SKILL.md").read_text(), "Original")
 
-    def _workspace_run(self, prefix, calls, backend_kind="sandbox"):
+    def _workspace_run(self, prefix, calls):
         tmp = Path(tempfile.mkdtemp())
         (tmp / "memories").mkdir()
         (tmp / "memories" / "AGENTS.md").write_text("Original")
@@ -254,6 +254,28 @@ class EndToEndTests(unittest.TestCase):
         self.assertFalse((tmp / "inbox").exists())
         self.assertEqual((tmp / "memories" / "AGENTS.md").read_text(), "Edited")
         self.assertTrue((tmp / "memories" / "new.md").exists())
+
+    def test_a_delete_in_the_inbox_is_refused_but_memories_can_be_deleted_with_a_sandbox(self):
+        tmp, results = self._workspace_run("/instructions", [
+            ("delete", {"file_path": "/instructions/inbox/x.txt"}),
+            ("delete", {"file_path": "/instructions/memories/AGENTS.md"})])
+        self.assertIn("permission denied", results[0])
+        self.assertNotIn("permission denied", results[1])
+        self.assertFalse((tmp / "memories" / "AGENTS.md").exists())
+
+    def test_a_worker_is_refused_a_write_to_the_inbox_with_a_sandbox(self):
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / "skills").mkdir()
+        backend = CompositeBackend(default=FakeSandbox(), routes={
+            "/instructions/": FilesystemBackend(root_dir=str(tmp), virtual_mode=True)})
+        model = Model(responses=[call("write_file", {"file_path": "/instructions/inbox/x.txt", "content": "x"}, "w"),
+                                 AIMessage(content="done")])
+        worker = worker_factory(model, InMemorySaver(), backend, [], skills_prefix="/instructions")
+        out = worker("general-purpose").invoke({"messages": [{"role": "user", "content": "x"}]},
+                                               {"configurable": {"thread_id": "w"}})
+        results = [str(m.content) for m in out["messages"] if m.type == "tool"]
+        self.assertTrue(results and all("permission denied" in r for r in results), results)
+        self.assertFalse((tmp / "inbox").exists())
 
     def test_local_mode_writes_are_not_restricted(self):
         tmp, results = self._workspace_run("", [

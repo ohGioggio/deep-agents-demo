@@ -374,6 +374,37 @@ class ErrorPhaseTests(unittest.TestCase):
         client.stop.assert_called_once()
         client.start.assert_not_called()
 
+    def test_a_tried_sandbox_that_is_now_stopped_gives_the_fix_without_a_restart(self):
+        from openshell import SandboxError
+        from openshell._proto import openshell_pb2 as pb
+        client = self._client(pb.SANDBOX_PHASE_STOPPED)
+        client.wait_ready.side_effect = SandboxError("sandbox 'demo' stopped before becoming ready")
+        openshell_backend._error_recovery_tried.add(("default", "demo"))
+        with self.assertRaisesRegex(RuntimeError, "openshell sandbox stop demo && openshell sandbox start demo"):
+            self._connect(client)
+        client.stop.assert_not_called()
+        client.start.assert_not_called()
+        client.close.assert_called_once()
+
+    def test_a_tried_sandbox_that_is_now_ready_connects_normally(self):
+        from openshell._proto import openshell_pb2 as pb
+        client = self._client(pb.SANDBOX_PHASE_READY)
+        openshell_backend._error_recovery_tried.add(("default", "demo"))
+        _, session = self._connect(client)
+        self.assertEqual(session.id, "sbx-1")
+        client.stop.assert_not_called()
+        client.start.assert_not_called()
+
+    def test_a_never_tried_stopped_sandbox_keeps_the_gateway_error_and_is_not_restarted(self):
+        from openshell import SandboxError
+        from openshell._proto import openshell_pb2 as pb
+        client = self._client(pb.SANDBOX_PHASE_STOPPED)
+        client.wait_ready.side_effect = SandboxError("sandbox 'demo' stopped before becoming ready")
+        with self.assertRaisesRegex(SandboxError, "stopped before becoming ready"):
+            self._connect(client)
+        client.stop.assert_not_called()
+        client.start.assert_not_called()
+
     def test_each_sandbox_name_is_tried_once(self):
         from openshell._proto import openshell_pb2 as pb
         client = self._client(pb.SANDBOX_PHASE_ERROR)
@@ -464,6 +495,17 @@ class ProviderSelectionTests(unittest.TestCase):
             self.assertIsInstance(backend.default._backend, OpenShellBackend)
             self.assertEqual(len(said), 1)
         client.close.assert_called_once()
+
+    def test_the_provider_passes_say_to_connect_so_the_restart_notice_reaches_the_user(self):
+        from deep_agents_demo.config import SandboxSettings
+        said = []
+        with patch("deep_agents_demo.features.sandbox.openshell.connect",
+                   side_effect=ConnectionError("stop here")) as connect, contextlib.ExitStack() as stack:
+            setup = make_backend(SandboxSettings(provider="openshell", isolation="none"),
+                                 Path("."), Path("."), stack, said.append)
+            setup.backend.execute("echo hi")
+        connect.assert_called_once()
+        self.assertIs(connect.call_args.kwargs["say"].__self__, said)
 
     def test_unreachable_sandbox_is_reported_to_the_agent_and_retried(self):
         attempts = []

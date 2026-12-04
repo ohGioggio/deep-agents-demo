@@ -297,7 +297,8 @@ def connect(name, workspace="default", timeout_seconds=120, say=None):
         ref = client.wait_ready(name, workspace=workspace, timeout_seconds=timeout_seconds)
     except SandboxError:
         client.close()
-        if recovering:
+        # A sandbox already tried (by this call or an earlier one) gets the fix command, whatever phase it is in now.
+        if recovering or (workspace, name) in _error_recovery_tried:
             raise RuntimeError(_error_state_message(name)) from None
         raise
     except BaseException:
