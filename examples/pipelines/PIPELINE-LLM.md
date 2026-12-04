@@ -87,7 +87,7 @@ an object with the names you give it in its arguments
 
 ### report.render@1
 
-*plain code*. Render sections as Markdown (string: paragraph, list: bullets or table, object: a table of the short fields, then the long or multi-line ones as quoted paragraphs) or JSON.
+*plain code*. Render sections as Markdown (string: paragraphs, list: bullets or table, object: a table of the short fields, then the long or multi-line ones as quoted paragraphs) or JSON.
 
 | Argument | Type | Required | Default | Notes |
 | --- | --- | --- | --- | --- |

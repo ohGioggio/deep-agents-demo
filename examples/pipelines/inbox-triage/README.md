@@ -74,7 +74,7 @@ All five runs completed, and each message took the expected route.
 
 ## What the test found
 
-These are quality issues, not engine bugs. None is fixed yet:
+These are quality issues, not engine bugs. Not fixed yet, except where noted:
 
 1. **The draft answer is hard to read.** `report.render` shows an object as a two-column
    table, so the answer's `body` becomes one table cell with its line breaks flattened. The

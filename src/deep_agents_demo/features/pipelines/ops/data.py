@@ -32,7 +32,8 @@ def _merge(ctx, args: dict) -> dict:
 
 
 _ENTITY = re.compile(r"&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);")
-_LIST_NUMBER = re.compile(r"[0-9]+[.)]")
+_LIST_NUMBER = re.compile(r"[0-9]{1,9}[.)](?=[ \t]|$)")
+_NO_LINE_START_ESCAPE = "$["
 _NBSP = " "
 
 
@@ -48,7 +49,8 @@ def _escape(text: str, line_start: bool = False) -> str:
     fence, table, ...) begins, and the `.` or `)` of a leading number."""
     out = []
     for i, c in enumerate(text):
-        if c in "\\`*[<~":
+        if c in "\\`*<~" or (c == "]" and text[i + 1:i + 2] in ("(", "[", ":")) \
+                or (c == "[" and text[i + 1:i + 2] == "^"):
             out.append("\\" + c)
         elif c == "_":
             inside_word = 0 < i < len(text) - 1 and text[i - 1].isalnum() and text[i + 1].isalnum()
@@ -58,7 +60,7 @@ def _escape(text: str, line_start: bool = False) -> str:
         else:
             out.append(c)
     if line_start and text:
-        if text[0] in string.punctuation and not out[0].startswith("\\"):
+        if text[0] in string.punctuation and text[0] not in _NO_LINE_START_ESCAPE and not out[0].startswith("\\"):
             out[0] = "\\" + text[0]
         number = _LIST_NUMBER.match(text)
         if number:
@@ -66,13 +68,22 @@ def _escape(text: str, line_start: bool = False) -> str:
     return "".join(out)
 
 
-def _cell(v: Any, line_start: bool = False) -> str:
-    """A table cell, or one list item: the text on one line, escaped, with `|` kept from ending the cell."""
+def _scalar(v: Any) -> str:
+    """A value as text: `—` for none, `true`/`false` for booleans, JSON for objects and lists."""
     if v is None:
         return "—"
-    text = json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else str(v)
-    one_line = " ".join(_lines(text))
-    return _escape(one_line, line_start).replace("|", "\\|")
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    return json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else str(v)
+
+
+def _cell(v: Any, line_start: bool = False) -> str:
+    """A table cell, or one list item: the text on one line, escaped, with `|` kept from ending the cell.
+    As a list item (`line_start`; no table, so `|` stays), leading whitespace becomes no-break spaces so it can't start a code block."""
+    one_line = " ".join(_lines(_scalar(v)))
+    if line_start:
+        return _literal(one_line)
+    return _escape(one_line).replace("|", "\\|")
 
 
 def _table(header: list[str], rows: list[list[str]]) -> str:
@@ -82,7 +93,7 @@ def _table(header: list[str], rows: list[list[str]]) -> str:
 
 
 def _cell_text(v: Any) -> str:
-    return "—" if v is None else str(v)
+    return _scalar(v) if v is None or isinstance(v, bool) else str(v)
 
 
 def _short(v: Any) -> bool:
@@ -96,25 +107,35 @@ def _simple(value: dict) -> bool:
 
 
 def _literal(line: str) -> str:
-    """One line of a quote: escaped from its first visible character, indentation as no-break spaces so it
-    can't start a code block."""
+    """One line of model text, shown as written: indentation becomes no-break spaces (so it can't start a code
+    block), then `_escape` with line-start rules (any ASCII punctuation but `$` and `[`, and a list number)."""
     body = line.lstrip(" \t")
     indent = line[:len(line) - len(body)].replace("\t", "    ")
     return _NBSP * len(indent) + _escape(body, line_start=True)
 
 
-def _quote(text: str) -> str:
-    """Model text as a block quote of literal lines: a line break stays one (a trailing backslash is a hard
-    break, only before a non-blank line) and a blank line stays a paragraph break inside the one quote."""
+def _literal_lines(text: str) -> list[str]:
+    """Model text as literal lines: a line break stays one (a trailing backslash is a hard break, only before
+    a non-blank line) and a blank line, which is empty here, stays a paragraph break."""
     lines = _lines(text)
     out = []
     for i, line in enumerate(lines):
         if not line.strip():
-            out.append(">")
+            out.append("")
             continue
         hard = i + 1 < len(lines) and lines[i + 1].strip()
-        out.append("> " + _literal(line) + ("\\" if hard else ""))
-    return "\n".join(out)
+        out.append(_literal(line) + ("\\" if hard else ""))
+    return out
+
+
+def _paragraphs(text: str) -> str:
+    """Model text as plain paragraphs of literal lines, with no quote mark."""
+    return "\n".join(_literal_lines(text))
+
+
+def _quote(text: str) -> str:
+    """Model text as one block quote of literal lines; a blank line stays a paragraph break inside it."""
+    return "\n".join("> " + line if line else ">" for line in _literal_lines(text))
 
 
 def _fenced_json(v: Any) -> str:
@@ -158,7 +179,9 @@ def _block(value: Any) -> str:
                 cols += [k for k in row if k not in cols]
             return _table([_cell(c) for c in cols], [[_cell(r.get(c)) for c in cols] for r in value])
         return "\n".join("- " + _cell(v, line_start=True) for v in value)
-    return "—" if value is None else str(value)
+    if isinstance(value, str):
+        return _paragraphs(value)
+    return _cell_text(value)
 
 
 def _render(ctx, args: dict) -> dict:
@@ -196,7 +219,7 @@ register(Op(
 ))
 register(Op(
     id="report.render@1",
-    description="Render sections as Markdown (string: paragraph, list: bullets or table, object: a table of the short fields, then the long or multi-line ones as quoted paragraphs) or JSON.",
+    description="Render sections as Markdown (string: paragraphs, list: bullets or table, object: a table of the short fields, then the long or multi-line ones as quoted paragraphs) or JSON.",
     kind="local",
     args={"format": {"type": "string", "enum": ["markdown", "json"], "required": True},
           "title": {"type": "string", "required": True},
