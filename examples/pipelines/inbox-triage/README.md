@@ -90,7 +90,9 @@ These are quality issues, not engine bugs. None is fixed yet:
 3. **The draft answers promise things nobody has checked.** For example: "we have identified
    the duplicate charge… processing the refund today". The prompt should say drafts must not
    claim actions or facts that aren't in the message. That's a one-line change to the
-   `instructions` in `pipeline.json`.
+   `instructions` in `pipeline.json`. v0.9.2 makes that change: both draft instructions now
+   tell the model not to promise refunds, fixes, deadlines or other actions, and not to state
+   facts it was not given.
 4. **Keywords for a message with no content** are its stop words ("re", "thing", "from"…).
    That's expected; the review route covers this case.
 

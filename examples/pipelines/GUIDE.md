@@ -838,12 +838,12 @@ and `finish` attaches the delivered file to the end of the path.
       {"otherwise": "normal_answer"}]},
     {"id": "review", "op": "file.move@1", "args": {"file": {"$ref": "inputs.file"}, "to_folder": "review"}},
     {"id": "urgent_answer", "op": "llm.write@1", "args": {
-      "instructions": "Draft a prioritised reply to this message.", "context": {"message": {"$ref": "nodes.read.text"}},
+      "instructions": "Draft a prioritised reply to this message. Do not promise refunds, fixes, deadlines or other actions, and do not state facts you were not given; say the team will look into it and reply, and ask for any missing details.", "context": {"message": {"$ref": "nodes.read.text"}},
       "schema": {"type": "object", "properties": {"subject": {"type": "string"}, "body": {"type": "string"}}, "required": ["subject", "body"]}}},
     {"id": "urgent_move", "op": "file.move@1", "args": {
       "file": {"$ref": "inputs.file"}, "to_folder": {"$template": "{nodes.classify.category}/urgent"}}},
     {"id": "normal_answer", "op": "llm.write@1", "args": {
-      "instructions": "Draft a reply to this message.", "context": {"message": {"$ref": "nodes.read.text"}},
+      "instructions": "Draft a reply to this message. Do not promise refunds, fixes, deadlines or other actions, and do not state facts you were not given; say the team will look into it and reply, and ask for any missing details.", "context": {"message": {"$ref": "nodes.read.text"}},
       "schema": {"type": "object", "properties": {"subject": {"type": "string"}, "body": {"type": "string"}}, "required": ["subject", "body"]}}},
     {"id": "normal_move", "op": "file.move@1", "args": {
       "file": {"$ref": "inputs.file"}, "to_folder": {"$ref": "nodes.classify.category"}}},
