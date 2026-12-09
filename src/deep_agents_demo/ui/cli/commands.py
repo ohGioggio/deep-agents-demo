@@ -15,14 +15,11 @@ from deep_agents_demo.persistence.runs import RunStore
 from deep_agents_demo.startup.resources import document_index, sandbox_backend
 from deep_agents_demo.startup.runtime import chat_folders, history_runtime
 from deep_agents_demo.startup.workspace import prepare_workspace
+from deep_agents_demo.ui.cli.errors import UsageError  # noqa: F401 (defined there, used and exported here)
 from deep_agents_demo.ui.cli.render import format_files, format_run, format_runs, format_table, format_transcript
 from deep_agents_demo.ui.cli.repl import confirm
 from deep_agents_demo.ui.cli.richui.theme import make_console
 from deep_agents_demo.ui.cli.richui.tables import RichTables
-
-
-class UsageError(Exception):
-    """The user asked for something that can't be done as given."""
 
 
 def index_docs(settings: Settings, folder: Path) -> None:

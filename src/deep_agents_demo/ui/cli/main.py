@@ -23,9 +23,21 @@ from dotenv import load_dotenv
 from deep_agents_demo.config import ENV_FILE, Settings
 from deep_agents_demo.features.sandbox.scope import chat_folder
 from deep_agents_demo.persistence.chats import valid_name
-from deep_agents_demo.ui.cli import commands
+from deep_agents_demo.ui.cli.errors import UsageError
 from deep_agents_demo.ui.cli.repl import run_chat
 
+
+class _Commands:
+    """``ui.cli.commands``, imported at its first use: it loads the agent stack, which ``--help``,
+    a usage error and the start of a chat don't need. ``commands`` stays a name in this module,
+    read when ``dispatch`` runs, so a test that patches it is the one called."""
+
+    def __getattr__(self, name):
+        from deep_agents_demo.ui.cli import commands as loaded
+        return getattr(loaded, name)
+
+
+commands = _Commands()
 
 DEFAULT_USER = "demo-user"
 
@@ -82,7 +94,7 @@ def check_values(args) -> None:
             continue
         values = value if isinstance(value, list) else [value]
         if any(not str(item).strip() for item in values):
-            raise commands.UsageError(f"{flag} needs a value")
+            raise UsageError(f"{flag} needs a value")
 
 
 def dispatch(settings: Settings, args) -> None:
@@ -91,9 +103,9 @@ def dispatch(settings: Settings, args) -> None:
     try:
         chat_folder("/sandbox", args.user, "chat")
     except ValueError:
-        raise commands.UsageError(f"--user {args.user!r} cannot name a folder: use a plain name") from None
+        raise UsageError(f"--user {args.user!r} cannot name a folder: use a plain name") from None
     if args.dry_run and not args.tidy_sandbox:
-        raise commands.UsageError("--dry-run only works with --tidy-sandbox")
+        raise UsageError("--dry-run only works with --tidy-sandbox")
     if args.clear_sandbox:
         commands.clear_openshell_sandbox(settings)
     elif args.tidy_sandbox:
@@ -116,11 +128,11 @@ def dispatch(settings: Settings, args) -> None:
         commands.index_docs(settings, Path(args.index_docs))
     else:
         if not valid_name(args.thread):
-            raise commands.UsageError(
+            raise UsageError(
                 f"--thread {args.thread!r} is not a valid chat name: use letters, digits, '.', '_' or '-'")
         problem = settings.chat.problem()
         if problem:
-            raise commands.UsageError(problem)
+            raise UsageError(problem)
         run_chat(settings, args.user, args.thread, args.prompt, verbose=args.verbose,
                  plain=args.plain)
 
@@ -141,7 +153,7 @@ def main(argv=None) -> None:
         parser.error(str(error))
     try:
         dispatch(settings, args)
-    except commands.UsageError as error:
+    except UsageError as error:
         parser.error(str(error))
 
 

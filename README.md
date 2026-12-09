@@ -285,6 +285,11 @@ In a terminal the chat draws a Rich interface:
 
 - **The input box** (`parks › …`) stays at the bottom; what you send stays on
   screen as `parks › your message`.
+- **A fast start:** the box (or the plain `[chat] You:` prompt) appears in under
+  a second, and the agent loads in the background while you type. A first line
+  sent before it is ready waits and shows `Loading… N s` (a few seconds); Ctrl+C
+  there quits. Completion for `/switch`, `/delete` and `/room` lists nothing
+  until the agent is loaded.
 - **The timeline** shows each turn as it happens: one line per tool call (name,
   short arguments, ✓ / ✗ with a short result, duration), with subagents, plan
   steps and the calls inside them nested under it. Subagents and plan steps end

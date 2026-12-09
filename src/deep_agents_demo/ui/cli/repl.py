@@ -1,12 +1,20 @@
-"""The interactive chat: the input loop, slash commands and streamed output."""
+"""The interactive chat: the input loop, slash commands and streamed output.
+
+This module is light: it imports only the standard library and the app's light modules, so the
+chat's input box can be shown before the agent stack (deepagents, LangChain, OpenAI, Qdrant) is
+loaded. The heavy parts are imported where they are used, and the interactive chat loads them on a
+background thread while the user types (ui/cli/loading.py). ``build_runtime``, ``Resources``,
+``stream_turn``, ``runners_for`` and ``prepare_workspace`` stay names of this module, read when
+they are called, so a test that patches them here is the one that runs.
+"""
 import sys
+from contextlib import ExitStack
 from pathlib import Path
+from types import SimpleNamespace
 
 from deep_agents_demo.config import Settings
 from deep_agents_demo.core.approvals import Approvals
 from deep_agents_demo.core.runs import RunRecorder
-from deep_agents_demo.core.turns import format_size, run_turn
-from deep_agents_demo.features.attachments.service import AttachError, display_name
 from deep_agents_demo.features.images.uploads import (
     IMAGE_EXTENSIONS,
     ImageError,
@@ -16,11 +24,9 @@ from deep_agents_demo.features.images.uploads import (
 )
 from deep_agents_demo.persistence.chats import Chats, new_name, thread_id, valid_name
 from deep_agents_demo.persistence.files import safe_folder_name
-from deep_agents_demo.providers.chat import usage_counter
-from deep_agents_demo.startup.resources import Resources
-from deep_agents_demo.startup.runtime import build_runtime, newest_worker_factory
 from deep_agents_demo.startup.workspace import prepare_workspace
 from deep_agents_demo.ui.cli.interrupts import ctrl_c_controls
+from deep_agents_demo.ui.cli.loading import Cancelled, Loader, Notices, presses_recorded, start_problem
 from deep_agents_demo.ui.cli.prompts import CliInteraction
 from deep_agents_demo.ui.cli.render import (
     CliRenderer,
@@ -28,12 +34,29 @@ from deep_agents_demo.ui.cli.render import (
     format_table,
     format_transcript,
 )
-from deep_agents_demo.ui.cli.reply import Replies, ReplyStopped
 
 GREETING = ("Ask anything. Ideas: a question about your indexed documents, "
             "'Remember that I prefer short answers', or the example skill: "
             "'Plan a city scene under 100000 triangles'.\n"
             "Type /help for chat commands, exit to quit.")
+
+
+QUIT = {"exit", "quit", "/exit", "/quit"}
+
+
+def build_runtime(*args, **kwargs):
+    """``startup.runtime.build_runtime``, imported when called (it loads deepagents)."""
+    from deep_agents_demo.startup.runtime import build_runtime as build
+    return build(*args, **kwargs)
+
+
+class Resources:
+    """``startup.resources.Resources.open``, imported when called (it loads LangGraph and Qdrant)."""
+
+    @staticmethod
+    def open(*args, **kwargs):
+        from deep_agents_demo.startup.resources import Resources as opened
+        return opened.open(*args, **kwargs)
 
 
 def confirm(question: str, ask=input) -> bool:
@@ -48,6 +71,7 @@ def stream_turn(agent, prompt, config, reload_skills=True, approver=None, runner
     """One turn printed by the CLI renderer, with ``approver`` deciding paused calls
     (without one, paused calls are rejected: nobody can approve them). ``should_stop`` ends
     it early (a reply the user stopped, ui/cli/reply.py)."""
+    from deep_agents_demo.core.turns import run_turn
     approver = approver or Approvals()
     run_turn(agent, prompt, config, sink or CliRenderer(), approver.decide, runners, reload_skills, label,
              quiet, show, should_stop)
@@ -62,6 +86,7 @@ class _NewestWorkers:
         self.runtime = runtime
 
     def _current(self):
+        from deep_agents_demo.startup.runtime import newest_worker_factory
         return newest_worker_factory(self.runtime)
 
     @property
@@ -223,6 +248,7 @@ class ChatSession:
     def attach(self, path) -> bool:
         """Attach one file for the next message; say why if it can't be. An image goes to the
         model inline (when images are on) and is also stored as a file (when files are on)."""
+        from deep_agents_demo.features.attachments.service import AttachError
         image = Path(str(path)).suffix.lower().lstrip(".") in IMAGE_EXTENSIONS and self.uploads is not None
         if not image and self.attachments is None:
             self.say("Images can't be attached here.")
@@ -258,6 +284,8 @@ class ChatSession:
 
     @staticmethod
     def _confirmation(record, where) -> str:
+        from deep_agents_demo.core.turns import format_size
+        from deep_agents_demo.features.attachments.service import display_name
         markdown = record.get("markdown")
         if markdown is None:
             conversion = ""
@@ -304,6 +332,8 @@ class ChatSession:
         if not records:
             self.say("No files attached in this chat.")
             return
+        from deep_agents_demo.core.turns import format_size
+        from deep_agents_demo.features.attachments.service import display_name
         rows = [(r["id"], display_name(r["name"]), r["kind"], format_size(r["bytes"]),
                  (r.get("markdown") or {}).get("status", "-")) for r in records]
         rows.insert(0, ("id", "name", "kind", "size", "text"))
@@ -510,10 +540,28 @@ def _rich_parts(verbose: bool):
     return renderer, RichInteraction(console, renderer), RichTables(console)
 
 
+def _load(settings: Settings, user: str, thread: str, notices: Notices, stack: ExitStack, cancelled):
+    """The loader thread's work: the heavy imports, the resources (entered into ``stack``, which the
+    loader owns until the hand-over) and the agent. Nothing here draws or reads the terminal: its
+    output goes to ``notices``."""
+    # Warm what the first reply and /pipeline import. Not mem0: make_memory switches its
+    # telemetry off before importing it.
+    import deep_agents_demo.ui.cli.pipeline_command  # noqa: F401
+    import deep_agents_demo.ui.cli.reply  # noqa: F401
+    resources = stack.enter_context(Resources.open(settings, notify=notices.say, warn=notices.warn))
+    if cancelled():
+        raise Cancelled
+    return resources, build_runtime(resources, user, notify=notices.say, chat=thread)
+
+
 def run_chat(settings: Settings, user: str, thread: str, prompt: str | None = None,
              verbose: bool = False, plain: bool = False) -> None:
     """Interactive chat, or a single ``prompt`` that prints only the answer (every step
-    with ``verbose``). In a terminal the chat uses the Rich UI unless ``plain``."""
+    with ``verbose``). In a terminal the chat uses the Rich UI unless ``plain``.
+
+    The interactive chat shows its input box at once and loads the agent on a background thread
+    (ui/cli/loading.py); the first line waits for it ("Loading… N s"). A one-shot ``prompt``
+    loads everything first, as before."""
     from deep_agents_demo.ui.cli.richui.mode import use_rich
     quiet = prompt is not None and not verbose
     rich = use_rich(prompt is None, plain, sys.stdin.isatty(), sys.stdout.isatty())
@@ -521,24 +569,44 @@ def run_chat(settings: Settings, user: str, thread: str, prompt: str | None = No
     say = print if prompt is None else (lambda *_args, **_kwargs: None)
     prepare_workspace(settings)
     say(GREETING)
-    with Resources.open(settings, notify=say, warn=_warn) as resources:
-        renderer = replies = None
+    with ExitStack() as owned:  # the resources, once loaded here or handed over by the loader
+        loader = notices = chat = renderer = None
         try:
-                runtime = build_runtime(resources, user, notify=say, chat=thread)
-                tables = box = None
-                interaction, notify = CliInteraction(), None
-                if rich:
-                    renderer, interaction, tables = _rich_parts(verbose)
-                    notify = renderer.notify
-                view = renderer if renderer is not None else CliRenderer()
+            if prompt is None:
+                notices = Notices()
+                loader = Loader(lambda stack, cancelled: _load(settings, user, thread, notices, stack, cancelled))
+                loader.start()
+            else:
+                resources = owned.enter_context(Resources.open(settings, notify=say, warn=_warn))
+                loaded = (resources, build_runtime(resources, user, notify=say, chat=thread))
+            tables = box = None
+            interaction, notify = CliInteraction(), None
+            if rich:
+                renderer, interaction, tables = _rich_parts(verbose)
+                notify = renderer.notify
+            view = renderer if renderer is not None else CliRenderer()
+            if rich:
+                from deep_agents_demo.ui.cli.richui.input_box import InputBox
+                history = settings.paths.data / "history" / f"{safe_folder_name(user)}.txt"
+                # Until the agent is loaded, completion lists no chats and no agents.
+                box = InputBox(
+                    COMMANDS, lambda: chat.runtime.chats.list() if chat is not None else [],
+                    lambda: [(a["name"], a["description"]) for a in chat.session.agents.overview()]
+                    if chat is not None and chat.session.agents is not None else [],
+                    history, thread, console=renderer.console)
+
+            def begin(resources, runtime):
+                """The chat's session, built here on the main thread once the agent is loaded."""
+                from deep_agents_demo.providers.chat import usage_counter
+                from deep_agents_demo.ui.cli.pipeline_command import PipelineCommands, parse_pipeline_command
+                from deep_agents_demo.ui.cli.reply import Replies, ReplyStopped
                 # The sink every turn, plan, room and swarm emits to: it saves each turn as a run.
                 recorder = RunRecorder(view, resources.runs, usage_counter(), user=user,
                                        model=settings.chat.model, say=notify or _warn)
                 sink = recorder
                 # Interactive replies run on a worker thread so Ctrl+C stops them (ui/cli/reply.py);
                 # a one-shot --prompt keeps the direct call, and Ctrl+C exits.
-                if prompt is None:
-                    replies = Replies(say, view=view)
+                replies = Replies(say, view=view) if prompt is None else None
 
                 def reply(text, active):
                     """One chat reply (a message, or a /room's follow-up). Skills reload every turn
@@ -555,14 +623,6 @@ def run_chat(settings: Settings, user: str, thread: str, prompt: str | None = No
                 session = ChatSession(runtime.chats, thread, uploads=runtime.uploads, agents=runtime.agents,
                                       outputs=runtime.outputs, tables=tables, scope=runtime.scope,
                                       folders=runtime.folders, attachments=runtime.attachments)
-                if rich:
-                    from deep_agents_demo.ui.cli.richui.input_box import InputBox
-                    history = settings.paths.data / "history" / f"{safe_folder_name(user)}.txt"
-                    box = InputBox(
-                        COMMANDS, lambda: runtime.chats.list(),
-                        lambda: [(a["name"], a["description"]) for a in session.agents.overview()]
-                        if session.agents is not None else [],
-                        history, session.current, console=renderer.console)
 
                 def runners():
                     return runners_for(runtime, settings, thread_id(runtime.chats.user, session.current),
@@ -587,7 +647,6 @@ def run_chat(settings: Settings, user: str, thread: str, prompt: str | None = No
                             return
                         reply(room_followup(question, names, outcome), active)
                 session.room = run_room
-                from deep_agents_demo.ui.cli.pipeline_command import PipelineCommands, parse_pipeline_command
                 pipeline_commands = PipelineCommands(
                     runtime, session, interaction,
                     execute=pipeline_executor(runtime, recorder, sink, prompt is None, notify),
@@ -601,47 +660,85 @@ def run_chat(settings: Settings, user: str, thread: str, prompt: str | None = No
                         pipeline_commands.handle(parsed)
                 session.pipeline = run_pipeline
                 approver = Approvals(runtime.preview, interaction, interactive=prompt is None)
-                while True:
-                    try:
-                        if prompt is not None:
-                            line = prompt
-                        elif box is not None:
-                            line = box.read(session.current).strip()
-                        else:
-                            line = input(f"\n[{session.current}] You: ").strip()
-                    except (EOFError, KeyboardInterrupt):
-                        break
-                    if line.lower() in {"exit", "quit", "/exit", "/quit"}:
-                        break
-                    if replies is not None:
-                        # A stopped reply still finishing writes its chat: nothing else may touch a
-                        # chat meanwhile (a message, /switch, /rename, /delete, /room, /pipeline).
-                        try:
-                            replies.finish()
-                        except KeyboardInterrupt:
-                            break
-                    try:
-                        if not line or session.handle(line):
-                            if prompt is not None:
-                                break
-                            continue
-                        with recorder.turn(session.current, line):
-                            reply(session.content(line), runners())
-                    except ReplyStopped:  # the reply (or a /room's follow-up) was stopped: next line
-                        continue
-                    # An approved agent change: available from the next message (a room or plan
-                    # in this message may have rebuilt the agents already). A rebuild that failed
-                    # during the message is tried again here, once per message.
-                    if runtime.refresh(retry=True) or session.agents is not runtime.agents:
-                        session.agents = runtime.agents
-                        say("Agents updated.")
-                    if prompt is not None:
-                        break
-        finally:  # before the resources' teardown, so nothing draws over it
-            if replies is not None:
+                return SimpleNamespace(runtime=runtime, session=session, recorder=recorder, replies=replies,
+                                       reply=reply, runners=runners, stopped=ReplyStopped)
+
+            def give_up(line):
+                """The load failed: say so in plain lines, then raise its own exception (its
+                traceback is kept)."""
+                nonlocal renderer
+                if renderer is not None:
+                    renderer.close()
+                    renderer = None
+                print(f"Couldn't start: {start_problem(loader.error)}")
+                if line and line.lower() not in QUIT:
+                    print(f"What you typed was not sent: {line}")
+                raise loader.error
+
+            if loader is None:
+                chat = begin(*loaded)
+            while True:
+                current = chat.session.current if chat is not None else thread
                 try:
-                    replies.close()  # a stopped reply still running gets up to 1 s
+                    if prompt is not None:
+                        line = prompt
+                    elif box is not None:
+                        line = box.read(current).strip()
+                    else:
+                        line = input(f"\n[{current}] You: ").strip()
+                except (EOFError, KeyboardInterrupt):
+                    break
+                if chat is None:  # the first line: wait for the agent before acting on it
+                    if line.lower() in QUIT:
+                        if loader.ready.is_set() and loader.error is not None:
+                            give_up(line)
+                        break  # the loader is cancelled and joined below
+                    with presses_recorded() as pressed:  # a press while waiting quits
+                        if loader.wait(pressed) and loader.error is None:
+                            handed = loader.take()
+                            owned.enter_context(handed[0])
+                    if pressed.is_set():
+                        break
+                    notices.release()  # what the load said, now that the prompt is gone
+                    if loader.error is not None:
+                        give_up(line)
+                    chat = begin(*handed[1])
+                if line.lower() in QUIT:
+                    break
+                if chat.replies is not None:
+                    # A stopped reply still finishing writes its chat: nothing else may touch a
+                    # chat meanwhile (a message, /switch, /rename, /delete, /room, /pipeline).
+                    try:
+                        chat.replies.finish()
+                    except KeyboardInterrupt:
+                        break
+                try:
+                    if not line or chat.session.handle(line):
+                        if prompt is not None:
+                            break
+                        continue
+                    with chat.recorder.turn(chat.session.current, line):
+                        chat.reply(chat.session.content(line), chat.runners())
+                except chat.stopped:  # the reply (or a /room's follow-up) was stopped: next line
+                    continue
+                # An approved agent change: available from the next message (a room or plan
+                # in this message may have rebuilt the agents already). A rebuild that failed
+                # during the message is tried again here, once per message.
+                if chat.runtime.refresh(retry=True) or chat.session.agents is not chat.runtime.agents:
+                    chat.session.agents = chat.runtime.agents
+                    say("Agents updated.")
+                if prompt is not None:
+                    break
+        finally:  # before the resources' teardown, so nothing draws over it
+            if chat is not None and chat.replies is not None:
+                try:
+                    chat.replies.close()  # a stopped reply still running gets up to 1 s
                 except KeyboardInterrupt:
                     pass
             if renderer is not None:
                 renderer.close()  # Ctrl+C mid-turn raises no RunError; stop the live view first
+            if loader is not None:
+                try:
+                    loader.shutdown()  # cancel, close what it handed over and nobody took, join up to 1 s
+                except KeyboardInterrupt:
+                    pass
