@@ -8,15 +8,22 @@ meets: approvals through ``decide``, and other pauses (``run_plan``,
 Alongside those it emits the run events (``RunStarted``, text as it streams, tool
 calls, subagent runs, token totals) that a richer front end draws; the plain CLI
 ignores them.
+
+A turn can be stopped: ``should_stop`` is checked between stream chunks and before every
+stream, and ``STOP`` carries the reply's stop event to everything the reply runs (its tools,
+its subagents' model calls), where ``StopMiddleware`` starts nothing new once it is set.
 """
 import ast
+import contextvars
 import json
 import re
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
 
-from langchain_core.messages import AIMessage
+from langchain.agents.middleware import AgentMiddleware
+from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.types import Command
 
 from deep_agents_demo.core.messages import has_image, without_images
@@ -39,6 +46,46 @@ from deep_agents_demo.models.events import (
     ToolCallEnd,
     ToolCallStart,
 )
+
+
+# The stop event of the reply that is running, for everything it runs: the CLI sets it in the
+# reply's own context (ui/cli/reply.py); LangGraph copies it into tool threads and nested runs.
+# None everywhere else (plans, rooms and swarms run outside a reply's context).
+STOP: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar("reply_stop", default=None)
+STOPPED_TOOL = "Not run: the user stopped this reply."
+
+
+def stop_requested() -> bool:
+    """Has the user stopped the reply this code runs for?"""
+    event = STOP.get()
+    return event is not None and event.is_set()
+
+
+class StopMiddleware(AgentMiddleware):
+    """Once the reply is stopped, the agent (main or subagent) starts no new tool or model call:
+    a tool call gets a "not run" result, a model call ends the agent with a short note. A call
+    already running finishes. With no stop event in the context it does nothing."""
+
+    def wrap_model_call(self, request, handler):
+        return AIMessage(content="(stopped)") if stop_requested() else handler(request)
+
+    async def awrap_model_call(self, request, handler):
+        return AIMessage(content="(stopped)") if stop_requested() else await handler(request)
+
+    @staticmethod
+    def _not_run(request) -> ToolMessage:
+        call = request.tool_call
+        return ToolMessage(content=STOPPED_TOOL, tool_call_id=call["id"], name=call.get("name"))
+
+    def wrap_tool_call(self, request, handler):
+        return self._not_run(request) if stop_requested() else handler(request)
+
+    async def awrap_tool_call(self, request, handler):
+        return self._not_run(request) if stop_requested() else await handler(request)
+
+
+def _never() -> bool:
+    return False
 
 
 def turn_input(prompt, reload_skills=False):
@@ -418,13 +465,14 @@ def _speaker(label, namespace) -> str:
     return (f"{who} / subagent" if label else "subagent") if namespace else who
 
 
-def stream_once(agent, payload, config, sink, shown=None, label=None, progress=None) -> list:
+def stream_once(agent, payload, config, sink, shown=None, label=None, progress=None, should_stop=_never) -> list:
     """Stream one run of the agent loop; return the approval requests it paused on.
 
     ``shown`` collects the ids of emitted messages: after a pause, LangGraph sends
     the paused AI message again, and it should be shown once per turn. ``label``
     names who is speaking (e.g. "room / critic"; default "main"). ``progress`` is
-    the turn's ``_Progress`` (runs, open tool calls), kept across pauses.
+    the turn's ``_Progress`` (runs, open tool calls), kept across pauses. Once
+    ``should_stop()`` is true it reads nothing more: it closes the stream and returns.
     """
     paused, shown = {}, shown if shown is not None else set()
     silent = isinstance(sink, _Silent)  # build nothing nobody will see
@@ -436,7 +484,13 @@ def stream_once(agent, payload, config, sink, shown=None, label=None, progress=N
     # Include child updates so delegation/tool calls are observable; "messages"
     # brings the model's text as it is written (nobody sees it in a silent run).
     modes = ["updates"] if silent else ["updates", "messages"]
-    for namespace, mode, chunk in agent.stream(payload, config=config, stream_mode=modes, subgraphs=True):
+    stream = agent.stream(payload, config=config, stream_mode=modes, subgraphs=True)
+    for namespace, mode, chunk in stream:
+        if should_stop():
+            close = getattr(stream, "close", None)
+            if close is not None:
+                close()  # waits for a tool already running; its result is saved
+            return []
         if mode == "messages":
             message, metadata = chunk
             progress.chunk(namespace, message, metadata, _speaker(label, namespace), send)
@@ -481,7 +535,7 @@ def _nobody(request) -> dict:
 
 
 def run_turn(agent, prompt, config, sink, decide=None, runners=None, reload_skills=True, label=None,
-             quiet=False, show=None) -> None:
+             quiet=False, show=None, should_stop=None) -> None:
     """Run one user turn to the end.
 
     ``decide(request) -> dict`` answers approval pauses (None: reject them all).
@@ -489,9 +543,12 @@ def run_turn(agent, prompt, config, sink, decide=None, runners=None, reload_skil
     here, on the caller's thread, and their return value resumes the tool.
     ``quiet`` emits only delivered files and the final answer; ``show=False`` emits
     nothing at all. Around the turn it emits ``RunStarted`` and ``RunFinished``
-    (or ``RunError``, then re-raises, when the stream fails).
+    (or ``RunError``, then re-raises, when the stream fails). Once ``should_stop()`` is true
+    the turn ends at once, quietly: before every stream (the first and each resume) and
+    between its chunks.
     """
     decide, runners = decide or _nobody, runners or {}
+    should_stop = should_stop or _never
     payload, shown = turn_input(prompt, reload_skills), set()
     progress = _Progress(label or "main")
     run = progress.main
@@ -517,11 +574,16 @@ def run_turn(agent, prompt, config, sink, decide=None, runners=None, reload_skil
         target = sink if show else _Silent()
     target.emit(RunStarted(run.id, run.label))  # quiet and silent targets drop it
     while True:
+        if should_stop():
+            return
         try:
-            paused = stream_once(agent, payload, config, target, shown, label=label, progress=progress)
+            paused = stream_once(agent, payload, config, target, shown, label=label, progress=progress,
+                                 should_stop=should_stop)
         except Exception as error:
             target.emit(RunError(run.id, run.label, str(error)))
             raise
+        if should_stop():
+            return
         if not paused:
             target.emit(RunFinished(run.id, run.label, run.input_tokens, run.output_tokens,
                                     time.monotonic() - progress.started, time.time()))

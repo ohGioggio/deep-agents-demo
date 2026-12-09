@@ -28,6 +28,7 @@ from deep_agents_demo.ui.cli.render import (
     format_table,
     format_transcript,
 )
+from deep_agents_demo.ui.cli.reply import Replies, ReplyStopped
 
 GREETING = ("Ask anything. Ideas: a question about your indexed documents, "
             "'Remember that I prefer short answers', or the example skill: "
@@ -43,12 +44,13 @@ def confirm(question: str, ask=input) -> bool:
 
 
 def stream_turn(agent, prompt, config, reload_skills=True, approver=None, runners=None,
-                label=None, quiet=False, show=None, sink=None) -> None:
+                label=None, quiet=False, show=None, sink=None, should_stop=None) -> None:
     """One turn printed by the CLI renderer, with ``approver`` deciding paused calls
-    (without one, paused calls are rejected: nobody can approve them)."""
+    (without one, paused calls are rejected: nobody can approve them). ``should_stop`` ends
+    it early (a reply the user stopped, ui/cli/reply.py)."""
     approver = approver or Approvals()
     run_turn(agent, prompt, config, sink or CliRenderer(), approver.decide, runners, reload_skills, label,
-             quiet, show)
+             quiet, show, should_stop)
 
 
 class _NewestWorkers:
@@ -520,18 +522,36 @@ def run_chat(settings: Settings, user: str, thread: str, prompt: str | None = No
     prepare_workspace(settings)
     say(GREETING)
     with Resources.open(settings, notify=say, warn=_warn) as resources:
-        renderer = None
+        renderer = replies = None
         try:
                 runtime = build_runtime(resources, user, notify=say, chat=thread)
                 tables = box = None
-                sink, interaction, notify = None, CliInteraction(), None
+                interaction, notify = CliInteraction(), None
                 if rich:
                     renderer, interaction, tables = _rich_parts(verbose)
-                    sink, notify = renderer, renderer.notify
+                    notify = renderer.notify
+                view = renderer if renderer is not None else CliRenderer()
                 # The sink every turn, plan, room and swarm emits to: it saves each turn as a run.
-                recorder = RunRecorder(sink or CliRenderer(), resources.runs, usage_counter(), user=user,
+                recorder = RunRecorder(view, resources.runs, usage_counter(), user=user,
                                        model=settings.chat.model, say=notify or _warn)
                 sink = recorder
+                # Interactive replies run on a worker thread so Ctrl+C stops them (ui/cli/reply.py);
+                # a one-shot --prompt keeps the direct call, and Ctrl+C exits.
+                if prompt is None:
+                    replies = Replies(say, view=view)
+
+                def reply(text, active):
+                    """One chat reply (a message, or a /room's follow-up). Skills reload every turn
+                    (local files, cheap), so an approved change is visible from the next message.
+                    Interactive: on a worker thread, and Ctrl+C stops it (ReplyStopped)."""
+                    if replies is None:
+                        stream_turn(runtime.agent, text, session.config, reload_skills=True, approver=approver,
+                                    runners=active, quiet=quiet, sink=sink)
+                        return
+                    replies.run_reply(
+                        lambda config, **parts: stream_turn(runtime.agent, text, config, reload_skills=True,
+                                                            quiet=quiet, **parts),
+                        session.config, approver=approver, runners=active, sink=sink)
                 session = ChatSession(runtime.chats, thread, uploads=runtime.uploads, agents=runtime.agents,
                                       outputs=runtime.outputs, tables=tables, scope=runtime.scope,
                                       folders=runtime.folders, attachments=runtime.attachments)
@@ -565,8 +585,7 @@ def run_chat(settings: Settings, user: str, thread: str, prompt: str | None = No
                         if "summary" not in outcome:  # e.g. an unknown agent
                             say(f"Room not started: {outcome.get('error')}")
                             return
-                        stream_turn(runtime.agent, room_followup(question, names, outcome), session.config,
-                                    approver=approver, runners=active, quiet=quiet, sink=sink)
+                        reply(room_followup(question, names, outcome), active)
                 session.room = run_room
                 from deep_agents_demo.ui.cli.pipeline_command import PipelineCommands, parse_pipeline_command
                 pipeline_commands = PipelineCommands(
@@ -594,15 +613,22 @@ def run_chat(settings: Settings, user: str, thread: str, prompt: str | None = No
                         break
                     if line.lower() in {"exit", "quit", "/exit", "/quit"}:
                         break
-                    if not line or session.handle(line):
-                        if prompt is not None:
+                    if replies is not None:
+                        # A stopped reply still finishing writes its chat: nothing else may touch a
+                        # chat meanwhile (a message, /switch, /rename, /delete, /room, /pipeline).
+                        try:
+                            replies.finish()
+                        except KeyboardInterrupt:
                             break
+                    try:
+                        if not line or session.handle(line):
+                            if prompt is not None:
+                                break
+                            continue
+                        with recorder.turn(session.current, line):
+                            reply(session.content(line), runners())
+                    except ReplyStopped:  # the reply (or a /room's follow-up) was stopped: next line
                         continue
-                    # Skills reload every turn (local files, cheap), so an approved change is
-                    # visible from the next message.
-                    with recorder.turn(session.current, line):
-                        stream_turn(runtime.agent, session.content(line), session.config, reload_skills=True,
-                                    approver=approver, runners=runners(), quiet=quiet, sink=sink)
                     # An approved agent change: available from the next message (a room or plan
                     # in this message may have rebuilt the agents already). A rebuild that failed
                     # during the message is tried again here, once per message.
@@ -612,5 +638,10 @@ def run_chat(settings: Settings, user: str, thread: str, prompt: str | None = No
                     if prompt is not None:
                         break
         finally:  # before the resources' teardown, so nothing draws over it
+            if replies is not None:
+                try:
+                    replies.close()  # a stopped reply still running gets up to 1 s
+                except KeyboardInterrupt:
+                    pass
             if renderer is not None:
                 renderer.close()  # Ctrl+C mid-turn raises no RunError; stop the live view first

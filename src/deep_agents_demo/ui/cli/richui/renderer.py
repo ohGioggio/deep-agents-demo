@@ -33,6 +33,9 @@ from deep_agents_demo.ui.cli.richui.timeline import Timeline
 
 REFRESHES_PER_SECOND = 8
 TIMELINE_EVENTS = {"ToolCallEnd", "FileEvent", "StateSnapshot", "ApprovalRequested", "SubagentFinished"}
+# Tools whose run takes Ctrl+C as pause/stop (ctrl_c_controls): no "Ctrl+C to stop" meanwhile.
+PAUSABLE = {"run_plan", "start_room", "run_swarm"}
+STOP_HINT = "Ctrl+C to stop"
 # Notices the plan step's line already shows; every other notice is printed.
 SHOWN_BY_STEP_LINE = re.compile(r"^\[plan\] step \d+/\d+ (- .*|passed review)$")
 MARGIN = 1   # rows kept free under the Live region
@@ -99,6 +102,8 @@ class RichRenderer:
         self._calls: set[str] = set()         # the root run's tool calls still running
         self._notices: list[str] = []         # from notify(): drawn in Live, printed by _run
         self._pipeline_nodes: dict = {}       # pipeline node run id -> ("N/T", name), for its finish line
+        self._hint = False                    # a reply that Ctrl+C stops is running (stop_hint)
+        self._pausable: set[str] = set()      # running plan, room or swarm calls (Ctrl+C pauses them)
 
     # ---- what the Live region shows ----
     def __rich_console__(self, console, options):
@@ -111,6 +116,8 @@ class RichRenderer:
         smallest size leaves, the box what the tree leaves (at least 3 rows)."""
         height = console.size.height
         parts = [Text(message, style="approval") for message in list(self._notices)]
+        if self._hint and not self._pausable and not (self._box is not None and self._settled):
+            parts.append(Text(STOP_HINT, style="muted"))
         if self._waiting_since is not None:
             seconds = int(time.monotonic() - self._waiting_since)
             parts.append(Text(f"thinking… {seconds} s", style="muted"))
@@ -223,9 +230,12 @@ class RichRenderer:
             self._waiting_since = None
         if event.run_id == self._root:
             self._calls.add(event.tool_call_id)
+        if event.name in PAUSABLE:
+            self._pausable.add(event.tool_call_id)
 
     def _on_ToolCallEnd(self, event) -> None:
         """The root run's last running call ended: the model is thinking again."""
+        self._pausable.discard(event.tool_call_id)
         if event.run_id != self._root:
             return
         self._calls.discard(event.tool_call_id)
@@ -276,6 +286,7 @@ class RichRenderer:
         if run_id == self._root:
             self._root = None
             self._calls.clear()
+            self._hint = False
 
     # ---- helpers (state only; they queue output in _todo) ----
     def _start_live(self) -> None:
@@ -336,9 +347,49 @@ class RichRenderer:
         else:
             self._notices.append(message)   # list.append is atomic
 
+    def stop_hint(self) -> None:
+        """A reply that Ctrl+C stops starts: "Ctrl+C to stop" shows until it settles."""
+        with self._lock:
+            self._hint = True
+
+    def stop_reply(self) -> None:
+        """The reply was stopped (its events are closed by now): settle the screen as it is, the
+        answer box as written so far and the tree with unfinished calls marked cut, and take Live
+        down. The stopped reply's state stays until ``ready``."""
+        with self._io:
+            with self._lock:
+                self._hint = False
+                self._waiting_since = None
+                self._todo.append(("stop",))
+                self._settle(force=True)
+                if self._box is not None:
+                    self._box.footer = ""
+                self._flush()
+                todo, self._todo = self._todo, []
+            self._run(todo)
+
+    def ready(self) -> None:
+        """Accept the next reply: forget the stopped one (its root run, box, tree, speakers, and a
+        pause a prompt left behind)."""
+        with self._io:
+            with self._lock:
+                self._root = None
+                self._box = None
+                self._settled = False
+                self._timeline = Timeline(self.verbose)
+                self._subagents.clear()
+                self._speakers.clear()
+                self._labels.clear()
+                self._calls.clear()
+                self._pausable.clear()
+                self._pipeline_nodes.clear()
+                self._waiting_since = None
+                self._paused = self._want_live = self._hint = False
+
     def close(self) -> None:
         with self._io:
             with self._lock:
+                self._hint = False
                 self._waiting_since = None
                 self._root = None
                 self._calls.clear()

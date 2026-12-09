@@ -32,6 +32,7 @@ from deep_agents_demo.core.middleware import (
     ToolAccess,
 )
 from deep_agents_demo.core.tools import ToolRegistry, shell_block, tool_name
+from deep_agents_demo.core.turns import StopMiddleware
 from deep_agents_demo.models.agents import READ_ONLY
 
 IDENTITY = (
@@ -112,10 +113,12 @@ def _spec(agent, *, model, model_for, tools, skill_sources, access, max_calls,
     # Deep Agents gives subagents no to-do list; ToolAccess still applies the allowlist.
     listed = None if agent.read_only or agent.tools is None else frozenset(agent.tools)
     denied = frozenset(agent.disallowed) | frozenset(MAIN_ONLY) | (specialist_names - extras)
-    middleware = [ToolAccess(*access, allowed=allowed, listed=listed, denied=denied),
+    # StopMiddleware: a stopped reply starts nothing new in its subagents (or plan workers built
+    # from this spec in a reply), next to the patched tool calls Deep Agents gives every subagent.
+    middleware = [StopMiddleware(), ToolAccess(*access, allowed=allowed, listed=listed, denied=denied),
                   SubagentCallCap(min(max_calls, agent.max_turns or max_calls))]
     if allowed is None or "write_todos" in allowed:  # its prompt would mention an unusable tool
-        middleware.insert(0, TodoListMiddleware())
+        middleware.insert(1, TodoListMiddleware())
     if agent.skills:
         middleware.append(PinSkills(agent.skills))
     prompt = "\n\n".join(part for part in (agent.prompt, extra_prompt) if part)
@@ -201,7 +204,7 @@ def _assemble(model, features, *, skills_prefix, disabled_tools, agents, model_f
     access = (off, registry.skill_only(), registry.requirements())
     not_here = frozenset(MAIN_ONLY) | specialist_names  # denied to the general-purpose and researcher
     general_purpose = {**GENERAL_PURPOSE_SUBAGENT, "model": model, "skills": skill_sources,
-                       "middleware": [TodoListMiddleware(),
+                       "middleware": [StopMiddleware(), TodoListMiddleware(),
                                       ToolAccess(*access, denied=not_here),
                                       SubagentCallCap(max_calls)]}
     researcher = [{
@@ -214,7 +217,7 @@ def _assemble(model, features, *, skills_prefix, disabled_tools, agents, model_f
         "tools": lookups,
         "model": model,
         # Its lookups are its purpose, so only disabled tools are kept from it.
-        "middleware": [ToolAccess(off, denied=not_here), SubagentCallCap(max_calls)],
+        "middleware": [StopMiddleware(), ToolAccess(off, denied=not_here), SubagentCallCap(max_calls)],
     }] if lookups else []
     own = [_spec(agent, model=model, model_for=model_for, tools=tools, skill_sources=skill_sources,
                  access=access, max_calls=max_calls,
@@ -285,7 +288,8 @@ def build_agent(model, checkpointer, backend, features=(), *, skills_prefix="", 
         permissions=a.permissions,
         # Paused for the user's decision before they run; subagents inherit this.
         interrupt_on=a.interrupt_on or None,
-        middleware=[TodoListMiddleware(), *(m for f in a.features for m in f.middleware),
+        # StopMiddleware first: once the user stops the reply, no new model call or tool starts.
+        middleware=[StopMiddleware(), TodoListMiddleware(), *(m for f in a.features for m in f.middleware),
                     ToolAccess(*a.access), TaskLimiter(max_parallel),
                     *([NewAgentDelegation({spec["name"] for spec in subagents}, newest_workers,
                                           newest_settled)]

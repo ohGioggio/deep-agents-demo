@@ -1,5 +1,7 @@
 """The chat model client."""
+import contextvars
 import threading
+from collections.abc import Callable
 
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_openai import ChatOpenAI
@@ -53,14 +55,42 @@ def usage_counter() -> UsageCounter:
     return _USAGE
 
 
-def _client(settings: Settings, model: str, api_key, base_url) -> ChatOpenAI:
+# Called before every HTTP attempt of a chat model call (the first and each retry) when set in
+# the caller's context; it may raise to start no attempt. The chat sets one for a reply that can
+# be stopped (ui/cli/reply.py): after the stop, the client's own retries start nothing new.
+BEFORE_ATTEMPT: contextvars.ContextVar[Callable[[], None] | None] = contextvars.ContextVar(
+    "before_model_attempt", default=None)
+
+
+def _before_attempt(_request) -> None:
+    check = BEFORE_ATTEMPT.get()
+    if check is not None:
+        check()
+
+
+def _check_each_attempt(model: ChatOpenAI) -> ChatOpenAI:
+    """Run ``BEFORE_ATTEMPT`` before each request the model's HTTP client sends. The client retries
+    inside one call (``max_retries``), so this is the only place a retry can be refused. The hook
+    is added once to a client that several models may share."""
+    client = getattr(getattr(model, "root_client", None), "_client", None)
+    hooks = getattr(client, "event_hooks", None)
+    if hooks is not None and _before_attempt not in hooks.get("request", []):
+        client.event_hooks = {**hooks, "request": [*hooks.get("request", []), _before_attempt]}
+    return model
+
+
+def _client(settings: Settings, model: str, api_key, base_url, http_client=None) -> ChatOpenAI:
     # Shares the request cap with the embeddings; retries ride out transient errors, and the
     # timeout turns a hung request into one of them instead of a wait without end.
-    return ChatOpenAI(model=model, api_key=api_key, base_url=base_url,
-                      rate_limiter=rate_limiter(settings.requests_per_minute), max_retries=6,
-                      timeout=settings.request_timeout,
-                      stream_usage=True,  # token counts on streamed answers too
-                      callbacks=[_USAGE])  # counted for the run store (persistence/runs.py)
+    # ``http_client`` replaces the default HTTP client (tests pass one with a fake transport).
+    extra = {"http_client": http_client} if http_client is not None else {}
+    return _check_each_attempt(ChatOpenAI(
+        model=model, api_key=api_key, base_url=base_url,
+        rate_limiter=rate_limiter(settings.requests_per_minute), max_retries=6,
+        timeout=settings.request_timeout,
+        stream_usage=True,  # token counts on streamed answers too
+        callbacks=[_USAGE],  # counted for the run store (persistence/runs.py)
+        **extra))
 
 
 def chat_model(settings: Settings, model: str | None = None) -> ChatOpenAI:

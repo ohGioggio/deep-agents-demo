@@ -326,8 +326,26 @@ agents and after `/image ` the PNG and JPG files in the folder you type and afte
 `/rename` takes a new name, so it shows no list. The menu and the box resize
 with the terminal.
 
-Ctrl+C in an ordinary turn ends the chat; while a plan, a room or a swarm runs, the first
-press pauses it and the second stops it.
+Ctrl+C while the agent replies stops that reply at once and keeps the chat (the screen shows
+"Ctrl+C to stop" meanwhile). Send a message to go on; Ctrl+C at the prompt quits, so a quick
+double press stops the reply and then quits (the chat is saved). A stop discards the answer
+being written: its model call ends at the next token and none of it is saved, so the next
+message continues from the last complete one. Nothing new starts after the stop, in the reply
+or in its subagents, and a failed model request is not retried. A tool or a model request
+already running finishes in the background (a tool's result is kept in the chat's history);
+but if that tool itself calls the chat model after the stop, that call is cut off. The next
+message or command waits for it and shows "Finishing the stopped reply… N s" (Ctrl+C there
+quits). That wait is at most one running tool (a sandbox command up to its timeout) or one
+model request that has not answered yet (up to the request timeout), plus the provider's
+retry delay when a request had just failed: up to 120 s when the provider asks for it with
+Retry-After. In
+`/runs` the stopped turn is `interrupted`. While a plan, a room or a swarm runs, Ctrl+C keeps
+its own meaning: the first press pauses it and the second stops it; at an approval prompt it
+rejects the change. With `--prompt`, Ctrl+C ends the program as before. Known limits: a press
+during an approval prompt or a plan, room or swarm can still land inside the screen's drawing,
+as before; a press just after a reply ends and before the prompt still ends the app; and a
+stopped reply's rare notices (a sandbox reconnecting, an embedding retry) can print over the
+input box.
 
 The Rich UI is only used when you chat (no `--prompt`), stdin and stdout are both
 terminals, and `--plain` is not given. Otherwise (`--prompt`, output piped or
@@ -1368,6 +1386,7 @@ src/deep_agents_demo/
     │   ├── main.py      #   parses arguments and dispatches (the deep-agents-demo script)
     │   ├── repl.py      #   chat loop and slash commands
     │   ├── render.py    #   prints events, chat tables and transcripts
+    │   ├── reply.py     #   runs a chat reply on a worker thread; Ctrl+C stops it
     │   ├── prompts.py   #   the approval prompt and questions (Interaction over input())
     │   ├── richui/      #   the Rich terminal UI (only used in a terminal; --plain turns it off)
     │   │   ├── mode.py        #   Rich or plain: interactive, no --plain, stdin and stdout terminals

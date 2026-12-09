@@ -15,6 +15,8 @@ from deep_agents_demo.models.events import (
 )
 from deep_agents_demo.persistence.chats import ChatInfo, shorten
 
+STOP_HINT = "(Ctrl+C to stop)"
+
 
 def format_table(chats: list[ChatInfo], current: str | None = None, width: int = 48) -> str:
     if not chats:
@@ -109,6 +111,16 @@ class CliRenderer:
             self.write("[todos] " + json.dumps(list(event.todos), ensure_ascii=False))
         elif isinstance(event, (NoticeEvent, FinalAnswerEvent)):
             self.write(event.text)
+
+    def stop_hint(self) -> None:
+        """A reply that Ctrl+C stops starts: say so, once."""
+        self.write(STOP_HINT)
+
+    def stop_reply(self) -> None:
+        """Nothing to settle: plain output is printed as it comes."""
+
+    def ready(self) -> None:
+        """Nothing to reset."""
 
 
 def run_when(started_at: float) -> str:
