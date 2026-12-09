@@ -133,9 +133,67 @@ def _paragraphs(text: str) -> str:
     return "\n".join(_literal_lines(text))
 
 
+_LIST_LINE = re.compile(r"(?:([-*+])|([0-9]{1,9})[.)])[ \t]+")
+_SPACED_RULE = re.compile(r"([-*+])(?:[ \t]*\1){2,}[ \t]*")
+_TASK = re.compile(r"\[[ xX]\](?=\s|$)")
+
+
+def _list_item(line: str) -> tuple[str, str, str | None] | None:
+    """A model-written list line as (kind `-` or `1`, content, the written digits or None); None for any other
+    line, including a spaced rule such as `* * *`."""
+    m = _LIST_LINE.match(line)
+    content = line[m.end():] if m else ""
+    if not m or not content.strip() or _SPACED_RULE.fullmatch(line):
+        return None
+    return ("-", content, None) if m.group(1) else ("1", content, m.group(2))
+
+
+def _quoted_lines(text: str) -> list[str]:
+    """Model text as literal lines for a quote, with its list lines as real list items (the rules are in
+    `_list_item`). A list has a blank line before and after it where text is next to it, so it can't merge with
+    a paragraph (a lazy continuation); a bullet and a numbered run need none. The displayed number must be the
+    written one: an item that is not the previous number + 1 switches `.`/`)`, which starts a new list. Neither
+    a list line nor the text line before one has a hard break."""
+    lines = _lines(text)
+    items = [_list_item(line) for line in lines]
+    out: list[str] = []
+    prev: int | None = None
+    delim = "."
+    for i, line in enumerate(lines):
+        item = items[i]
+        if item:
+            kind, content, digits = item
+            if out and out[-1] and not items[i - 1]:
+                out.append("")
+            body = _escape(content, line_start=True)
+            if _TASK.match(content):
+                body = "\\" + body
+            if kind == "-":
+                out.append("- " + body)
+                prev = None
+            else:
+                n = int(digits)
+                if prev is None:
+                    delim = "."
+                elif n != prev + 1:
+                    delim = ")" if delim == "." else "."
+                out.append(digits + delim + " " + body)
+                prev = n
+            if i + 1 < len(lines) and lines[i + 1].strip() and not items[i + 1]:
+                out.append("")
+        elif not line.strip():
+            out.append("")
+        else:
+            prev = None
+            hard = i + 1 < len(lines) and lines[i + 1].strip() and not items[i + 1]
+            out.append(_literal(line) + ("\\" if hard else ""))
+    return out
+
+
 def _quote(text: str) -> str:
-    """Model text as one block quote of literal lines; a blank line stays a paragraph break inside it."""
-    return "\n".join("> " + line if line else ">" for line in _literal_lines(text))
+    """Model text as one block quote of literal lines; a blank line stays a paragraph break inside it, and a
+    list the model wrote stays a list."""
+    return "\n".join("> " + line if line else ">" for line in _quoted_lines(text))
 
 
 def _fenced_json(v: Any) -> str:

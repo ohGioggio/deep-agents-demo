@@ -104,22 +104,119 @@ def norm(text):
     return "\n".join(out).strip("\n")
 
 
-def seen_in_quote(md, text):
-    """Parse the quote of `text`; fail unless it is one blockquote of plain text. Return the text a reader sees."""
-    tokens = md.parse(_quote(text))
-    kinds = {t.type for t in tokens}
-    assert kinds <= {"blockquote_open", "blockquote_close", "paragraph_open", "paragraph_close", "inline"}, \
-        (text, kinds)
-    assert [t.type for t in tokens].count("blockquote_open") == 1, text
-    paragraphs = []
+ORACLE_ITEM = re.compile(r"(?:([-*+])|([0-9]{1,9})[.)])[ \t]+")
+ORACLE_RULE = re.compile(r"([-*+])(?:[ \t]*\1){2,}[ \t]*")
+ORACLE_TOKENS = {"blockquote_open", "blockquote_close", "paragraph_open", "paragraph_close", "inline",
+                 "bullet_list_open", "bullet_list_close", "ordered_list_open", "ordered_list_close",
+                 "list_item_open", "list_item_close"}
+
+
+def oracle_lines(text):
+    """The model's lines as a Markdown parser splits them: CRLF and a lone CR end a line, NUL is U+FFFD."""
+    return text.replace("\0", "\ufffd").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+
+
+def oracle_item(line):
+    """("ul", None, content) or ("ol", written number, content) for a list line, else None. A list line has no
+    leading whitespace, a marker (-, *, + or 1-9 digits and . or )), one or more spaces or tabs, then content
+    that is not blank; a spaced rule (the same -, * or + three or more times, spaces or tabs between) is not one."""
+    m = ORACLE_ITEM.match(line)
+    if not m or not line[m.end():].strip() or ORACLE_RULE.fullmatch(line):
+        return None
+    content = line[m.end():].strip()
+    return ("ol", int(m.group(2)), content) if m.group(2) else ("ul", None, content)
+
+
+def expected_units(text):
+    """What a reader must see, in order: ("li", kind, number, content) for each list line, and ("p", [lines])
+    for each run of text lines with no blank line or list line between them. Lines compare stripped."""
+    units, para = [], None
+    for line in oracle_lines(text):
+        if not line.strip():
+            para = None
+            continue
+        item = oracle_item(line)
+        if item:
+            units.append(("li",) + item)
+            para = None
+        else:
+            if para is None:
+                para = []
+                units.append(("p", para))
+            para.append(line.strip())
+    return units
+
+
+def rendered_units(tokens):
+    """The same shape read from markdown-it tokens; raises AssertionError on anything else."""
+    types = [t.type for t in tokens]
+    assert set(types) <= ORACLE_TOKENS, ("unexpected tokens", sorted(set(types) - ORACLE_TOKENS))
+    assert types.count("blockquote_open") == 1 and types[0] == "blockquote_open" \
+        and types[-1] == "blockquote_close", "not exactly one blockquote around everything"
+    units, lists, item = [], [], None
     for t in tokens:
-        if t.type == "inline":
-            parts = []
-            for c in t.children:
-                assert c.type in ("text", "softbreak", "hardbreak"), (text, c.type)
-                parts.append("\n" if c.type != "text" else c.content)
-            paragraphs.append("".join(parts))
-    return "\n\n".join(paragraphs)
+        if t.type in ("bullet_list_open", "ordered_list_open"):
+            assert not lists, "nested list"
+            start = t.attrGet("start")
+            lists.append(["ol" if t.type == "ordered_list_open" else "ul", 1 if start is None else int(start)])
+        elif t.type in ("bullet_list_close", "ordered_list_close"):
+            lists.pop()
+        elif t.type == "list_item_open":
+            kind, number = lists[-1]
+            item = ["li", kind, number if kind == "ol" else None, None]
+            lists[-1][1] += 1
+        elif t.type == "list_item_close":
+            assert item[3] is not None, "empty list item"
+            units.append(tuple(item))
+            item = None
+        elif t.type == "inline":
+            kinds = [c.type for c in t.children]
+            assert set(kinds) <= {"text", "hardbreak"}, ("inline markup or soft break", kinds)
+            if item is not None:
+                assert item[3] is None, "a list item holds more than one paragraph"
+                assert kinds == ["text"] or kinds == [], ("a list item holds more than one line", kinds)
+                item[3] = "".join(c.content for c in t.children).strip()
+            else:
+                lines, cur = [], ""
+                for c in t.children:
+                    if c.type == "hardbreak":
+                        lines.append(cur.strip())
+                        cur = ""
+                    else:
+                        cur += c.content
+                units.append(("p", lines + [cur.strip()]))
+    return units
+
+
+def check_quote(text, tokens):
+    """Fail unless the tokens of the quote of `text` show each non-blank line of `text` as exactly one thing: a
+    list item of its kind holding one paragraph with the line's content and, if ordered, displaying the written
+    number; or a line of a paragraph, with the paragraphs (runs of text lines) as written. One blockquote,
+    nothing else."""
+    expected, seen = expected_units(text), rendered_units(tokens)
+    assert seen == expected, ("rendered differently", text, expected, seen)
+
+
+WRONG_QUOTES = [
+    # (model text, a wrong raw quote a buggy _quote could produce, what is wrong)
+    ("- a\n\nb", "> - a\n>\n>   b", "the item swallows the next paragraph"),
+    ("- a\nb", "> a\n>\n> - b", "the text line is the item and the list line is text"),
+    ("- a\n- b", "> 1. a\n> 2. b", "a bullet list rendered as a numbered one"),
+    ("3. a\n2. b\n1. c", "> 1. a\n> 1. b\n> 1. c", "renumbered"),
+    ("- a\n- b", "> - a\n>\n> 1. b", "one list split, the second item numbered"),
+    ("x\ny\n- a", "> x\n>\n> y\n>\n> - a", "a line break became a paragraph break"),
+    ("3. a\n2. b\n1. c", "> 3. a\n> 2. b\n> 1. c", "displayed 3, 4, 5 (the v0.9.3 Task 2 output)"),
+    ("x\n\ny", "> x\\n> y", "a paragraph break became a line break"),
+    ("x\ny", "> x\n> y", "a soft break (shows as a space)"),
+    ("- a\nb", "> - a\n> b", "lazy continuation: b inside the item"),
+    ("- a\n  - b", "> - a\n>   - b", "nested list"),
+    ("* * *", r"> - \* \*", "a spaced rule became an item"),
+    ("# h", "> # h", "a heading"),
+    ("a", "a", "no blockquote"),
+    ("a\nb", "> a\n\nb", "text escaped the blockquote"),
+    ("- *a*", "> - *a*", "emphasis in an item"),
+]
+
 
 
 def cells_of(md, content):
@@ -143,6 +240,45 @@ def random_strings(count, seed=20261203):
     return ["".join(rng.choice(alphabet) for _ in range(rng.randint(0, 40))) for _ in range(count)]
 
 
+LIST_PREFIXES = ["- ", "* ", "+ ", "-\t", "1. ", "2. ", "3) ", "1) ", "0. ", "007. ", "10. ", "9. ", "5) ",
+                 "123456789. ", "999999999) ", "1.\t", "2)   ", "-    ", "1.     "]
+NOT_LIST_PREFIXES = ["", "", "-", "1.", "1234567890. ", "  - ", "\t1. ", " * ", "--", "3.5 ", "\u00a0- "]
+CONTENT_STARTS = ["", "", "", "# ", "> ", "    ", "\t", "***", "---", "```", "~~~", "|a|b|", "|---|---|", "[^1]: ",
+                  "<div>", "[ ] ", "[x] ", "[X] ", "[ ]", "- ", "* ", "+ ", "1. ", "2) ", "= ", "===", "[a]: ",
+                  "![i](a) ", "\\", "&amp; ", "_", "`"]
+WORDS = ["a", "item", "x y", "INV-2291", "EUR 149.00", "snake_case", "a*b", "[a](b)", "<http://x>", "~~s~~",
+         "\\", "&#65;", "^[n]", "end  ", "\u2028- b", "\u00a0", "\f", "日本"]
+SPACED_RULES = ["* * *", "- - -", "+ + +", "-  -\t-", "*\t*\t*\t*", "_ _ _", "- -", "* * * x", "- - - -"]
+BREAKS = ["\n"] * 6 + ["\r\n", "\r", "\n\n", "\n\n\n"]
+
+
+def random_list_texts(count, seed=20261207):
+    """Model-like texts where at least half the lines are list-shaped."""
+    rng = random.Random(seed)
+    texts = []
+    for _ in range(count):
+        parts = []
+        for _ in range(rng.randint(1, 8)):
+            r = rng.random()
+            if r < 0.6:
+                prefix = rng.choice(LIST_PREFIXES)
+            elif r < 0.7:
+                parts.append(rng.choice(SPACED_RULES))
+                parts.append(rng.choice(BREAKS))
+                continue
+            elif r < 0.75:
+                parts.append(rng.choice(["", " ", "\t"]))
+                parts.append(rng.choice(BREAKS))
+                continue
+            else:
+                prefix = rng.choice(NOT_LIST_PREFIXES)
+            words = " ".join(rng.choice(WORDS) for _ in range(rng.randint(0, 3)))
+            parts.append(prefix + rng.choice(CONTENT_STARTS) + words)
+            parts.append(rng.choice(BREAKS))
+        texts.append("".join(parts[:-1] if rng.random() < 0.7 else parts))
+    return texts
+
+
 def one_line(text):
     return " ".join(text.replace("\r\n", "\n").replace("\r", "\n").split("\n"))
 
@@ -152,7 +288,13 @@ class QuoteTextTests(unittest.TestCase):
         for name, md in CONFIGS.items():
             for text in texts:
                 with self.subTest(config=name, text=text[:60]):
-                    self.assertEqual(norm(seen_in_quote(md, text)), norm(text))
+                    check_quote(text, md.parse(_quote(text)))
+
+    def test_list_heavy_random_strings_read_back_as_written(self):
+        self.check(random_list_texts(5000))
+
+    def test_realistic_texts_read_back_as_written(self):
+        self.check(REALISTIC + REALISTIC_LISTS)
 
     def test_hostile_strings_read_back_as_written(self):
         self.check(HOSTILE)
@@ -172,8 +314,8 @@ class QuoteTextTests(unittest.TestCase):
                 self.assertIsNone(re.search(r"[^\n]" + re.escape(BS) + r"[,.\-():]", body), line)
 
     def test_line_start_blocks_are_escaped(self):
-        raw = _quote("- Refund\n1. one\n# h\n> q\n| t")
-        self.assertEqual(raw, "> " + BS + "- Refund" + BS + "\n> 1" + BS + ". one" + BS + "\n> " + BS + "# h" + BS
+        raw = _quote("-Refund\n1.\n# h\n> q\n| t")
+        self.assertEqual(raw, "> " + BS + "-Refund" + BS + "\n> 1" + BS + "." + BS + "\n> " + BS + "# h" + BS
                          + "\n> " + BS + "> q" + BS + "\n> " + BS + "| t")
 
     def test_mid_line_text_is_not_escaped(self):
@@ -197,6 +339,196 @@ class QuoteTextTests(unittest.TestCase):
 
     def test_hard_break_only_before_a_non_blank_line(self):
         self.assertEqual(_quote("a\n\nb\n"), "> a\n>\n> b\n>")
+
+
+def quote_html(md, text):
+    page = md.render(_quote(text))
+    return re.sub(r">\s+", ">", re.sub(r"\s+<", "<", page.replace("<blockquote>", "").replace("</blockquote>", ""))).strip()
+
+
+class QuotedListTests(unittest.TestCase):
+    def each(self, text, expected):
+        for name, md in CONFIGS.items():
+            with self.subTest(config=name, text=text):
+                self.assertEqual(quote_html(md, text), expected)
+
+    def test_a_bullet_list_between_paragraphs(self):
+        text = "Please provide:\n- The dates\n- The IDs\nThanks."
+        self.each(text, "<p>Please provide:</p><ul><li>The dates</li><li>The IDs</li></ul><p>Thanks.</p>")
+        self.assertEqual(_quote(text), "> Please provide:\n>\n> - The dates\n> - The IDs\n>\n> Thanks.")
+
+    def test_an_ordered_list_keeps_the_numbers(self):
+        self.each("Steps:\n1. Reset\n2. Retry", "<p>Steps:</p><ol><li>Reset</li><li>Retry</li></ol>")
+        self.assertEqual(_quote("3) c\n4) d"), "> 3. c\n> 4. d")
+        self.assertIn('start="3"', CONFIGS["gfm"].render(_quote("3) c\n4) d")))
+
+    def test_item_content_cannot_start_a_block(self):
+        text = "- # x\n- > q\n- ***\n- [a](u)"
+        for name, md in CONFIGS.items():
+            with self.subTest(config=name):
+                page = md.render(_quote(text))
+                self.assertEqual(page.count("<ul>"), 1)
+                self.assertEqual(page.count("<li>"), 4)
+                for item in ("# x", "> q", "***", "[a](u)"):
+                    self.assertIn("<li>" + item.replace(">", "&gt;") + "</li>", page)
+                for tag in ("<h1", "<hr", "<a", "<blockquote>\n<blockquote"):
+                    self.assertNotIn(tag, page)
+        self.assertEqual(_quote(text), "> - " + BS + "# x\n> - " + BS + "> q\n> - " + BS + "*" + BS + "*" + BS + "*\n> - [a" + BS + "](u)")
+
+    def test_an_indented_line_is_text_not_a_nested_list(self):
+        for name, md in CONFIGS.items():
+            with self.subTest(config=name):
+                page = md.render(_quote("- item\n  - sub"))
+                self.assertEqual(page.count("<ul>"), 1)
+                self.assertEqual(page.count("<li>"), 1)
+                self.assertIn("<p>- sub</p>", page)  # the renderer drops the no-break indent
+
+    def test_a_line_after_a_list_is_not_a_lazy_continuation(self):
+        for name, md in CONFIGS.items():
+            with self.subTest(config=name):
+                page = md.render(_quote("- a\nlazy text"))
+                self.assertIn("<li>a</li>", page)
+                self.assertIn("<p>lazy text</p>", page)
+
+    def test_a_number_line_after_a_bullet_does_not_merge_into_the_item(self):
+        for name, md in CONFIGS.items():
+            with self.subTest(config=name):
+                page = md.render(_quote("- a\n2. b\n- c"))
+                self.assertEqual(page.count("<li>"), 3)
+                self.assertNotIn("a 2.", page.replace("\n", " "))
+
+    def test_numbers_and_markers_without_a_space_stay_text(self):
+        self.each("3.5 stars\n149.00 EUR", "<p>3.5 stars<br />149.00 EUR</p>")
+        self.assertEqual(_quote("3.5 stars\n149.00 EUR"), "> 3.5 stars" + BS + "\n> 149.00 EUR")
+        self.assertEqual(_quote("-not a list"), "> " + BS + "-not a list")
+        self.assertEqual(_quote("-- x"), "> " + BS + "-- x")
+        self.assertEqual(_quote("- "), "> " + BS + "- ")
+
+    def test_no_hard_break_on_or_just_before_a_list(self):
+        raw = _quote("intro\n- a\n- b\nafter\nmore")
+        self.assertEqual(raw, "> intro\n>\n> - a\n> - b\n>\n> after" + BS + "\n> more")
+
+    def test_a_list_at_the_edges_and_next_to_blank_lines(self):
+        self.assertEqual(_quote("- a\n- b"), "> - a\n> - b")
+        self.assertEqual(_quote("x\n\n- a\n\ny"), "> x\n>\n> - a\n>\ny".replace("\n>\ny", "\n>\n> y"))
+        self.assertEqual(_quote("- a\n"), "> - a\n>")
+
+    def test_a_tab_after_the_marker_and_a_long_gap_make_a_list(self):
+        self.assertEqual(_quote("1.\tone\n2)     two"), "> 1. one\n> 2. two")
+
+
+class OracleTests(unittest.TestCase):
+    """The oracle itself: every wrong quote in WRONG_QUOTES must fail it, in every config."""
+
+    def test_the_oracle_rejects_each_wrong_quote(self):
+        for name, md in CONFIGS.items():
+            for text, raw, why in WRONG_QUOTES:
+                with self.subTest(config=name, why=why):
+                    with self.assertRaises(AssertionError):
+                        check_quote(text, md.parse(raw))
+
+    def test_the_oracle_accepts_the_right_quotes(self):
+        for name, md in CONFIGS.items():
+            for text, raw in [("- a\n\nb", "> - a\n>\n> b"), ("3. a\n2. b\n1. c", "> 3. a\n> 2) b\n> 1. c"),
+                              ("x\ny\n- a", "> x\\\n> y\n>\n> - a"), ("* * *", r"> \* \* \*"), ("", ">")]:
+                with self.subTest(config=name, text=text):
+                    check_quote(text, md.parse(raw))
+
+    def test_the_generator_is_list_heavy(self):
+        lines = [l for t in random_list_texts(5000) for l in oracle_lines(t) if l.strip()]
+        self.assertGreaterEqual(sum(bool(ORACLE_ITEM.match(l)) for l in lines) / len(lines), 0.5)
+
+
+def displayed_numbers(text):
+    numbers = []
+    for t in CONFIGS["gfm"].parse(_quote(text)):
+        if t.type == "ordered_list_open":
+            start = t.attrGet("start")
+            n = 1 if start is None else int(start)
+        elif t.type == "list_item_open" and t.markup in ".)":
+            numbers.append(n)
+            n += 1
+    return numbers
+
+
+class ListFixTests(unittest.TestCase):
+    def test_the_displayed_numbers_are_the_written_ones(self):
+        cases = {
+            "3. a\n2. b\n1. c": ("> 3. a\n> 2) b\n> 1. c", [3, 2, 1]),
+            "1. a\n1. b\n1. c": ("> 1. a\n> 1) b\n> 1. c", [1, 1, 1]),
+            "1. a\n5. b": ("> 1. a\n> 5) b", [1, 5]),
+            "1) a\n1. b\n2) c": ("> 1. a\n> 1) b\n> 2) c", [1, 1, 2]),
+            "1. a\n\n3. b": ("> 1. a\n>\n> 3) b", [1, 3]),
+            "1. a\n\n2. b": ("> 1. a\n>\n> 2. b", [1, 2]),
+            "1. a\n2. b\n3. c": ("> 1. a\n> 2. b\n> 3. c", [1, 2, 3]),
+            "1) a\n2) b": ("> 1. a\n> 2. b", [1, 2]),
+            "0. a\n1. b": ("> 0. a\n> 1. b", [0, 1]),
+            "007. a\n008. b": ("> 007. a\n> 008. b", [7, 8]),
+            "Intro\n5. a\n6. b": ("> Intro\n>\n> 5. a\n> 6. b", [5, 6]),
+            "1. a\n- b\n2. c": ("> 1. a\n> - b\n> 2. c", [1, 2]),
+            "1234567890. a": ("> 1234567890. a", []),
+        }
+        for text, (raw, numbers) in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(_quote(text), raw)
+                self.assertEqual(displayed_numbers(text), numbers)
+                for md in CONFIGS.values():
+                    check_quote(text, md.parse(_quote(text)))
+
+    def test_no_blank_line_between_a_bullet_run_and_a_numbered_run(self):
+        text = "- a\n2. b\n- c\n2) d"
+        self.assertEqual(_quote(text), "> - a\n> 2. b\n> - c\n> 2. d")
+        for md in CONFIGS.values():
+            self.assertEqual(quote_html(md, text), '<ul><li>a</li></ul><ol start="2"><li>b</li></ol>'
+                                                   '<ul><li>c</li></ul><ol start="2"><li>d</li></ol>')
+
+    def test_task_brackets_are_escaped(self):
+        self.assertEqual(_quote("- [ ] task\n- [x] done\n1. [X] big"),
+                         "> - " + BS + "[ ] task\n> - " + BS + "[x] done\n> 1. " + BS + "[X] big")
+        self.assertEqual(_quote("- [ ]\n- [x]y\n- [a] b"), "> - " + BS + "[ ]\n> - [x]y\n> - [a] b")
+        for md in CONFIGS.values():
+            self.assertEqual(quote_html(md, "- [ ] task\n- [x] done"), "<ul><li>[ ] task</li><li>[x] done</li></ul>")
+
+    def test_spaced_rules_stay_text(self):
+        cases = {
+            "* * *": (BS + "* " + BS + "* " + BS + "*", "<p>* * *</p>"),
+            "- - -": (BS + "- - -", "<p>- - -</p>"),
+            "+ + +": (BS + "+ + +", "<p>+ + +</p>"),
+            "- ---": (BS + "- ---", "<p>- ---</p>"),
+            "-  -\t-": (BS + "-  -\t-", "<p>-  -\t-</p>"),
+        }
+        for text, (raw, html) in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(_quote(text), "> " + raw)
+                for md in CONFIGS.values():
+                    self.assertEqual(quote_html(md, text), html)
+        # not spaced rules: two marks, or more after the marks, or mixed marks
+        self.assertEqual(_quote("- -"), "> - " + BS + "-")
+        self.assertEqual(_quote("* * * x"), "> - " + BS + "* " + BS + "* x")
+        self.assertEqual(_quote("* - *"), "> - " + BS + "- " + BS + "*")
+        self.assertEqual(_quote("- a\n* * *\n- b"), "> - a\n>\n> " + BS + "* " + BS + "* " + BS + "*\n>\n> - b")
+        self.assertEqual(_quote("x\n- - -\ny"), "> x" + BS + "\n> " + BS + "- - -" + BS + "\n> y")
+
+
+class TaskBracketRawTests(unittest.TestCase):
+    """The parser configs have no task-list plugin, so check the raw text: no list item of a quoted value may
+    start with an unescaped task bracket, whatever whitespace follows it."""
+    ITEM_WITH_TASK = re.compile(r"^> (?:[-*+]|\d{1,9}[.)]) \[[ xX]\](?=\s|$)")
+    CASES = ["- [ ]\f x", "- [x]\v y", "- [X]\f", "1. [ ]\f z", "- [ ] plain"]
+
+    def test_no_item_starts_with_an_unescaped_task_bracket(self):
+        bad = []
+        for text in self.CASES + HOSTILE + random_strings(5000) + random_list_texts(5000):
+            for line in _quote(text).split("\n"):
+                if self.ITEM_WITH_TASK.match(line):
+                    bad.append((text[:40], line[:40]))
+        self.assertEqual(bad[:5], [])
+        self.assertEqual(len(bad), 0)
+
+    def test_the_cases_are_escaped(self):
+        for text in self.CASES:
+            with self.subTest(text=text):
+                self.assertIn(BS + "[", _quote(text))
 
 
 class TableCellTests(unittest.TestCase):
@@ -411,6 +743,17 @@ REALISTIC = [
 ] + _triage_texts()
 
 
+REALISTIC_LISTS = [
+    "Hi Marta,\n\nTo help us investigate, could you please provide:\n- The dates of both charges\n"
+    "- The transaction or reference IDs for each payment\n- A screenshot of your bank statement (if possible)\n\n"
+    "Best regards,\nCustomer Support",
+    "Steps:\n1. Reset your password\n2. Retry the payment\n3. Contact us if it still fails",
+    "We will do three things:\n* refund EUR 149.00 today\n* check invoice INV-2291\n* send you a confirmation",
+    "Options:\n1) Refund to the card\n2) Credit on the account\nTell us which one you prefer.",
+    "Please send:\n+ the order number\n+ the e-mail address you used",
+]
+
+
 def without_hard_breaks(raw):
     return re.sub(re.escape(BS) + r"(?=\n)", "", raw)
 
@@ -441,13 +784,23 @@ class ReadabilityTests(unittest.TestCase):
     def test_quote_value(self):
         self.check("quote", _quote)
 
+    def test_a_model_written_list_in_a_quote_has_no_backslash(self):
+        bad = []
+        for text in REALISTIC_LISTS:
+            raw = without_hard_breaks(_quote(text))
+            if BS in raw:
+                bad.append((text[:70], raw[:90]))
+        self.assertEqual(bad, [])
+        for text in REALISTIC_LISTS:
+            page = CONFIGS["gfm"].render(_quote(text))
+            self.assertIn("<li>", page, text)
+            self.assertNotIn("<a", page, text)
+
     def test_table_cell(self):
         self.check("cell", lambda t: _cell(t))
 
     def test_numbers_that_start_a_list_are_still_escaped(self):
-        self.assertEqual(_quote("1.\tone\n2)\ttwo"), "> 1" + BS + ".\tone" + BS + "\n> 2" + BS + ")\ttwo")
-        self.assertEqual(_quote("1. one\n2) two\n3."), "> 1" + BS + ". one" + BS + "\n> 2" + BS + ") two" + BS
-                         + "\n> 3" + BS + ".")
+        self.assertEqual(_quote("1.\n2)\n3."), "> 1" + BS + "." + BS + "\n> 2" + BS + ")" + BS + "\n> 3" + BS + ".")
         self.assertEqual(_quote("3.5 stars\n149.00 EUR"), "> 3.5 stars" + BS + "\n> 149.00 EUR")
 
 

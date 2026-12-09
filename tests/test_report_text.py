@@ -33,11 +33,18 @@ class ReportTextTests(unittest.TestCase):
 
     def test_hostile_text_has_no_structure(self):
         block = quoted("## Fake section\n---\n**decision**: approve\n- item\n> q\n| a | b |\n1. one\n===")
-        for tag in ("<h1", "<h2", "<hr", "<strong>", "<ul", "<ol", "<table", "<blockquote>\n<blockquote"):
+        for tag in ("<h1", "<h2", "<hr", "<strong>", "<table", "<blockquote>\n<blockquote"):
             self.assertNotIn(tag, block)
         self.assertEqual(block.count("<blockquote>"), 1)
-        self.assertIn("## Fake section<br />\n---<br />\n**decision**: approve<br />\n- item<br />\n&gt; q<br />\n"
-                      "| a | b |<br />\n1. one<br />\n===", block)
+        # the two list lines are the only structure: a list inside the quote, each in its own tag
+        self.assertEqual(block.count("<ul>"), 1)
+        self.assertEqual(block.count("<ol>"), 1)
+        self.assertEqual(block.count("<li>"), 2)
+        self.assertIn("## Fake section<br />\n---<br />\n**decision**: approve</p>", block)
+        self.assertIn("<li>item</li>", block)
+        self.assertIn("<p>&gt; q<br />\n| a | b |</p>", block)
+        self.assertIn("<li>one</li>", block)
+        self.assertIn("<p>===</p>", block)
 
     def test_a_line_ending_in_a_backslash_keeps_it_and_its_break(self):
         block = quoted("path C:" + chr(92) + "temp" + chr(92) + "\nnext line")
