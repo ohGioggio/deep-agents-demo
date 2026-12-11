@@ -10,6 +10,7 @@ from rich.tree import Tree
 from deep_agents_demo.persistence.chats import shorten
 from deep_agents_demo.ui.cli.render import (
     calls_text,
+    decision_answer,
     local_time,
     run_part_line,
     run_part_rows,
@@ -72,6 +73,16 @@ def runs_table(runs) -> Table:
     return table
 
 
+def decisions_table(rows) -> Table:
+    table = _table("WHEN", "SOURCE", "QUESTION", "STATE", "ANSWER", "TIME")
+    for column in (4, 5):
+        table.columns[column].justify = "right"
+    for r in rows:
+        table.add_row(Text(run_when(r.at), style=DIM), Text(r.source), Text(shorten(r.question, 30)),
+                      Text(shorten(r.state, 30)), decision_answer(r), f"{r.latency_ms} ms")
+    return table
+
+
 def run_tree(run) -> Tree:
     """The run's parts as a tree (one line per part, nested under its parent)."""
     root = Tree(Text("Parts", style=DIM))
@@ -114,6 +125,12 @@ class RichTables:
             return
         self.console.print(runs_table(runs))
         self.console.print(Text(run_totals_line(totals), style=DIM))
+
+    def decisions(self, rows) -> None:
+        if not rows:
+            self.console.print("No decisions yet. One is logged for each question the decision model answers.")
+            return
+        self.console.print(decisions_table(rows))
 
     def run(self, run) -> None:
         self.console.print(Text(f"Run {run.id}  {run.status}  {run_when(run.started_at)}  "

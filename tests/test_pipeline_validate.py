@@ -419,7 +419,7 @@ class CatalogExampleTests(unittest.TestCase):
         for entry in shown:
             with self.subTest(op=entry["id"]):
                 problems = validate(self.definition(entry["id"], entry["example"]),
-                                    capabilities=frozenset({"model", "file_output"}))
+                                    capabilities=frozenset({"model", "file_output", "decider"}))
                 self.assertEqual(problems, [])
 
 

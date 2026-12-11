@@ -31,7 +31,7 @@ ERRORS: dict[str, tuple[str, str]] = {
         "put the barrier after the branches have joined, and wait only for nodes that always run together"),
     "capability_unavailable": (
         "the node's op needs something this chat does not have, such as file output",
-        "enable it (for example `FILE_OUTPUT`), or leave that op out"),
+        "enable it (for example `FILE_OUTPUT`, or `DECIDER_ENABLED` for the `decide.*` ops), or leave that op out"),
     "condition_too_deep": (
         "a condition nests `any`, `all` and `not` more than 4 levels deep",
         "flatten it: put several tests in one `any` or `all` list"),
@@ -153,6 +153,8 @@ _COMPUTED = {
     "llm.extract@1": "the object described by its `schema` argument",
     "llm.write@1": "the object described by its `schema` argument; without `schema`, an object with one "
                    "field `text`",
+    "decide.classify@1": "one object per field of `labels`: `label` (always one of its labels, never null: "
+                         "add an `other` label), `probabilities` (a number per label) and `confidence` (0–1)",
     "llm.classify@1": "one field per label (one of its values, or null), plus `confidence` (0–1) and "
                       "`reason`",
 }
@@ -201,6 +203,8 @@ def _arg_notes(spec: dict, op_id: str = "", name: str = "") -> str:
 
 
 _NOTES = {
+    ("decide.classify@1", "labels"): "{field: [labels]}; every field needs a non-empty list of strings",
+    ("decide.score@1", "levels"): "2 to 10 strings, lowest first; `probabilities` is keyed \"0\", \"1\", ...",
     ("llm.classify@1", "labels"): "{field: [allowed values]}, for example {\"urgency\": [\"high\", \"low\"]}",
     ("report.render@1", "sections"): "items are {\"heading\": string, \"value\": any}; a null shows as a dash, an empty list as (none)",
     ("file.deliver@1", "name"): "ends in .md .txt .csv .html .tex .svg .json .png .jpg .jpeg .docx .xlsx .pptx or .pdf; "

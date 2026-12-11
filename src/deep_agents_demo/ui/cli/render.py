@@ -172,6 +172,30 @@ def format_runs(runs, totals: dict) -> str:
     return "\n".join([*lines, run_totals_line(totals)])
 
 
+def decision_answer(row) -> str:
+    """A decision's answer in a few characters: the probability, the choice or the score."""
+    try:
+        answer = json.loads(row.answer_json).get("answer") or {}
+    except ValueError:
+        return "?"
+    for field, show in (("noul", lambda v: f"{v:.3f}"), ("choice", str), ("score", lambda v: f"{v:.2f}")):
+        if field in answer:
+            return show(answer[field])
+    return "?"
+
+
+def format_decisions(rows) -> str:
+    """The user's recent decisions (newest first) as plain text."""
+    if not rows:
+        return "No decisions yet. One is logged for each question the decision model answers."
+    table = [("WHEN", "SOURCE", "QUESTION", "STATE", "ANSWER", "TIME")]
+    table += [(run_when(r.at), r.source, shorten(r.question, 30), shorten(r.state, 30), decision_answer(r),
+               f"{r.latency_ms} ms") for r in rows]
+    widths = [max(len(row[i]) for row in table) for i in range(len(table[0]) - 1)]
+    return "\n".join("  ".join([*(row[i].ljust(widths[i]) for i in range(len(widths))), row[-1]]).rstrip()
+                     for row in table)
+
+
 def format_run(run) -> str:
     """One run: its header, then its parts as an indented list."""
     lines = [f"Run {run.id}  {run.status}  {run_when(run.started_at)}  chat {run.chat}  model {run.model}",

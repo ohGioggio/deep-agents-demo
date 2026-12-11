@@ -61,6 +61,8 @@ def parse_args(argv=None):
     parser.add_argument("--tidy-sandbox", action="store_true",
                         help="With --user: move the old shared files of the OpenShell sandbox into that user's "
                              "old-files chat and delete the old .venv and .cache, then exit")
+    parser.add_argument("--check-decider", action="store_true",
+                        help="Send one test question to the decision model (DECIDER_*), print the result, then exit")
     parser.add_argument("--dry-run", action="store_true", help="With --tidy-sandbox: print the plan, change nothing")
     chats = parser.add_argument_group("chat management (for --user; each exits when done)")
     chats.add_argument("--list-threads", action="store_true", help="List chats, most recent first")
@@ -71,6 +73,8 @@ def parse_args(argv=None):
     chats.add_argument("--yes", action="store_true", help="Don't ask before deleting")
     chats.add_argument("--runs", nargs="?", const=20, type=int, metavar="N",
                        help="List your last N chat turns (default 20), newest first, with today's totals")
+    chats.add_argument("--list-decisions", nargs="?", const=20, type=int, metavar="N",
+                       help="List the decision model's last N answers (default 20), newest first")
     chats.add_argument("--show-run", metavar="ID", help="Print one run and its parts as a tree")
     args = parser.parse_args(argv)
     args.user_given = args.user is not None
@@ -110,6 +114,8 @@ def dispatch(settings: Settings, args) -> None:
         commands.clear_openshell_sandbox(settings)
     elif args.tidy_sandbox:
         commands.tidy_openshell_sandbox(settings, args.user if args.user_given else None, args.dry_run)
+    elif args.check_decider:
+        commands.check_decider(settings)
     elif args.list_threads:
         commands.list_threads(settings, args.user, args.thread)
     elif args.list_files is not None:
@@ -122,6 +128,8 @@ def dispatch(settings: Settings, args) -> None:
         commands.rename_thread(settings, args.user, *args.rename_thread)
     elif args.runs is not None:
         commands.list_runs(settings, args.user, args.runs)
+    elif args.list_decisions is not None:
+        commands.list_decisions(settings, args.user, args.list_decisions)
     elif args.show_run is not None:
         commands.show_run(settings, args.user, args.show_run)
     elif args.index_docs is not None:

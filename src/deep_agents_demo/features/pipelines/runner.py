@@ -78,6 +78,7 @@ class PipelineRunner:
         self.store, self.catalog, self.checkpointer, self.context = store, catalog, checkpointer, context
         self.chat_thread, self.user, self.chat, self.sink = chat_thread, user, chat, sink
         self.capabilities = capabilities
+        self.pipeline = ""  # the name of the run in progress (for the decision log's source)
         self.pid = os.getpid() if pid is None else pid
         self.host = socket.gethostname() if host is None else host
         self._stop_after_running = False
@@ -136,6 +137,7 @@ class PipelineRunner:
         self._reset(secrets.token_hex(4))
         self._stop_after_running = self._stop_now = False
         run_id, raw = self.run_id, request["definition"]
+        self.pipeline = request["pipeline"]
         text = raw if isinstance(raw, str) else canonical_json(raw)
         given = request.get("inputs") or {}
         self.store.create(self.user, self.chat, run_id, request["pipeline"], request["revision"], text,
@@ -257,6 +259,7 @@ class PipelineRunner:
         if not self.store.take_lease(self.user, self.chat, run_id, self.pid, self.host):
             return refuse("already_running", "another process is running this run")
         self._reset(run_id)
+        self.pipeline = row.pipeline
         self._stop_after_running = self._stop_now = False
         try:  # the lease is ours: whatever breaks from here on must not leave the row "running"
             definition = parse_definition(json.loads(row.definition))  # the run's own definition, not the store's
@@ -401,6 +404,8 @@ class PipelineRunner:
                 ctx.memo_set = lambda memo: self._owned(
                     self.store.node_memo(run_id, node_id, memo, pid=self.pid, host=self.host))
                 ctx.memo_get = lambda: self.store.node_memo_get(run_id, node_id)
+                ctx.decision_source = f"pipeline:{self.pipeline}/{node_id}"
+                ctx.user = self.user
                 output = self.catalog[node.op].run(ctx, args)
         except _Halt:  # a lost lease raised inside the op (a failed memo write): not an op bug
             raise

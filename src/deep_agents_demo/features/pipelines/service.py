@@ -36,6 +36,7 @@ class Candidate:
     raw: dict
     diagnostics: list = field(default_factory=list)
     request: ApprovalRequest | None = None
+    warnings: list = field(default_factory=list)  # saved anyway, but the user should read them
 
 
 @dataclass
@@ -65,6 +66,9 @@ def _count(n: int, word: str) -> str:
 def format_ok(result: CheckResult) -> str:
     return (f"OK: {_count(result.nodes, 'node')}, {_count(result.routes, 'route')}, "
             f"model in {_count(result.model, 'node')}, changes files in {result.effects}")
+
+
+NEEDS_DECIDER = "this pipeline needs a decision model (set DECIDER_ENABLED=true) before it can run"
 
 
 class PipelineService:
@@ -103,6 +107,15 @@ class PipelineService:
         kinds = [CATALOG[n.op].kind if n.op in CATALOG else "" for n in nodes]
         return CheckResult(diagnostics, len(nodes), sum(len(n.routes) for n in nodes),
                            kinds.count("model"), kinds.count("effect"))
+
+    def _warnings(self, raw: dict) -> list[str]:
+        """What a save notes without refusing: a decide step while the decision model is off (a run of
+        it is refused later). Other missing capabilities stay unchecked at save, as they always were."""
+        if self.capabilities is None or "decider" in self.capabilities or not raw:
+            return []
+        nodes = raw.get("nodes") if isinstance(raw.get("nodes"), list) else []
+        ops = (CATALOG.get(n.get("op")) for n in nodes if isinstance(n, dict) and isinstance(n.get("op"), str))
+        return [NEEDS_DECIDER] if any(op is not None and "decider" in op.needs for op in ops) else []
 
     @staticmethod
     def _raw(files: dict) -> dict:
@@ -154,7 +167,7 @@ class PipelineService:
             title="pipeline edit" if edit else "pipeline create",
             summary=describe(raw) if raw else "", diff=diff, full=full,
             errors=tuple(format_diagnostic(d) for d in diagnostics))
-        return Candidate(name, base, raw, diagnostics, request)
+        return Candidate(name, base, raw, diagnostics, request, self._warnings(raw))
 
     def save(self, candidate: Candidate) -> int:
         """Re-validate, then save. ValueError for an invalid candidate; RevisionConflict when the

@@ -32,6 +32,8 @@ _PATTERNS = {
     ),
 }
 _COMPILED = {name: re.compile(rx) for name, rx in _PATTERNS.items()}
+# No exception for decimals: "0.4111111111111111" is a number and a way to hide a card, and nothing
+# tells the two apart. A long fraction that passes the card check is refused (callers round theirs).
 _CARD = re.compile(r"\b(?:\d[ -]?){13,19}\b")
 _TOKEN = re.compile(r"[A-Za-z0-9+/_\-=]{32,}")
 

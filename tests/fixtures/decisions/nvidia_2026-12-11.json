@@ -1,0 +1,79 @@
+{
+  "note": "Live call 2026-12-11 to POST https://integrate.api.nvidia.com/v1/decisions with the chat key (Authorization: Bearer). Status 200 in 1.59 s. Headers: content-type application/json, x-request-id ca68453a-a1a7-44b8-bf81-153beb480955, nvcf-reqid a2f17bb7-fd0b-4061-80bb-4fcb3264b47d; no rate-limit or retry-after headers.",
+  "request": {
+    "model": "perplexity-ai/pplx-decider-v1.3",
+    "state": "Hello, I was charged twice for invoice INV-2291 (EUR 149 each). Our books close tonight, please refund the duplicate today. - Marta, Acme Srl",
+    "questions": {
+      "urgent": {
+        "type": "noul",
+        "instructions": "Does the customer need an answer today?",
+        "criteria": {
+          "true": "A same-day deadline or an outage",
+          "false": "No time pressure"
+        }
+      },
+      "category": {
+        "type": "choice",
+        "instructions": "Which team should handle this message?",
+        "criteria": {
+          "billing": "Payments, invoices, refunds",
+          "technical": "Bugs, errors, outages",
+          "sales": "Plans and pricing",
+          "other": "Anything else"
+        }
+      },
+      "severity": {
+        "type": "score",
+        "instructions": "How severe is the problem for the customer?",
+        "criteria": [
+          "Cosmetic",
+          "Inconvenient",
+          "Blocking their work"
+        ]
+      }
+    }
+  },
+  "response": {
+    "model": "pplx-decider-v1.3",
+    "answers": {
+      "category": {
+        "type": "choice",
+        "choice": "billing",
+        "confidence": 0.9980434037076577,
+        "probabilities": {
+          "billing": 0.9985325527807435,
+          "other": 0.0003898622534506115,
+          "sales": 0.00024024236183416543,
+          "technical": 0.0008373426039718823
+        }
+      },
+      "severity": {
+        "type": "score",
+        "score": 1.9072837645100633,
+        "confidence": 0.8609256467650948,
+        "legend": {
+          "0": "Cosmetic",
+          "1": "Inconvenient",
+          "2": "Blocking their work"
+        },
+        "probabilities": {
+          "0": 0.004790178434866056,
+          "1": 0.08313587862020469,
+          "2": 0.9120739429449293
+        }
+      },
+      "urgent": {
+        "type": "noul",
+        "noul": 0.9984566528430426
+      }
+    },
+    "usage": {
+      "input_tokens": 362,
+      "output_tokens": 3
+    }
+  },
+  "response_headers": {
+    "x-request-id": "ca68453a-a1a7-44b8-bf81-153beb480955",
+    "nvcf-reqid": "a2f17bb7-fd0b-4061-80bb-4fcb3264b47d"
+  }
+}

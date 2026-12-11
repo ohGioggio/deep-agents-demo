@@ -207,6 +207,12 @@ your shell take precedence.
 | `EMBEDDING_DIMENSIONS` | `1536` | Must equal the model's real output width |
 | `EMBEDDING_BATCH_SIZE` | `16` | Texts per embedding request; set `1` for NVIDIA's hosted embedder ([why](#troubleshooting)) |
 | `RAG_ENABLED` | `true` | Enable the `search_docs` tool |
+| `DECIDER_ENABLED` | `false` | Turn on the decision model, which answers yes/no, choice and score questions with probabilities. Test it with `--check-decider` |
+| `DECIDER_PROVIDER` / `DECIDER_MODEL` | `decisions` / `perplexity-ai/pplx-decider-v1.3` | The request format and the model |
+| `DECIDER_BASE_URL` | `https://integrate.api.nvidia.com/v1` | The decision endpoint (Perplexity's own: `https://api.perplexity.ai/v1`, model `pplx-decider-v1.3`) |
+| `DECIDER_API_KEY` | `OPENAI_API_KEY` on the same https origin | Blank reuses the chat key only when `OPENAI_BASE_URL` is on the same https origin (scheme, host, port) as `DECIDER_BASE_URL`; on any other origin the decider stays off until you set this |
+| `DECIDER_PATH` / `DECIDER_AUTH_HEADER` / `DECIDER_ENVELOPE` | blank | Another endpoint's request path, key header (default `Authorization: Bearer`) and a name that wraps the body |
+| `DECIDER_TIMEOUT` | `10` | Seconds a decision request may take |
 | `ATTACH_MAX_MB` | `50` | Largest file you can attach, in MB ([details](#attaching-files)) |
 | `ATTACH_MARKDOWN_MAX_MB` | `5` | Largest readable text (Markdown) kept for an attached file, in MB; longer text is cut with a note |
 | `ATTACH_CONVERT_TIMEOUT` | `300` | Seconds a conversion to Markdown may run before it is given up |
@@ -275,6 +281,7 @@ uv run python -m unittest discover -s tests -v           # offline tests
 | `--rename-thread OLD NEW` | | Rename a chat, then exit |
 | `--delete-thread NAME` | | Delete a chat after asking (`--yes` skips the question), then exit |
 | `--runs [N]` | `20` | List your last N chat turns, newest first, with today's totals, then exit ([Run history](#run-history)) |
+| `--list-decisions [N]` | `20` | List the decision model's last N answers (question, state, answer, time), newest first, from `data/decisions.sqlite`, then exit |
 | `--show-run ID` | | Print one run and its parts as a tree, then exit ([Run history](#run-history)) |
 
 ## The terminal UI
@@ -843,6 +850,63 @@ into one answer. Give it only tasks that don't depend on each other.
   enough that running them side by side saves more than splitting and merging cost
   (eight folders took 61 s with three workers). For small questions the single agent
   is cheaper; see [Evaluating orchestration](#evaluating-orchestration-one-agent-or-a-room).
+
+## Decision models: probabilities from a trained classifier
+
+A decision model answers a question about a text with probabilities, not prose: a yes/no question gets a
+probability, a choice gets one probability per label, a score gets one per level. It is **off by default**:
+set `DECIDER_ENABLED=true` (and a key, see the settings table above and `.env.example`) to turn it on.
+
+- `uv run deep-agents-demo --check-decider` sends one yes/no question and prints the probability and the time.
+  Live on 2026-12-11 it answered 0.997 in 3.06 s (measured once).
+- `uv run deep-agents-demo --list-decisions [N]` lists the last N answers from `data/decisions.sqlite`
+  (the log redacts secrets in every text column; the user name is stored as is, so it can be filtered).
+- Three pipeline steps use it (`/pipeline`, see the next section): `decide.check@1` (yes/no probability),
+  `decide.classify@1` (a label per field, with every label's probability and a confidence, in one request) and
+  `decide.score@1` (a level on an ordered scale). A pipeline that uses one says so before it runs when the
+  decision model is off. Example: [`examples/pipelines/inbox-triage-decide/`](examples/pipelines/inbox-triage-decide/).
+
+### Live results (2026-12-11, one run)
+
+Chat model `nvidia/nemotron-3.5-super-vl-120b-a12b`; decision model `perplexity-ai/pplx-decider-v1.3` through
+NVIDIA (`https://integrate.api.nvidia.com/v1`). `uv run python evals/pipeline_decisions.py`: the five
+inbox-triage messages, `llm.classify@1` against `decide.classify@1`.
+
+| Method | Category | Urgency | Both | Seconds (mean) | Input tokens | Output tokens |
+| --- | --- | --- | --- | --- | --- | --- |
+| llm.classify@1 | 4/5 (80%) | 4/5 (80%) | 4/5 (80%) | 5.96 | 644 | 1593 |
+| decide.classify@1 | 5/5 (100%) | 5/5 (100%) | 5/5 (100%) | 1.54 | 232 | 2 |
+
+Calibration (right answers by the confidence given; each field prediction counts once):
+
+| Confidence | llm.classify@1 | decide.classify@1 |
+| --- | --- | --- |
+| 0.0-0.5 | 0/2 (0%) | 2/2 (100%) |
+| 0.5-0.7 | - | - |
+| 0.7-0.9 | - | 4/4 (100%) |
+| 0.9-1.0 | 8/8 (100%) | 4/4 (100%) |
+
+The pipeline-authoring eval (`evals/pipeline_authoring.py`) was 3/4 valid on the first try. The new
+decision-step case was valid. The old case 3 reply was malformed JSON in this run (it was not cut off); one run
+cannot say whether that is model variation or the guide being 2.5 KB longer.
+
+Read these numbers with care:
+
+- **Five messages, one run.** 5/5 against 4/5 is one message. It shows the decider is faster and cheaper here, not
+  that it is more accurate.
+- **The confidence scale is different.** The pipeline's `min_confidence` default (0.6) came from the chat model.
+  The decider's confidence is on another scale: in the example, message 04 ("CSV export") got the right label,
+  technical, at 0.53 probability, with category confidence 0.37, so it went to review, where the chat model's
+  pipeline filed it under technical. Its urgency confidence was 0.87. Five messages are too few to tune a threshold.
+- **Where the decider is worse: message 05.** The vague "re: the thing from before..." went to review with the
+  chat model (confidence 0.40), which is where an unclear message belongs. The decider chose `other` at 0.89
+  (confidence 0.86), so the pipeline answered it and filed it under `other/` with no person looking at it.
+- **The free endpoint.** NVIDIA's hosted endpoint has no documented rate limits or SLA. The `/v1/systemone`
+  path is not supported.
+- **Probabilities are long.** Outputs are rounded to 4 decimals; before that, a 16-digit probability in a report
+  looked like a card number and blocked delivery (see the example's README). The credential check itself has no
+  exception for decimals: about one unrounded 16-digit fraction in ten passes the card check, and a file that holds
+  one is refused. The decision log keeps the unrounded numbers (it redacts text, not a probability's digits).
 
 ## Pipelines: fixed workflows you run with `/pipeline`
 

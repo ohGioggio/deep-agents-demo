@@ -380,6 +380,116 @@ Example:
 }
 ```
 
+### decide.check@1
+
+*model*. Ask the decision model a yes/no question about text; returns the probability of yes (0..1, 4 decimals).
+
+Needs: `decider`.
+
+| Argument | Type | Required | Default | Notes |
+| --- | --- | --- | --- | --- |
+| `text` | string | yes |  |  |
+| `question` | string | yes |  |  |
+| `yes` | string | no |  |  |
+| `no` | string | no |  |  |
+
+Output:
+
+| Field | Type |
+| --- | --- |
+| `probability` | number |
+
+Example:
+
+```json
+{
+  "id": "NAME",
+  "op": "decide.check@1",
+  "args": {
+    "text": {
+      "$ref": "nodes.read.text"
+    },
+    "question": "Does the customer need an answer today?"
+  }
+}
+```
+
+### decide.classify@1
+
+*model*. Pick one label per field with the decision model, in one request; each field returns the label, every label's probability and a confidence (0..1). It never returns null.
+
+Needs: `decider`.
+
+| Argument | Type | Required | Default | Notes |
+| --- | --- | --- | --- | --- |
+| `text` | string | yes |  |  |
+| `labels` | object | yes |  | {field: [labels]}; every field needs a non-empty list of strings |
+| `instructions` | string | no |  |  |
+
+Output:
+
+one object per field of `labels`: `label` (always one of its labels, never null: add an `other` label), `probabilities` (a number per label) and `confidence` (0–1)
+
+Example:
+
+```json
+{
+  "id": "NAME",
+  "op": "decide.classify@1",
+  "args": {
+    "text": {
+      "$ref": "nodes.read.text"
+    },
+    "labels": {
+      "urgency": [
+        "high",
+        "normal",
+        "low"
+      ]
+    }
+  }
+}
+```
+
+### decide.score@1
+
+*model*. Rate text on an ordered scale with the decision model; returns the expected level (0 is the first) and each level's probability, keyed by the level number as a string.
+
+Needs: `decider`.
+
+| Argument | Type | Required | Default | Notes |
+| --- | --- | --- | --- | --- |
+| `text` | string | yes |  |  |
+| `question` | string | yes |  |  |
+| `levels` | array | yes |  | 2 to 10 strings, lowest first; `probabilities` is keyed "0", "1", ...; items: string |
+
+Output:
+
+| Field | Type |
+| --- | --- |
+| `score` | number |
+| `probabilities` | object |
+
+Example:
+
+```json
+{
+  "id": "NAME",
+  "op": "decide.score@1",
+  "args": {
+    "text": {
+      "$ref": "nodes.read.text"
+    },
+    "question": "How severe is the problem?",
+    "levels": [
+      "cosmetic",
+      "annoying",
+      "blocking"
+    ]
+  }
+}
+```
+
 ### file.read_text@1
 
 *plain code*. Read an attachment (its Markdown copy when it has one) or a chat file as text, up to 200,000 characters.
@@ -680,7 +790,7 @@ codes:
 | Code | What it means | How to fix it |
 | --- | --- | --- |
 | `barrier_across_branches` | an `after_all` barrier waits for nodes that never all run on one path (they sit on different `switch` branches, or only some of them run) | put the barrier after the branches have joined, and wait only for nodes that always run together |
-| `capability_unavailable` | the node's op needs something this chat does not have, such as file output | enable it (for example `FILE_OUTPUT`), or leave that op out |
+| `capability_unavailable` | the node's op needs something this chat does not have, such as file output | enable it (for example `FILE_OUTPUT`, or `DECIDER_ENABLED` for the `decide.*` ops), or leave that op out |
 | `condition_too_deep` | a condition nests `any`, `all` and `not` more than 4 levels deep | flatten it: put several tests in one `any` or `all` list |
 | `cycle` | the control graph loops back to a node it already passed | remove the edge that goes back; pipelines have no loops |
 | `duplicate_node` | two nodes have the same `id` | give every node its own id |

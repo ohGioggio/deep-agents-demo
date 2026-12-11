@@ -218,6 +218,8 @@ class PipelineCommands:
             self.say(f"{cmd.name} changed since this preview (now revision {now}); run the edit again.")
             return
         self.say(f"Saved {cmd.name} revision {revision}.")
+        for warning in candidate.warnings:
+            self.say(f"Warning: {warning}")
 
     def _design(self, cmd, *, edit: bool):
         """Run the designer for ``cmd``; the candidate, or None after saying why there is none."""

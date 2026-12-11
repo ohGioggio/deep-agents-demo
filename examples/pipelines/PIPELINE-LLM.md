@@ -102,6 +102,60 @@ Output:
 | `content` | string |
 | `format` | string |
 
+### decide.check@1
+
+*model*. Ask the decision model a yes/no question about text; returns the probability of yes (0..1, 4 decimals).
+
+Needs: `decider`.
+
+| Argument | Type | Required | Default | Notes |
+| --- | --- | --- | --- | --- |
+| `text` | string | yes |  |  |
+| `question` | string | yes |  |  |
+| `yes` | string | no |  |  |
+| `no` | string | no |  |  |
+
+Output:
+
+| Field | Type |
+| --- | --- |
+| `probability` | number |
+
+### decide.classify@1
+
+*model*. Pick one label per field with the decision model, in one request; each field returns the label, every label's probability and a confidence (0..1). It never returns null.
+
+Needs: `decider`.
+
+| Argument | Type | Required | Default | Notes |
+| --- | --- | --- | --- | --- |
+| `text` | string | yes |  |  |
+| `labels` | object | yes |  | {field: [labels]}; every field needs a non-empty list of strings |
+| `instructions` | string | no |  |  |
+
+Output:
+
+one object per field of `labels`: `label` (always one of its labels, never null: add an `other` label), `probabilities` (a number per label) and `confidence` (0–1)
+
+### decide.score@1
+
+*model*. Rate text on an ordered scale with the decision model; returns the expected level (0 is the first) and each level's probability, keyed by the level number as a string.
+
+Needs: `decider`.
+
+| Argument | Type | Required | Default | Notes |
+| --- | --- | --- | --- | --- |
+| `text` | string | yes |  |  |
+| `question` | string | yes |  |  |
+| `levels` | array | yes |  | 2 to 10 strings, lowest first; `probabilities` is keyed "0", "1", ...; items: string |
+
+Output:
+
+| Field | Type |
+| --- | --- |
+| `score` | number |
+| `probabilities` | object |
+
 ### file.read_text@1
 
 *plain code*. Read an attachment (its Markdown copy when it has one) or a chat file as text, up to 200,000 characters.
@@ -281,12 +335,13 @@ Comparison is typed: numbers compare with numbers and strings with strings. `lt`
 - Types match: a number argument gets a number; an `enum` input is a string.
 - Paths (`file.write`, `to_folder`, a `file` value) are checked when the node runs, not by `/pipeline check`: relative, inside the chat folder, no leading `/`, no `..`, no backslash.
 - At most 50 nodes, 20 inputs and 64 KB of JSON. Schemas nest at most 3 levels.
+- Prefer a `decide.*` step when a `switch` needs a number: it gives probabilities to compare with `gte` or `lt` (a score's `probabilities` are keyed `"0"`, `"1"`, ...). `llm.classify@1` is for labels you read or write out. If `pipeline_submit` reports `capability_unavailable` for `decider`, use `llm.classify@1` instead.
 
 Each problem is reported as `path: message (hint) [code]`. The code is in square brackets at the end of the line. Error codes and their fixes:
 
 <!-- generated:errors-compact -->
 - `barrier_across_branches`: put the barrier after the branches have joined, and wait only for nodes that always run together
-- `capability_unavailable`: enable it (for example `FILE_OUTPUT`), or leave that op out
+- `capability_unavailable`: enable it (for example `FILE_OUTPUT`, or `DECIDER_ENABLED` for the `decide.*` ops), or leave that op out
 - `condition_too_deep`: flatten it: put several tests in one `any` or `all` list
 - `cycle`: remove the edge that goes back; pipelines have no loops
 - `duplicate_node`: give every node its own id

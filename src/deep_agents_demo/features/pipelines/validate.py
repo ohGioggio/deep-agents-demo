@@ -606,9 +606,15 @@ def _check_node(chk: _Checker, node, capabilities) -> None:
                 hint="ops: " + ", ".join(sorted(chk.catalog)) + ", switch", node=node.id)
         return
     if capabilities is not None and op.needs - capabilities:
-        chk.add("capability_unavailable", f"{base}.op",
-                f"'{node.op}' needs {', '.join(sorted(op.needs - capabilities))}, which is not available here",
-                hint="enable it, or remove the node", node=node.id)
+        missing = sorted(op.needs - capabilities)
+        if any(c in _CAPABILITY_PHRASES for c in missing):
+            what = ", ".join(_CAPABILITY_PHRASES.get(c, c) for c in missing)
+            chk.add("capability_unavailable", f"{base}.op", f"'{node.op}' needs {what}",
+                    hint="enable it, or remove the node", node=node.id)
+        else:
+            chk.add("capability_unavailable", f"{base}.op",
+                    f"'{node.op}' needs {', '.join(missing)}, which is not available here",
+                    hint="enable it, or remove the node", node=node.id)
     for name in node.args:
         if name not in op.args:
             chk.add("unknown_arg", f"{base}.args.{name}", f"'{node.op}' has no argument '{name}'",
@@ -631,6 +637,42 @@ def _check_node(chk: _Checker, node, capabilities) -> None:
                     chk.add("invalid_schema", path, err, node=node.id)
         else:
             chk.walk(value, op.args[name], path, ctx)
+        if (node.op, name) in _DECIDE_CHECKS:
+            problem = _DECIDE_CHECKS[(node.op, name)](value)
+            if problem:
+                chk.add("invalid_value", path, problem, node=node.id)
+
+
+def _is_ref(value: Any) -> bool:
+    return isinstance(value, dict) and "$ref" in value
+
+
+def _labels_problem(labels: Any) -> str | None:
+    """decide.classify's labels: field -> a non-empty list of strings (a $ref can't be checked here)."""
+    if _is_ref(labels):
+        return None
+    if not isinstance(labels, dict) or not labels:
+        return "labels must be an object with at least one field, for example {\"urgency\": [\"high\", \"low\"]}"
+    for name, values in labels.items():
+        if _is_ref(values):
+            continue
+        if not isinstance(values, list) or not values or not all(isinstance(v, str) and v for v in values):
+            return f"labels.{name} must be a non-empty list of strings"
+    return None
+
+
+def _levels_problem(levels: Any) -> str | None:
+    """decide.score's levels: 2 to 10 strings (LangChain checks only the minimum)."""
+    if _is_ref(levels) or not isinstance(levels, list):
+        return None
+    if not 2 <= len(levels) <= 10:
+        return f"levels needs 2 to 10 items, got {len(levels)}"
+    return None
+
+
+_DECIDE_CHECKS = {("decide.classify@1", "labels"): _labels_problem, ("decide.score@1", "levels"): _levels_problem}
+# How a capability is named in the "needs" message, where "which is not available here" is not enough.
+_CAPABILITY_PHRASES = {"decider": "a decision model (set DECIDER_ENABLED=true)"}
 
 
 def _check_switch(chk: _Checker, node, base: str, ctx: tuple) -> None:

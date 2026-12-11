@@ -230,7 +230,8 @@ def build_runtime(resources: Resources, user: str, notify=None, chat: str = "def
     my_agents = agent_manager(resources, user)
     guardrails = Guardrails()
     attachments = attachments_service(resources, user, scope)
-    pipelines = PipelineService(resources.pipelines, user, capabilities=capabilities(settings))
+    pipelines = PipelineService(resources.pipelines, user,
+                               capabilities=capabilities(settings, decider=resources.decider is not None))
     enabled = list(features(resources, user, skills, guardrails, my_agents, scope, attachments, pipelines))
     registry = ToolRegistry(enabled)
     for problem in registry.problems(settings.disabled_tools):
@@ -308,11 +309,12 @@ def pipeline_runner(resources: Resources, runtime: Runtime, user: str, sink) -> 
     def context(run_id: str, node_id: str) -> OpContext:
         return OpContext(run_id, node_id, model=model, folder=folder_for(runtime.attachments, pinned),
                          deliver=functools.partial(deliver_file, resources.outputs, user, pinned.chat),
-                         attachments=runtime.attachments, chat=pinned.chat)
+                         attachments=runtime.attachments, chat=pinned.chat, decider=resources.decider)
 
     return PipelineRunner(store=resources.pipeline_runs, catalog=CATALOG, checkpointer=resources.checkpointer,
                           context=context, chat_thread=thread_id(user, pinned.chat), user=user,
-                          chat=pinned.chat, sink=sink, capabilities=capabilities(settings))
+                          chat=pinned.chat, sink=sink,
+                          capabilities=capabilities(settings, decider=resources.decider is not None))
 
 
 def history_runtime(settings: Settings, user: str, stack: ExitStack) -> Runtime:

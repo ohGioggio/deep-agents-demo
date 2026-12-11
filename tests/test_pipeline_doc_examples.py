@@ -8,7 +8,7 @@ from deep_agents_demo.features.pipelines.validate import validate
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples" / "pipelines"
 DOCS = ("GUIDE.md", "PIPELINE-LLM.md")
-CAPABILITIES = frozenset({"file_output"})
+CAPABILITIES = frozenset({"file_output", "decider"})
 _FENCE = re.compile(r"^```json\n(.*?)^```", re.S | re.M)
 
 
@@ -42,7 +42,8 @@ class DocExamplesTest(unittest.TestCase):
 
     def test_llm_file_size(self):
         size = len((EXAMPLES / "PIPELINE-LLM.md").read_bytes().replace(b"\r\n", b"\n"))  # LF, whatever autocrlf did
-        self.assertLessEqual(size, 24 * 1024, f"PIPELINE-LLM.md is {size} bytes")
+        # 28 KiB since v0.10.0: the decision steps (decide.*) were added, and any current LLM takes 28 KB.
+        self.assertLessEqual(size, 28 * 1024, f"PIPELINE-LLM.md is {size} bytes")
 
     def test_unparsable_definition_block_fails(self):
         from unittest import mock

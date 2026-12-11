@@ -10,6 +10,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlparse
 
 # The package is installed in editable mode from src/, so the project root is
 # two levels above this package. .env, data/ and demo_workspace/ live there,
@@ -25,12 +26,43 @@ ROOM_FORMATS = ("moderated", "roundrobin", "debate", "redteam")
 FILE_OUTPUT_MODES = ("auto", "always", "never")
 SANDBOX_PROVIDERS = ("none", "daytona", "openshell")
 SANDBOX_ISOLATIONS = ("chat", "none")
+# The decision-model dialects (kept equal to providers.decisions.DECIDERS.names() by a test, so
+# this module never imports the provider).
+DECIDER_PROVIDERS = ("decisions",)
+DEFAULT_CHAT_URL = "https://api.openai.com/v1"  # where the chat goes when OPENAI_BASE_URL is blank
 PLACEHOLDERS = {"your-api-key", "your-model-id"}
+
+
+def origin(url: str | None) -> tuple[str, str, int] | None:
+    """(scheme, host, port) of an https URL, default port filled in; None for anything else."""
+    try:
+        parts = urlparse(url or "")
+        if parts.scheme != "https" or not parts.hostname:
+            return None
+        return parts.scheme, parts.hostname.lower(), parts.port or 443
+    except ValueError:  # a bad port
+        return None
+
+
+_DECIDER_PATH = re.compile(r"/[A-Za-z0-9._~/-]*")
+
+
+def decider_path(path: str | None) -> str | None:
+    """A DECIDER_PATH that can only be a path under DECIDER_BASE_URL, or a settings error.
+
+    The path is joined to the base URL after the origin check that lets the chat key be reused, so
+    anything that could name another host or port (no leading slash, ``@``, ``:``, ``//``, ``..``) is refused."""
+    if path is None:
+        return None
+    if not _DECIDER_PATH.fullmatch(path) or "//" in path or ".." in path.split("/"):
+        raise ValueError("DECIDER_PATH must be a path such as /decisions: it starts with / and holds only "
+                         "letters, digits, . _ ~ - and /, so it cannot point to another host")
+    return path
 
 
 @dataclass(frozen=True)
 class ChatSettings:
-    api_key: str | None
+    api_key: str | None = field(repr=False)
     model: str | None
     base_url: str | None
 
@@ -45,7 +77,7 @@ class ChatSettings:
 @dataclass(frozen=True)
 class EmbeddingSettings:
     model: str = "text-embedding-3-small"
-    api_key: str | None = None
+    api_key: str | None = field(default=None, repr=False)
     base_url: str = "https://api.openai.com/v1"
     provider: str = "auto"
     dimensions: int = 1536
@@ -58,14 +90,14 @@ class MemorySettings:
     recall_mode: str = "auto"
     # Mem0's extraction model; from_env fills blanks from the chat settings.
     model: str | None = None
-    api_key: str | None = None
+    api_key: str | None = field(default=None, repr=False)
     base_url: str | None = None
 
 
 @dataclass(frozen=True)
 class SandboxSettings:
     provider: str = "none"
-    daytona_api_key: str | None = None
+    daytona_api_key: str | None = field(default=None, repr=False)
     daytona_sandbox_id: str | None = None
     openshell_name: str = "deep-agents-demo"
     openshell_workspace: str = "default"
@@ -81,6 +113,20 @@ class AttachSettings:
 
 
 @dataclass(frozen=True)
+class DeciderSettings:
+    """The decision model (probabilities for yes/no, choice and score questions); off by default."""
+    enabled: bool = False
+    provider: str = "decisions"
+    model: str = "perplexity-ai/pplx-decider-v1.3"
+    base_url: str = "https://integrate.api.nvidia.com/v1"
+    api_key: str | None = field(default=None, repr=False)
+    path: str | None = None          # blank: the dialect's own path
+    auth_header: str | None = None   # blank: Authorization: Bearer
+    envelope: str | None = None      # blank: the body is sent as is; a name wraps it as {name: body}
+    timeout: float = 10              # seconds one request may take
+
+
+@dataclass(frozen=True)
 class Paths:
     data: Path = DATA
     workspace: Path = WORKSPACE
@@ -93,6 +139,7 @@ class Settings:
     embeddings: EmbeddingSettings = field(default_factory=EmbeddingSettings)
     memory: MemorySettings = field(default_factory=MemorySettings)
     sandbox: SandboxSettings = field(default_factory=SandboxSettings)
+    decider: DeciderSettings = field(default_factory=DeciderSettings)
     rag_enabled: bool = True
     requests_per_minute: float = 0.0  # 0 = no cap
     request_timeout: float = 120.0    # seconds a chat request may take before it is retried
@@ -180,9 +227,28 @@ class Settings:
         attach = AttachSettings(max_mb=attach_number("ATTACH_MAX_MB", 50),
                                 markdown_max_mb=attach_number("ATTACH_MARKDOWN_MAX_MB", 5),
                                 convert_timeout=attach_number("ATTACH_CONVERT_TIMEOUT", 300))
+        decider_provider = get("DECIDER_PROVIDER", "decisions").lower()
+        if decider_provider not in DECIDER_PROVIDERS:
+            raise ValueError(f"DECIDER_PROVIDER must be one of: {', '.join(DECIDER_PROVIDERS)}")
+        decider_url = get("DECIDER_BASE_URL", DeciderSettings.base_url)
+        # The chat key is sent to the decision model only if it is the chat's own https origin.
+        decider_origin = origin(decider_url)
+        same_host = decider_origin is not None and decider_origin == origin(chat.base_url or DEFAULT_CHAT_URL)
+        decider = DeciderSettings(
+            enabled=flag("DECIDER_ENABLED", "false"),
+            provider=decider_provider,
+            model=get("DECIDER_MODEL", DeciderSettings.model),
+            base_url=decider_url,
+            api_key=get("DECIDER_API_KEY", chat.api_key if same_host else None),
+            path=decider_path(get("DECIDER_PATH")),
+            auth_header=get("DECIDER_AUTH_HEADER"),
+            envelope=get("DECIDER_ENVELOPE"),
+            timeout=at_least_one("DECIDER_TIMEOUT", 10),
+        )
         return cls(
             chat=chat,
             attach=attach,
+            decider=decider,
             embeddings=EmbeddingSettings(
                 model=get("EMBEDDING_MODEL", "text-embedding-3-small"),
                 api_key=get("EMBEDDING_API_KEY", chat.api_key),

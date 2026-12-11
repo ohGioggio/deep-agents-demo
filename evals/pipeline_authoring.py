@@ -1,13 +1,16 @@
 """Live eval: can the chat model write a valid /pipeline file from PIPELINE-LLM.md alone?
 
-    uv run python -m evals.pipeline_authoring              # 3 requests, one call each
+    uv run python -m evals.pipeline_authoring              # 3 requests and the decision-step case, one call each
     uv run python -m evals.pipeline_authoring --model NAME
     uv run python -m evals.pipeline_authoring --dry-run    # no model call: lists the requests
 
-Uses the real chat model from .env, so it makes paid API calls (3 short ones). The system
+Uses the real chat model from .env, so it makes paid API calls (4 short ones). The system
 message is the whole of examples/pipelines/PIPELINE-LLM.md, the user message is the request,
 and the reply is taken as is (nothing stripped). It is valid only if the whole reply parses
 as JSON and passes the pipeline validator. Replies are saved in evals/out/pipeline_authoring/.
+
+The fourth case asks for a pipeline that needs a decision step. It counts as valid only when the
+reply also passes the validator with the decision model available AND has at least one ``decide.*`` node.
 """
 import argparse
 import json
@@ -35,6 +38,13 @@ REQUESTS = [
     "Read a meeting transcript; in parallel extract decisions and action items with owners; "
     "if there are no action items say so in the report; deliver Markdown.",
 ]
+# The decision-step case: valid only with a decide.* node (checked with the decider available).
+DECISION_REQUEST = (
+    "Read a customer email file. Use the decision model to get the probability that the customer needs "
+    "an answer today; if it is above 0.7, write a short reply draft, otherwise say it can wait; "
+    "deliver a Markdown report."
+)
+DECISION_CAPABILITIES = frozenset({"file_output", "decider"})
 
 
 def settings_from_env() -> Settings:
@@ -54,15 +64,25 @@ def reply_text(reply) -> str:
     return str(text) if isinstance(text, str) else str(reply.content)
 
 
-def judge(text: str) -> dict:
+def judge(text: str, capabilities: frozenset | None = None) -> dict:
     """valid / invalid (with codes) / not JSON, plus whether the raw reply was code-fenced."""
     fenced = text.lstrip().startswith("```")
     try:
         json.loads(text)
     except ValueError:
         return {"result": "not JSON", "codes": [], "detail": text[:120], "fenced": fenced, "json": False}
-    codes = [d.code for d in validate(text)]
+    codes = [d.code for d in validate(text, capabilities=capabilities)]
     return {"result": "invalid" if codes else "valid", "codes": codes, "detail": "", "fenced": fenced, "json": True}
+
+
+def judge_decision(text: str) -> dict:
+    """The decision-step case: ``judge`` with the decider available, and a ``decide.*`` node is required."""
+    row = judge(text, DECISION_CAPABILITIES)
+    if row["result"] == "valid":
+        ops = [node.get("op", "") for node in json.loads(text).get("nodes", []) if isinstance(node, dict)]
+        if not any(str(op).startswith("decide.") for op in ops):
+            row["result"] = "no decide step"
+    return row
 
 
 def main(argv=None) -> int:
@@ -79,17 +99,20 @@ def main(argv=None) -> int:
         print(f"{len(REQUESTS)} requests:")
         for n, request in enumerate(REQUESTS, 1):
             print(f"  {n}. {request}")
+        print(f"plus 1 decision-step case (needs a decide.* node):")
+        print(f"  {DECISION_REQUEST}")
         return 0
     settings = settings_from_env()
     model = chat_model(settings, args.model)
     OUT.mkdir(parents=True, exist_ok=True)
     rows = []
-    for n, request in enumerate(REQUESTS, 1):
+    cases = [(request, judge) for request in REQUESTS] + [(DECISION_REQUEST, judge_decision)]
+    for n, (request, check) in enumerate(cases, 1):
         start = time.perf_counter()
         reply = model.invoke([SystemMessage(content=guide), HumanMessage(content=request)])
         seconds = time.perf_counter() - start
         text = reply_text(reply)
-        row = judge(text) | {"n": n, "request": request, "seconds": round(seconds, 1)}
+        row = check(text) | {"n": n, "request": request, "seconds": round(seconds, 1)}
         (OUT / f"{n}.{'json' if row['json'] else 'txt'}").write_text(text, encoding="utf-8")
         rows.append(row)
         print(f"  {n}: {row['result']} {' '.join(row['codes'])} {row['seconds']}s", flush=True)

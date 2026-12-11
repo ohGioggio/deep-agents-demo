@@ -4,19 +4,29 @@ They report bad input by raising ``UsageError``; the CLI turns that into its
 usual error message, so these functions don't depend on argparse.
 """
 import sys
+import time
 from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
 
 from deep_agents_demo.config import Settings
+from deep_agents_demo.core.secrets import redact
 from deep_agents_demo.features.sandbox.providers import clear_sandbox
+from deep_agents_demo.persistence.decisions import DecisionLog
 from deep_agents_demo.persistence.outputs import OutputStore
 from deep_agents_demo.persistence.runs import RunStore
-from deep_agents_demo.startup.resources import document_index, sandbox_backend
+from deep_agents_demo.startup.resources import decider_problem, document_index, make_decider, sandbox_backend
 from deep_agents_demo.startup.runtime import chat_folders, history_runtime
 from deep_agents_demo.startup.workspace import prepare_workspace
 from deep_agents_demo.ui.cli.errors import UsageError  # noqa: F401 (defined there, used and exported here)
-from deep_agents_demo.ui.cli.render import format_files, format_run, format_runs, format_table, format_transcript
+from deep_agents_demo.ui.cli.render import (
+    format_decisions,
+    format_files,
+    format_run,
+    format_runs,
+    format_table,
+    format_transcript,
+)
 from deep_agents_demo.ui.cli.repl import confirm
 from deep_agents_demo.ui.cli.richui.theme import make_console
 from deep_agents_demo.ui.cli.richui.tables import RichTables
@@ -175,3 +185,53 @@ def show_run(settings: Settings, user: str, run_id: str) -> None:
         RichTables(make_console()).run(run)
     else:
         print(format_run(run))
+
+
+def list_decisions(settings: Settings, user: str, limit: int = 20) -> None:
+    if limit < 1:
+        raise UsageError("--list-decisions needs a number of at least 1")
+    path = settings.paths.data / "decisions.sqlite"
+    if path.exists():  # never create the log just to list it
+        log = DecisionLog(path, redact=redact)
+        try:
+            rows = log.recent(user, limit)
+        finally:
+            log.close()
+    else:
+        rows = []
+    if sys.stdout.isatty():
+        RichTables(make_console()).decisions(rows)
+    else:
+        print(format_decisions(rows))
+
+
+CHECK_SENTENCE = "I was charged twice for invoice 2291 and need the duplicate refunded today."
+
+
+def check_decider(settings: Settings, client=None, sleep=None) -> None:
+    """Send one yes/no question to the decision model and report; exits 1 on any problem.
+    ``client`` and ``sleep`` are for tests (a mock transport and no waiting)."""
+    from deep_agents_demo.providers.decisions import DecisionError
+    from langchain_core.decisions import Noul
+
+    def fail(message: str):
+        print(message, file=sys.stderr)
+        raise SystemExit(1)
+
+    problem = decider_problem(settings)
+    if problem:
+        fail(problem)
+    decider = make_decider(settings, warn=lambda message: print(message, file=sys.stderr), client=client,
+                           sleep=sleep)
+    started = time.monotonic()
+    try:
+        response = decider.invoke({"state": CHECK_SENTENCE, "questions": {
+            "check": Noul(instructions="Does the sender ask for money back?")}})
+    except DecisionError as error:
+        fail(f"The decision model failed: {error}")
+    milliseconds = round((time.monotonic() - started) * 1000)
+    answer = response.nouls.get("check")
+    if answer is None:
+        fail("The decision model failed: its answer had no result for the test question.")
+    print(f"Decision model {settings.decider.model} at {settings.decider.base_url}: "
+          f"probability {answer.noul:.3f} ({milliseconds} ms)")

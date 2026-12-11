@@ -38,6 +38,11 @@ class OpContext:
     # repeat records what it chose before doing it, and finds it again if the node runs a second time.
     memo_set: Callable[[dict], object] | None = None
     memo_get: Callable[[], dict | None] | None = None
+    # The decision model, and who is asking and from where (the runner sets the last two per node):
+    # the decision log records them.
+    decider: object = None
+    decision_source: str | None = None
+    user: str | None = None
 
     def remember(self, memo: dict) -> None:
         if self.memo_set is not None:
@@ -73,13 +78,17 @@ def catalog_view(op_id: str | None = None) -> list[dict]:
     return view
 
 
-def capabilities(settings) -> frozenset[str]:
+def capabilities(settings, decider: bool = False) -> frozenset[str]:
+    """What this process can do. ``decider`` says a decision model is open (it is not read from settings)."""
     caps = {"model"}
+    if decider:
+        caps.add("decider")
     if settings.file_output != "never" and "send_file" not in settings.disabled_tools:
         caps.add("file_output")
     return frozenset(caps)
 
 
 from . import data  # noqa: E402,F401
+from . import decide  # noqa: E402,F401
 from . import files  # noqa: E402,F401
 from . import llm  # noqa: E402,F401

@@ -7,7 +7,6 @@ reports an exceeded limit the same way instead of with 429. So a failing batch
 is split in half until it goes through, and only a single text that still fails
 is retried with backoff (up to a minute, enough to outlast a rate-limit window).
 """
-import random
 import time
 from urllib.parse import urlparse
 
@@ -15,18 +14,10 @@ import openai
 from langchain_core.embeddings import Embeddings
 from openai import OpenAI
 
+from deep_agents_demo.providers.retry import with_retries
+
 RETRYABLE = (openai.RateLimitError, openai.InternalServerError,
              openai.APIConnectionError, openai.APITimeoutError)
-
-
-def _retry_after(error) -> float | None:
-    """Seconds from a Retry-After header, if the server sent one."""
-    response = getattr(error, "response", None)
-    value = response.headers.get("retry-after") if response is not None else None
-    try:
-        return max(0.0, float(value)) if value is not None else None
-    except ValueError:
-        return None
 
 
 class CompatibleEmbeddings(Embeddings):
@@ -57,21 +48,14 @@ class CompatibleEmbeddings(Embeddings):
         With ``retry_server_errors=False`` a 500 is raised at once, so the caller
         can split the batch instead of resending a request the server rejects.
         """
-        for attempt in range(self.max_retries + 1):
-            if self.rate_limiter is not None:
-                self.rate_limiter.acquire(blocking=True)
-            try:
-                return self.client.embeddings.create(**kwargs)
-            except RETRYABLE as error:
-                if attempt == self.max_retries or (
-                        not retry_server_errors and isinstance(error, openai.InternalServerError)):
-                    raise
-                # 2, 4, 8, 16, 32, 60 s (+ jitter): the later waits outlast a 1-minute window.
-                delay = _retry_after(error) or min(60.0, 2.0 ** (attempt + 1))
-                delay += random.uniform(0, 1)
-                self.notify(f"Embedding request failed ({type(error).__name__}); probably a rate limit. "
-                      f"Retrying in {delay:.0f}s ({attempt + 1}/{self.max_retries}).")
-                self.sleep(delay)
+        def retryable(error):
+            return isinstance(error, RETRYABLE) and not (
+                not retry_server_errors and isinstance(error, openai.InternalServerError))
+
+        # 2, 4, 8, 16, 32, 60 s (+ jitter): the later waits outlast a 1-minute window.
+        return with_retries(lambda: self.client.embeddings.create(**kwargs), retryable=retryable,
+                            max_retries=self.max_retries, sleep=self.sleep, notify=self.notify,
+                            limiter=self.rate_limiter, label="Embedding request", max_wait=None)
 
     def _embed_batch(self, batch, mode):
         """Embed one batch. NVIDIA's endpoint can fail some multi-text requests

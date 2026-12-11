@@ -71,6 +71,7 @@ Depth: the top object is level 1; each property, and an array's `items`, is one 
 - Types match: a number argument gets a number; an `enum` input is a string.
 - Paths (`file.write`, `to_folder`, a `file` value) are checked when the node runs, not by `/pipeline check`: relative, inside the chat folder, no leading `/`, no `..`, no backslash.
 - At most 50 nodes, 20 inputs and 64 KB of JSON. Schemas nest at most 3 levels.
+- Prefer a `decide.*` step when a `switch` needs a number: it gives probabilities to compare with `gte` or `lt` (a score's `probabilities` are keyed `"0"`, `"1"`, ...). `llm.classify@1` is for labels you read or write out. If `pipeline_submit` reports `capability_unavailable` for `decider`, use `llm.classify@1` instead.
 
 Each problem is reported as `path: message (hint) [code]`. The code is in square brackets at the end of the line. Error codes and their fixes:
 
