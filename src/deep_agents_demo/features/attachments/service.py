@@ -216,7 +216,7 @@ class Attachments:
         chat = self.scope.chat  # this chat for the whole call, even if the user switches meanwhile
         backend = self.backend_for(chat)  # bound to a copy of the scope: it can't follow a switch
         path = Path(path)
-        if not path.is_file():
+        if not os.path.isfile(path):  # Path.is_file() raises for a name too long for the disk
             raise AttachError(f"no file at {path}")
         limit = self.settings.max_mb
         try:

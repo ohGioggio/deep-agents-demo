@@ -12,6 +12,7 @@
 """
 import base64
 import io
+import os
 import re
 import time
 from dataclasses import dataclass
@@ -50,7 +51,7 @@ class ImageError(ValueError):
 def load_image(path: Path) -> tuple[bytes, str, tuple[int, int]]:
     """(bytes, mime type, (width, height)) of a PNG or JPG, scaled down if large."""
     path = Path(path)
-    if not path.is_file():
+    if not os.path.isfile(path):  # Path.is_file() raises for a name too long for the disk
         raise ImageError(f"no file at {path}")
     if path.stat().st_size > MAX_BYTES:
         raise ImageError(f"{path.name} is larger than {MAX_BYTES // (1024 * 1024)} MB")
@@ -159,7 +160,7 @@ def _existing(pattern, text: str, bare_extensions) -> list[str]:
             continue
         if not quoted and _is_bare_name(candidate) and candidate.rsplit(".", 1)[-1].lower() not in bare_extensions:
             continue
-        if Path(candidate).is_file() and candidate not in found:
+        if os.path.isfile(candidate) and candidate not in found:
             found.append(candidate)
     return found
 

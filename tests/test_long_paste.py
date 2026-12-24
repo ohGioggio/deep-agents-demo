@@ -1,10 +1,13 @@
 """A long unbroken paste must not freeze the chat: the path search is linear."""
+import errno
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from deep_agents_demo.features.images.uploads import file_paths, image_paths
+from deep_agents_demo.features.attachments.service import AttachError, Attachments
+from deep_agents_demo.features.images.uploads import ImageError, file_paths, image_paths, load_image
 
 
 class LongPasteTests(unittest.TestCase):
@@ -16,6 +19,16 @@ class LongPasteTests(unittest.TestCase):
                 image_paths(text)
                 file_paths(text)
                 self.assertLess(time.monotonic() - started, 1)
+
+    def test_a_name_too_long_for_the_disk_is_no_file(self):
+        name = "a" * 5_000 + ".png"  # Linux refuses to look it up; that must read as "no such file"
+        with mock.patch.object(Path, "is_file", side_effect=OSError(errno.ENAMETOOLONG, "File name too long")):
+            self.assertEqual((image_paths(name), file_paths(f'"{name}"')), ([], []))
+            with self.assertRaisesRegex(ImageError, "no file at"):
+                load_image(Path(name))
+            service = mock.Mock(settings=mock.Mock(max_mb=1))
+            with self.assertRaisesRegex(AttachError, "no file at"):
+                Attachments.attach(service, name)
 
     def test_the_same_paths_are_found(self):
         with tempfile.TemporaryDirectory() as root:
