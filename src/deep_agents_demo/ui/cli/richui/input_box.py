@@ -21,21 +21,30 @@ from prompt_toolkit.utils import get_cwidth
 from rich.text import Text
 
 from deep_agents_demo.ui.cli.richui.menu import (
-    LABEL_COLUMN, MIN_DETAIL, NEEDS_ARGUMENT, MenuItem, argument_items, command_items, filter_items, fit_row, footer,
-    ghost_text, pad, window,
+    LABEL_COLUMN, MIN_DETAIL, NEEDS_ARGUMENT, MenuItem, argument_items, command_items, cut, filter_items, fit_row,
+    footer, ghost_text, pad, window,
 )
+from deep_agents_demo.ui.cli.visible import masked, one_row, visible
 
 STYLE = Style.from_dict({
     "frame": "#6366f1", "box": "#475569", "label": "#ffa657", "ghost": "#4b5563",
     "cmd": "#22d3ee", "arg": "#7d8590", "desc": "#9aa4b2", "match": "#facc15",
     "selected": "bg:#312e81", "selected.desc": "#e0e7ff",
 })
+FILE_COMMANDS = ("/attach", "/image")  # their argument is a path: shown strictly
 ARGUMENT_LINE = re.compile(r"^(/\w+) (.*)$")
+TYPING_ROOM = 16  # cells a long chat name leaves for what is typed
 
 
 def input_prefix_width(label: str) -> int:
     """Terminal cells taken by the box's left edge and the "label › " prompt."""
     return get_cwidth(f"│ {label} › ")
+
+
+def fitted_label(label: str, columns: int) -> str:
+    """``label`` cut with "…" when the box would have no room left to type in."""
+    around = input_prefix_width("") + 1  # plus the right edge
+    return cut(label, max(1, columns - around - TYPING_ROOM))
 
 
 class Menu(NamedTuple):
@@ -56,6 +65,21 @@ class _Ghost(Processor):
         if text and ti.lineno == 0:
             return Transformation(ti.fragments + [("class:ghost", text)])
         return Transformation(ti.fragments)
+
+
+class _Masked(Processor):
+    """What is in the box, as shown: a file name put there from the menu (or a recalled line) can
+    carry a bidi control or, after /attach or /image, a character nobody sees. One "\ufffd" each,
+    so the cursor stays where it is."""
+
+    def apply_transformation(self, ti):
+        line = "".join(text for _style, text, *_rest in ti.fragments)
+        shown = masked(line, strict=line.startswith(tuple(f"{c} " for c in FILE_COMMANDS)))  # same length
+        fragments, at = [], 0
+        for style, text, *rest in ti.fragments:
+            fragments.append((style, shown[at:at + len(text)], *rest))
+            at += len(text)
+        return Transformation(fragments)
 
 
 class InputBox:
@@ -124,7 +148,7 @@ class InputBox:
             current, item = selected_item()
             if item is None or buffer.cursor_position != len(buffer.text):
                 return ""
-            return ghost_text(current.typed, item)
+            return one_row(ghost_text(current.typed, item), strict=current.command in FILE_COMMANDS)
 
         def on_text_changed(_buffer):
             state["selected"] = 0
@@ -233,10 +257,13 @@ class InputBox:
         menu_window = ConditionalContainer(
             Window(FormattedTextControl(menu_lines), dont_extend_height=True, wrap_lines=False),
             filter=is_open)
+        def shown() -> str:  # at each draw: the terminal can be resized
+            return fitted_label(label, columns())
+
         input_row = VSplit([
-            Window(FormattedTextControl(lambda: [("class:box", "│ "), ("class:label", f"{label} › ")]),
-                   width=input_prefix_width(label), dont_extend_width=True),
-            Window(BufferControl(buffer, input_processors=[_Ghost(ghost)]), height=1),
+            Window(FormattedTextControl(lambda: [("class:box", "│ "), ("class:label", f"{shown()} › ")]),
+                   width=lambda: input_prefix_width(shown()), dont_extend_width=True),
+            Window(BufferControl(buffer, input_processors=[_Masked(), _Ghost(ghost)]), height=1),
             Window(FormattedTextControl(lambda: [("class:box", "│")]), width=1, dont_extend_width=True),
         ], height=1)
         layout = Layout(HSplit([
@@ -256,14 +283,16 @@ class InputBox:
     def echo(self, label: str, line: str) -> None:
         """The sent line, kept on screen (the box erases itself when done)."""
         if self.console is not None:
-            self.console.print(Text.assemble((f"{label} › ", "prompt"), line))  # the text unstyled
+            self.console.print(Text.assemble((f"{label} › ", "prompt"),
+                                             visible(line, strict=line.split(" ")[0] in FILE_COMMANDS)))
 
     @staticmethod
     def _row(item: MenuItem, selected: bool, typed: str, inner: int) -> StyleAndTextTuples:
         """One framed row: the name (first word cyan, the usage grey, the match yellow), the description."""
-        text = pad(fit_row(item.label, item.detail, inner), inner)
+        label, detail = one_row(item.label), one_row(item.detail)  # chat, agent and file text
+        text = pad(fit_row(label, detail, inner), inner)
         base = "class:selected " if selected else ""
-        has_detail = bool(item.detail) and inner - LABEL_COLUMN - 1 >= MIN_DETAIL
+        has_detail = bool(detail) and inner - LABEL_COLUMN - 1 >= MIN_DETAIL
         name_part, desc_part = (text[:LABEL_COLUMN], text[LABEL_COLUMN:]) if has_detail else (text, "")
         word, _, usage = name_part.lstrip().partition(" ")
         lead = name_part[:len(name_part) - len(name_part.lstrip())]

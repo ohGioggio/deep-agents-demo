@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import shlex
 import stat
 import time
 from dataclasses import dataclass, field
@@ -17,6 +16,7 @@ from deep_agents_demo.features.pipelines.service import format_diagnostic, forma
 from deep_agents_demo.features.pipelines.view import describe
 from deep_agents_demo.models.events import NoticeEvent
 from deep_agents_demo.persistence.versioned_store import RevisionConflict
+from deep_agents_demo.ui.cli.visible import shown_name, visible
 
 USAGE = ("/pipeline list | show NAME [--revision N] [--json] | create NAME --from FILE.json | "
          "create NAME -- DESCRIPTION | edit NAME --from FILE.json | edit NAME -- WHAT TO CHANGE | check --from FILE.json | delete NAME | run NAME [key=value ...] | runs [NAME] | "
@@ -43,6 +43,51 @@ class PipelineCommand:
     node: str = ""
 
 
+_SPACES = " \t\r\n"
+
+
+def split_words(text: str) -> list[str]:
+    """``text`` as words, the way a Windows user types them: a backslash is just a character, so
+    paths are kept. Double quotes group words with spaces (inside them ``\\"`` and ``\\\\`` mean ``"``
+    and ``\\``, except a ``\\\\`` that opens the part, as in a UNC path).
+    Single quotes group only where they open a word or a value, so ``don't`` is kept."""
+    words: list[str] = []
+    word, i, closed = None, 0, -1  # ``closed``: where the last quoted part ended
+    while i < len(text):
+        char = text[i]
+        if char in _SPACES:
+            if word is not None:
+                words.append(word)
+                word = None
+            i += 1
+            continue
+        opens_value = word is not None and word.endswith("=") and word.count("=") == 1
+        if char == '"':
+            word, i = word or "", i + 1
+            if text.startswith("\\\\", i):  # a quoted \\\\server\\share: both stay
+                word, i = word + "\\\\", i + 2
+            while i < len(text) and text[i] != '"':
+                if text[i] == "\\" and text[i + 1:i + 2] in ('"', "\\"):
+                    i += 1
+                word, i = word + text[i], i + 1
+            if i >= len(text):
+                raise ValueError("No closing quotation")
+            closed = i = i + 1
+        elif char == "'" and (word is None or opens_value or i == closed):
+            end = text.find("'", i + 1)
+            if end < 0:
+                raise ValueError("No closing quotation")
+            if text[end + 1:end + 2] not in ("", "\"", "'", *_SPACES):  # 'don't': don't guess
+                raise ValueError("Put a value that has a ' in it in double quotes")
+            word = (word or "") + text[i + 1:end]
+            closed = i = end + 1
+        else:
+            word, i = (word or "") + char, i + 1
+    if word is not None:
+        words.append(word)
+    return words
+
+
 def parse_values(words: list[str]) -> dict:
     values = {}
     for word in words:
@@ -65,7 +110,7 @@ def parse_pipeline_command(arg: str) -> PipelineCommand | str:
     if sep and not description:
         return usage
     try:
-        words = shlex.split(head)
+        words = split_words(head)
     except ValueError as error:
         return f"{error}. {usage}"
     if description and "--from" in words:
@@ -139,13 +184,17 @@ class PipelineCommands:
     def say(self):
         return self.session.say
 
+    def fail(self, message) -> None:
+        """A refusal or a failure (a session without ``fail`` only says it)."""
+        getattr(self.session, "fail", self.say)(message)
+
     def handle(self, cmd: PipelineCommand) -> None:
         try:
             getattr(self, f"_{cmd.sub}")(cmd)
         except KeyError as error:
-            self.say(error.args[0] if error.args else str(error))
+            self.fail(error.args[0] if error.args else str(error))
         except ValueError as error:
-            self.say(str(error))
+            self.fail(str(error))
 
     def _list(self, cmd) -> None:
         rows = self.runtime.pipelines.list()
@@ -161,7 +210,7 @@ class PipelineCommands:
 
     @staticmethod
     def _read(path: str) -> str:
-        file = Path(path).expanduser()
+        file, path = Path(path).expanduser(), shown_name(path)  # ``path``: only for the messages from here
         try:
             mode = os.stat(file).st_mode
         except FileNotFoundError:
@@ -202,11 +251,11 @@ class PipelineCommands:
                 return
         request = candidate.request
         if request.errors:
-            self.say("This pipeline is not valid:\n" + "\n".join(f"  {line}" for line in request.errors))
+            self.fail("This pipeline is not valid:\n" + "\n".join(f"  {line}" for line in request.errors))
             return
         decision = self.interaction.decide(request)
         if not decision.approved:
-            self.say(f"Not saved{': ' + decision.message if decision.message else '.'}")
+            self.fail(f"Not saved{': ' + decision.message if decision.message else '.'}")
             return
         try:
             revision = service.save(candidate)
@@ -215,7 +264,7 @@ class PipelineCommands:
                 now = service.get(cmd.name)[0]
             except KeyError:
                 now = "?"
-            self.say(f"{cmd.name} changed since this preview (now revision {now}); run the edit again.")
+            self.fail(f"{cmd.name} changed since this preview (now revision {now}); run the edit again.")
             return
         self.say(f"Saved {cmd.name} revision {revision}.")
         for warning in candidate.warnings:
@@ -241,10 +290,10 @@ class PipelineCommands:
         agents = runtime.agents
         existing = agents.get(DESIGNER)
         if existing is not None and existing.source != "built-in":  # refused before a turn is recorded
-            self.say(REFUSED_REPLACED)
+            self.fail(REFUSED_REPLACED)
             return None
         if worker is None:
-            self.say("The pipeline designer is not available here.")
+            self.fail("The pipeline designer is not available here.")
             return None
 
         def work():
@@ -255,25 +304,25 @@ class PipelineCommands:
         try:
             result = self.record_design(self.session.current, text, f"design {cmd.name}", work)
         except KeyboardInterrupt:
-            self.say(DESIGN_STOPPED)
+            self.fail(DESIGN_STOPPED)
             return None
         except DesignRefused as error:
-            self.say(str(error))
+            self.fail(str(error))
             return None
         except (KeyError, ValueError) as error:  # a name check after the design, as the rest of /pipeline
-            self.say(error.args[0] if isinstance(error, KeyError) and error.args else str(error))
+            self.fail(error.args[0] if isinstance(error, KeyError) and error.args else str(error))
             return None
         except Exception as error:  # a provider or model error: the chat goes on
-            logging.getLogger(__name__).exception("pipeline design failed")
+            logging.getLogger(__name__).debug("pipeline design failed", exc_info=True)  # no traceback in the chat
             reason = next((line.strip() for line in str(error).splitlines() if line.strip()), "")
-            self.say(f"The designer stopped: {(reason or type(error).__name__)[:200]}; nothing saved.")
+            self.fail(f"The designer stopped: {(reason or type(error).__name__)[:200]}; nothing saved.")
             return None
         if result.candidate is None and result.rounds == 0:
-            self.say(NO_SUBMISSION)
+            self.fail(NO_SUBMISSION)
             return None
         if result.candidate is None:
             lines = [f"  {format_diagnostic(d)}" for d in result.diagnostics[-5:]]
-            self.say("\n".join([NO_CANDIDATE, *lines]))
+            self.fail("\n".join([NO_CANDIDATE, *lines]))
             return None
         if result.note:
             self.say(result.note)
@@ -299,22 +348,22 @@ class PipelineCommands:
     def _check(self, cmd) -> None:
         result = self.runtime.pipelines.check(self._read(cmd.from_path))
         if result.diagnostics:
-            self.say("\n".join(format_diagnostic(d) for d in result.diagnostics))
+            self.fail("\n".join(format_diagnostic(d) for d in result.diagnostics))
             return
         self.say(format_ok(result))
 
     def _delete(self, cmd) -> None:
         if self.runtime.pipelines.get(cmd.name)[2]:  # KeyError if unknown
-            self.say(f"{cmd.name} is already deleted.")
+            self.fail(f"{cmd.name} is already deleted.")
             return
         from deep_agents_demo.ui.cli.repl import confirm
         if not confirm(f"Delete pipeline {cmd.name}? Its history is kept.", ask=self.session.ask):
-            self.say("Not deleted.")
+            self.fail("Not deleted.")
             return
         try:
             self.runtime.pipelines.delete(cmd.name)
         except RevisionConflict:
-            self.say(f"{cmd.name} changed meanwhile; run the delete again.")
+            self.fail(f"{cmd.name} changed meanwhile; run the delete again.")
             return
         self.say(f"Deleted {cmd.name}.")
 
@@ -333,22 +382,22 @@ class PipelineCommands:
         """This chat's run, or None after saying so: node and stop lookups are not scoped by chat."""
         row = self.runtime.pipeline_runs.get(*self._who, run_id)
         if row is None:
-            self.say(f"No run {run_id} in this chat.")
+            self.fail(f"No run {run_id} in this chat.")
         return row
 
     def _run(self, cmd) -> None:
         try:
             revision, raw, retired = self.runtime.pipelines.get(cmd.name)
         except KeyError:
-            self.say(f"No pipeline named {cmd.name} (see /pipeline list)")
+            self.fail(f"No pipeline named {cmd.name} (see /pipeline list)")
             return
         if retired:
-            self.say(f"{cmd.name} was deleted; its history is kept but it can't be run.")
+            self.fail(f"{cmd.name} was deleted; its history is kept but it can't be run.")
             return
         try:  # so a missing input leaves no run behind
             bind_inputs(parse_definition(raw), cmd.values)
         except InputError as error:
-            self.say(str(error))
+            self.fail(str(error))
             return
         except Exception:  # an invalid definition: the runner says why
             pass
@@ -367,10 +416,11 @@ class PipelineCommands:
         try:
             result = self.execute(self.session.current, text, name, request)
         except KeyboardInterrupt:  # the runner ends its run and answers; this is only a Ctrl+C outside it
-            self.say("Stopped. /pipeline runs lists the runs; /pipeline resume RUN continues one.")
+            self.fail("Stopped. /pipeline runs lists the runs; /pipeline resume RUN continues one.")
             return
+        out = self.fail if result.status in ("failed", "refused", "stopped") else self.say
         for line in self._summary(result):
-            self.say(line)
+            out(line)
 
     @staticmethod
     def _summary(result) -> list[str]:
@@ -385,7 +435,7 @@ class PipelineCommands:
             lines.append(f"  /pipeline resume {run_id} continues it.")
         if error:
             where = f" at {error['node']}" if error.get("node") else ""
-            lines.append(f"  error{where}: {error.get('message', error.get('code', ''))}")
+            lines.append(visible(f"  error{where}: {error.get('message', error.get('code', ''))}", strict=True))
         for key, value in result.outputs.items():
             lines.append(f"  {key}: {_show_value(value)}")
         return lines
@@ -410,7 +460,7 @@ class PipelineCommands:
         if cmd.node:
             node = next((n for n in nodes if n.node == cmd.node), None)
             if node is None:
-                self.say(f"No node {cmd.node} in run {run.id}.")
+                self.fail(f"No node {cmd.node} in run {run.id}.")
                 return
             parts = [f"{node.node}: {node.status}", f"input:\n{_indent(node.input)}",
                      f"output:\n{_indent(node.output)}"]
@@ -438,7 +488,8 @@ class PipelineCommands:
         if self._own(cmd.run_id) is None:
             return
         outcome = self.runtime.pipeline_runs.request_stop(*self._who, cmd.run_id)
-        self.say({"stopping": f"Stopping {cmd.run_id} after its running nodes.",
+        out = self.say if outcome in ("stopping", "cancelled") else self.fail
+        out({"stopping": f"Stopping {cmd.run_id} after its running nodes.",
                   "cancelled": f"{cmd.run_id} cancelled; it can't be resumed.",
                   "finished": f"{cmd.run_id} has already finished."}.get(
                       outcome, f"No run {cmd.run_id} in this chat."))
@@ -446,7 +497,7 @@ class PipelineCommands:
 
 def _show_value(value) -> str:
     if isinstance(value, dict) and "name" in value and "version" in value:  # a delivered file
-        return f"{value['name']} v{value['version']} (see /files)"
+        return f"{shown_name(value['name'])} v{value['version']} (see /files)"
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
     return text if len(text) <= 500 else text[:500] + f"... ({len(text)} characters)"
 

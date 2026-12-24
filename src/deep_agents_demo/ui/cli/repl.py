@@ -33,7 +33,9 @@ from deep_agents_demo.ui.cli.render import (
     format_files,
     format_table,
     format_transcript,
+    one_line,
 )
+from deep_agents_demo.ui.cli.visible import masked, shown_name, visible
 
 GREETING = ("Ask anything. Ideas: a question about your indexed documents, "
             "'Remember that I prefer short answers', or the example skill: "
@@ -61,7 +63,7 @@ class Resources:
 
 def confirm(question: str, ask=input) -> bool:
     try:
-        return ask(f"{question} [y/N] ").strip().lower() in {"y", "yes"}
+        return ask(f"{visible(question)} [y/N] ").strip().lower() in {"y", "yes"}
     except (EOFError, KeyboardInterrupt):
         return False
 
@@ -194,13 +196,20 @@ class ChatSession:
     """
 
     def __init__(self, chats: Chats, current: str, ask=None, say=None, uploads=None, agents=None,
-                 room=None, outputs=None, tables=None, scope=None, folders=None, attachments=None):
+                 room=None, outputs=None, tables=None, scope=None, folders=None, attachments=None,
+                 fail=None, note=None):
         self.chats, self.current = chats, current
         self.scope = scope  # the ChatScope the agent's backend reads: kept in step with ``current``
         self.folders = folders  # the ChatFolders: moves or removes a chat's folders
         # input/print are looked up at each call, not bound once (tests patch them).
         self.ask = ask or (lambda prompt: input(prompt))
-        self.say = say or (lambda *args, **kwargs: print(*args, **kwargs))
+        out = say or (lambda *args, **kwargs: print(*args, **kwargs))
+        # Everything a command says, /pipeline included: chat names, files, model and error text.
+        self.say = lambda *args, **kwargs: out(*map(visible, args), **kwargs)
+        # Under --prompt stdout is the command's output only: errors (``fail``) and notices such
+        # as "Attached …" (``note``) are then given their own way out. In the chat both are ``say``.
+        self._fail, self._note = fail, note
+        self.failed = False  # a command was refused or failed
         self.uploads, self.agents = uploads, agents
         self.attachments = attachments  # the Attachments service: stores files in the chat
         self.outputs = outputs  # the OutputStore, for /files
@@ -210,6 +219,15 @@ class ChatSession:
         self.pending = []  # (image or None, file record or None) attached with /attach or /image, sent with the next message
         self.reload_skills = True  # reload once per chat, on its first turn this session
         self.stored = True  # whether the last /attach also stored the file in the chat
+
+    def fail(self, message) -> None:
+        """Something asked for was refused or could not be done."""
+        self.failed = True
+        (self._fail or self.say)(visible(message))
+
+    def note(self, message) -> None:
+        """A line about what happened that is not part of a command's output."""
+        (self._note or self.say)(visible(message))
 
     @property
     def config(self):
@@ -231,7 +249,7 @@ class ChatSession:
             self.scope.chat = new
         if self.folders is not None:
             for problem in self.folders.rename(old, new):
-                self.say(problem)
+                self.note(visible(problem, strict=True))
 
     def handle(self, line: str) -> bool:
         """Run a slash command. Returns False if ``line`` is not a command."""
@@ -240,7 +258,7 @@ class ChatSession:
         name, _, arg = line[1:].partition(" ")
         method = COMMANDS.get(name.lower())
         if method is None:
-            self.say(f"Unknown command /{name.lower()}. Type /help.")
+            self.fail(f"Unknown command /{name.lower()}. Type /help.")
         else:
             method(self, arg.strip())
         return True
@@ -251,41 +269,40 @@ class ChatSession:
         from deep_agents_demo.features.attachments.service import AttachError
         image = Path(str(path)).suffix.lower().lstrip(".") in IMAGE_EXTENSIONS and self.uploads is not None
         if not image and self.attachments is None:
-            self.say("Images can't be attached here.")
+            self.fail("Images can't be attached here.")
             return False
         attachment = None
         if image:
             try:
                 attachment = self.uploads.attach(path)
             except ImageError as error:
-                self.say(f"Not attached: {error}.")
+                self.fail(visible(f"Not attached: {error}.", strict=True))
                 return False
         if self.attachments is None:  # images only
             self.pending.append((attachment, None))
-            self.say(f"Attached {attachment.describe()}.")
+            self.note(f"Attached {shown_name(attachment.describe())}.")
             return True
         try:
-            record = self.attachments.attach(path, on_convert=lambda name: self.say(
-                f"Converting {name} to readable text (the first time in a chat downloads MarkItDown)…"))
+            record = self.attachments.attach(path, on_convert=lambda name: self.note(
+                f"Converting {_attached_name(name)} to readable text (the first time in a chat downloads MarkItDown)…"))
         except (AttachError, KeyboardInterrupt, Exception) as error:
             reason = "stopped by Ctrl+C" if isinstance(error, KeyboardInterrupt) else (
                 str(error) or type(error).__name__)
             if attachment is None:
-                self.say(f"Not attached: {reason}.")
+                self.fail(visible(f"Not attached: {reason}.", strict=True))
                 return False
             self.pending.append((attachment, None))  # the image still goes inline
             self.stored = False
-            self.say(f"Not stored as a file: {reason}.")
+            self.note(visible(f"Not stored as a file: {reason}.", strict=True))
             return True
         self.pending.append((attachment, record))
         self.stored = True
-        self.say(self._confirmation(record, Path(str(path)).resolve()))
+        self.note(self._confirmation(record, Path(str(path)).resolve()))
         return True
 
     @staticmethod
     def _confirmation(record, where) -> str:
         from deep_agents_demo.core.turns import format_size
-        from deep_agents_demo.features.attachments.service import display_name
         markdown = record.get("markdown")
         if markdown is None:
             conversion = ""
@@ -293,7 +310,8 @@ class ChatSession:
             conversion = "; readable text ready"
         else:
             conversion = f"; no readable text: {(markdown.get('warnings') or ['conversion failed'])[0]}"
-        return f"Attached {display_name(record['name'])} ({record['kind'].upper()}, {format_size(record['bytes'])}) from {where}{conversion}."
+        return (f"Attached {_attached_name(record['name'])} ({record['kind'].upper()}, "
+                f"{format_size(record['bytes'])}) from {shown_name(where)}{conversion}.")
 
     def content(self, line: str):
         """The message to send: the text, plus files attached with /attach or /image or named in it."""
@@ -308,33 +326,32 @@ class ChatSession:
     def image(self, arg):
         path = arg.strip().strip('"').strip("'")
         if not path:
-            self.say("Usage: /image PATH (or just write the image's path in your message)")
+            self.fail("Usage: /image PATH (or just write the image's path in your message)")
         elif self.attach(path):
-            self.say("It will be sent with your next message.")
+            self.note("It will be sent with your next message.")
 
     @command("attach", usage="/attach PATH", summary="attach a file (PDF, Office, CSV, text, image) to your next message")
     def attach_command(self, arg):
         path = arg.strip().strip('"').strip("'")
         if self.attachments is None:
-            self.say("Files can't be attached here.")
+            self.fail("Files can't be attached here.")
         elif not path:
-            self.say("Usage: /attach PATH (or just write the file's path in your message)")
+            self.fail("Usage: /attach PATH (or just write the file's path in your message)")
         elif self.attach(path):
-            self.say("It will be sent with your next message." if self.stored
+            self.note("It will be sent with your next message." if self.stored
                      else "The image will be sent with your next message.")
 
     @command("attachments", usage="/attachments", summary="list the files attached in this chat")
     def attachments_command(self, arg):
         if self.attachments is None:
-            self.say("Files can't be attached here.")
+            self.fail("Files can't be attached here.")
             return
         records = self.attachments.list()
         if not records:
             self.say("No files attached in this chat.")
             return
         from deep_agents_demo.core.turns import format_size
-        from deep_agents_demo.features.attachments.service import display_name
-        rows = [(r["id"], display_name(r["name"]), r["kind"], format_size(r["bytes"]),
+        rows = [(r["id"], _attached_name(r["name"]), r["kind"], format_size(r["bytes"]),
                  (r.get("markdown") or {}).get("status", "-")) for r in records]
         rows.insert(0, ("id", "name", "kind", "size", "text"))
         widths = [max(len(row[i]) for row in rows) for i in range(4)]
@@ -344,7 +361,7 @@ class ChatSession:
     @command("agents", usage="/agents", summary="list the subagents the agent can hand work to")
     def list_agents(self, arg):
         if self.agents is None:
-            self.say("No agents here.")
+            self.fail("No agents here.")
             return
         rows = self.agents.overview()
         footer = ("general-purpose (and researcher, when documents or the catalog are on) are "
@@ -356,9 +373,9 @@ class ChatSession:
         width = max(len(r["name"]) for r in rows)
         lines = [f"  {'NAME':<{width}}  TOOLS / MODEL / SOURCE"]
         for r in rows:
-            note = f" (overrides {r['overrides']})" if r["overrides"] else ""
+            note = f" (overrides {shown_name(r['overrides'])})" if r["overrides"] else ""
             lines.append(f"  {r['name']:<{width}}  tools: {r['tools']}; model: {r['model']}; "
-                         f"source: {r['source']}{note}")
+                         f"source: {shown_name(r['source'])}{note}")
         lines.append("  " + footer)
         self.say("Subagents:\n" + "\n".join(lines))
 
@@ -368,7 +385,7 @@ class ChatSession:
         from deep_agents_demo.features.orchestration.rooms import parse_room_command
         parsed = parse_room_command(arg)
         if isinstance(parsed, str):
-            self.say(parsed)
+            self.fail(parsed)
             return
         names, question, room_format = parsed
         # The demo's own general-purpose (and researcher, when it exists) aren't in the
@@ -377,9 +394,9 @@ class ChatSession:
         unknown = [n for n in names if n not in built_in
                    and (self.agents is None or self.agents.get(n) is None)]
         if unknown:
-            self.say(f"There's no agent named {unknown[0]!r}. See /agents.")
+            self.fail(f"There's no agent named {unknown[0]!r}. See /agents.")
         elif self.room is None:
-            self.say("Rooms can't run here.")
+            self.fail("Rooms can't run here.")
         else:
             self.room(names, question, room_format)
 
@@ -387,7 +404,7 @@ class ChatSession:
              summary="your pipelines: write (create NAME -- DESCRIPTION), manage, run and inspect them")
     def pipeline_command(self, arg):
         if self.pipeline is None:
-            self.say("Pipelines can't run here.")
+            self.fail("Pipelines can't run here.")
         else:
             self.pipeline(arg)
 
@@ -399,7 +416,7 @@ class ChatSession:
              summary="list the files the agent delivered in this chat; diff compares two versions")
     def files(self, arg):
         if self.outputs is None:
-            self.say("Files aren't available here.")
+            self.fail("Files aren't available here.")
             return
         user = self.chats.user
         words = arg.split()
@@ -410,14 +427,19 @@ class ChatSession:
             name = " ".join(rest[:-2] if pair else rest)
             stray = not pair and len(rest) > 1 and rest[-1].lstrip("vV").isdigit()
             if not name or stray:
-                self.say("Usage: /files diff NAME [V1 V2] (names and versions: /files)")
+                self.fail("Usage: /files diff NAME [V1 V2] (names and versions: /files)")
                 return
             v1, v2 = (int(n) for n in numbers) if pair else (None, None)
             try:
                 text = self.outputs.diff(user, self.current, name, v1, v2)
             except ValueError as error:
-                self.say(str(error))
+                self.fail(visible(str(error), strict=True))
                 return
+            # The header lines carry the file's name; the rest is the file's own text.
+            head, hunk, body = text.partition("\n@@")  # a body line may start "--- " too
+            head = "\n".join(visible(line, strict=True) if line.startswith(("--- ", "+++ ")) else line
+                             for line in head.split("\n"))
+            text = head + hunk + body
             if self.tables is not None:
                 self.tables.diff(text)
             else:
@@ -447,23 +469,23 @@ class ChatSession:
     def new(self, arg):
         name = arg or new_name()
         if not valid_name(name):
-            self.say(f"Invalid name {name!r}: use letters, digits, '.', '_' or '-'.")
+            self.fail(f"Invalid name {name!r}: use letters, digits, '.', '_' or '-'.")
         elif self.chats.exists(name):
-            self.say(f"A chat named {name!r} already exists; use /switch {name}.")
+            self.fail(f"A chat named {name!r} already exists; use /switch {name}.")
         elif (left := self.folders.leftover(name) if self.folders is not None else None) and left[0]:
-            self.say(f"{left[1]}. Pick a different name, or /switch {name} if that chat exists.")
+            self.fail(f"{left[1]}. Pick a different name, or /switch {name} if that chat exists.")
         else:
             if left:  # could not be checked: go on, but say so
-                self.say(f"Couldn't check the sandbox for a leftover folder named {name}; "
+                self.note(f"Couldn't check the sandbox for a leftover folder named {name}; "
                          "if it exists, this chat will use it.")
             self._enter(name, f"New chat {name!r}. It is saved once you send a message.")
 
     @command("switch", usage="/switch NAME", summary="continue another chat")
     def switch(self, arg):
         if not arg:
-            self.say("Usage: /switch NAME (see /threads)")
+            self.fail("Usage: /switch NAME (see /threads)")
         elif not self.chats.exists(arg):
-            self.say(f"No chat named {arg!r}. See /threads, or start one with /new {arg}.")
+            self.fail(f"No chat named {arg!r}. See /threads, or start one with /new {arg}.")
         else:
             self._enter(arg, f"Switched to {arg!r} ({self.chats.info(arg).turns} turns).")
 
@@ -479,12 +501,12 @@ class ChatSession:
         old = self.current
         blocked = self.folders.blocked(old, arg) if self.folders is not None else None
         if blocked:  # the chat must not adopt a leftover folder's files
-            self.say(blocked)
+            self.fail(visible(blocked, strict=True))
             return
         try:
             self.chats.rename(old, arg)
         except ValueError as error:
-            self.say(str(error))
+            self.fail(str(error))
             if self.chats.has_checkpoint(arg) and not self.chats.has_checkpoint(old):  # left under the new name
                 self.current = arg
                 self._folders_moved(old, arg)
@@ -496,22 +518,25 @@ class ChatSession:
     @command("delete", usage="/delete NAME", summary="delete a chat and its history")
     def delete(self, arg):
         if not arg or not self.chats.exists(arg):
-            self.say(f"No chat named {arg!r}. See /threads.")
+            self.fail(f"No chat named {arg!r}. See /threads.")
         elif confirm(f"Delete chat {arg!r} ({self.chats.info(arg).turns} turns)?", self.ask):
             try:
                 self.chats.delete(arg)
             except ValueError as error:
-                self.say(str(error))
+                self.fail(str(error))
                 return
             current = arg == self.current
             self.say(f"Deleted {arg!r}." + (" You are still in it, now empty." if current else ""))
             if self.folders is not None:
                 for problem in self.folders.delete(arg):
-                    self.say(problem)
+                    self.note(visible(problem, strict=True))
             if current:
                 self.reload_skills = True
+                if self.pending:  # attached in the chat that is gone, its stored files with it
+                    self.note(f"Dropped {len(self.pending)} attachment(s) not yet sent: their chat was deleted.")
+                    self.pending = []
         else:
-            self.say("Kept.")
+            self.fail("Kept.")
 
 
 # Built from the @command decorators: name or alias -> method, and the /help text.
@@ -523,9 +548,16 @@ HELP = "Chat commands:\n" + "\n".join(
 ) + f"\n  {'exit':<15} quit"
 
 
+def _attached_name(name: str) -> str:
+    """An attachment's name on screen: controls and brackets as "_" (as the note the model
+    gets), a character nobody sees as its escape; at most 80 characters of the name."""
+    cleaned = "".join("_" if masked(c) != c or c in "[]" else c for c in name)
+    return shown_name(cleaned[:80]) + ("…" if len(cleaned) > 80 else "")
+
+
 def _warn(message: str) -> None:
     """Warnings (embedding retries) go to stderr, also in one-shot runs."""
-    print(message, file=sys.stderr)
+    print(visible(message, strict=True), file=sys.stderr)
 
 
 def _rich_parts(verbose: bool):
@@ -566,11 +598,12 @@ def run_chat(settings: Settings, user: str, thread: str, prompt: str | None = No
     quiet = prompt is not None and not verbose
     rich = use_rich(prompt is None, plain, sys.stdin.isatty(), sys.stdout.isatty())
     # Startup chatter only helps in an interactive chat; --prompt prints just the answer.
-    say = print if prompt is None else (lambda *_args, **_kwargs: None)
+    say = (lambda *args: print(*map(visible, args))) if prompt is None else (lambda *_args, **_kwargs: None)
     prepare_workspace(settings)
     say(GREETING)
     with ExitStack() as owned:  # the resources, once loaded here or handed over by the loader
         loader = notices = chat = renderer = None
+        failed = False  # a one-shot command that was refused or failed
         try:
             if prompt is None:
                 notices = Notices()
@@ -622,7 +655,9 @@ def run_chat(settings: Settings, user: str, thread: str, prompt: str | None = No
                         session.config, approver=approver, runners=active, sink=sink)
                 session = ChatSession(runtime.chats, thread, uploads=runtime.uploads, agents=runtime.agents,
                                       outputs=runtime.outputs, tables=tables, scope=runtime.scope,
-                                      folders=runtime.folders, attachments=runtime.attachments)
+                                      folders=runtime.folders, attachments=runtime.attachments,
+                                      fail=None if prompt is None else _warn,
+                                      note=None if prompt is None else _warn)
 
                 def runners():
                     return runners_for(runtime, settings, thread_id(runtime.chats.user, session.current),
@@ -643,7 +678,7 @@ def run_chat(settings: Settings, user: str, thread: str, prompt: str | None = No
                             if "summary" not in outcome:  # refused before it started
                                 room.status = "refused"
                         if "summary" not in outcome:  # e.g. an unknown agent
-                            say(f"Room not started: {outcome.get('error')}")
+                            session.fail(f"Room not started: {outcome.get('error')}")
                             return
                         reply(room_followup(question, names, outcome), active)
                 session.room = run_room
@@ -655,7 +690,7 @@ def run_chat(settings: Settings, user: str, thread: str, prompt: str | None = No
                 def run_pipeline(arg):
                     parsed = parse_pipeline_command(arg)
                     if isinstance(parsed, str):
-                        say(parsed)
+                        session.fail(parsed)
                     else:
                         pipeline_commands.handle(parsed)
                 session.pipeline = run_pipeline
@@ -670,9 +705,9 @@ def run_chat(settings: Settings, user: str, thread: str, prompt: str | None = No
                 if renderer is not None:
                     renderer.close()
                     renderer = None
-                print(f"Couldn't start: {start_problem(loader.error)}")
+                print(visible(f"Couldn't start: {start_problem(loader.error)}"))
                 if line and line.lower() not in QUIT:
-                    print(f"What you typed was not sent: {line}")
+                    print(visible(f"What you typed was not sent: {line}"))
                 raise loader.error
 
             if loader is None:
@@ -712,14 +747,40 @@ def run_chat(settings: Settings, user: str, thread: str, prompt: str | None = No
                         chat.replies.finish()
                     except KeyboardInterrupt:
                         break
+                command = None  # the slash command being run, for its error line
                 try:
-                    if not line or chat.session.handle(line):
+                    handled = not line
+                    if line.startswith("/"):
+                        command = line.split(None, 1)[0]
+                        try:
+                            handled = chat.session.handle(line)
+                        except chat.stopped:
+                            raise
+                        except KeyboardInterrupt:  # stops this command only
+                            if prompt is not None:
+                                raise
+                            view.stop_reply()
+                            view.ready()
+                            say("Stopped.")
+                            handled = True
+                    if handled:
                         if prompt is not None:
+                            failed = chat.session.failed
                             break
                         continue
                     with chat.recorder.turn(chat.session.current, line):
                         chat.reply(chat.session.content(line), chat.runners())
                 except chat.stopped:  # the reply (or a /room's follow-up) was stopped: next line
+                    continue
+                except Exception as error:  # the chat goes on; one-shot still fails
+                    if prompt is not None:
+                        raise
+                    # Asked before ready(), which forgets. A command's line is always printed.
+                    printed = view.showed(error) and command is None
+                    view.stop_reply()  # nothing left drawing when the line is printed
+                    view.ready()
+                    if not printed:
+                        say(f"{command or 'Reply'} failed: {one_line(error)}")
                     continue
                 # An approved agent change: available from the next message (a room or plan
                 # in this message may have rebuilt the agents already). A rebuild that failed
@@ -742,3 +803,5 @@ def run_chat(settings: Settings, user: str, thread: str, prompt: str | None = No
                     loader.shutdown()  # cancel, close what it handed over and nobody took, join up to 1 s
                 except KeyboardInterrupt:
                     pass
+    if failed:  # after the teardown above
+        raise SystemExit(1)

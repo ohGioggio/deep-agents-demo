@@ -13,11 +13,12 @@ from rich.syntax import Syntax
 from rich.text import Text
 
 from deep_agents_demo.models.approvals import ApprovalRequest, Decision
+from deep_agents_demo.ui.cli.visible import visible
 
 
 def diff_view(diff: str) -> Syntax:
     """A unified diff in the approval panel's colours (also used by /files diff)."""
-    return Syntax(diff, "diff", theme="ansi_dark", background_color="default", word_wrap=True)
+    return Syntax(visible(diff), "diff", theme="ansi_dark", background_color="default", word_wrap=True)
 
 
 def _keys_line() -> Text:
@@ -58,7 +59,8 @@ class RichInteraction:
             return self._decide(request)
 
     def _decide(self, request: ApprovalRequest) -> Decision:
-        self._console.print(Panel(Text(request.summary), title=Text(request.title, style="approval"),
+        self._console.print(Panel(Text(visible(request.summary, strict=True)),
+                                  title=Text(visible(request.title, strict=True), style="approval"),
                                   title_align="left", border_style="approval", box=box.ROUNDED,
                                   padding=(0, 1)))
         while True:
@@ -77,9 +79,9 @@ class RichInteraction:
                 return Decision(False, "The user rejected this change"
                                 + (f": {reason}" if reason else ". Don't retry unless they ask."))
             if answer in {"d", "diff"}:
-                self._console.print(diff_view(request.diff))
+                self._console.print(diff_view(visible(request.diff, strict=True)))
             elif answer in {"f", "full"}:
-                self._console.print(Text(request.full))
+                self._console.print(Text(visible(request.full, strict=True)))
             else:
                 self._console.print(Text("Type a, r, d or f.", style="muted"))
 
@@ -87,13 +89,13 @@ class RichInteraction:
         """The typed answer (the caller matches it to ``options``); "" if none."""
         try:
             with self._paused():
-                return self._read(Text(prompt, style="approval"))
+                return self._read(Text(visible(prompt, strict=True), style="approval"))
         except (EOFError, KeyboardInterrupt):
             return ""
 
     def ask(self, prompt: str) -> str | None:
         try:
             with self._paused():
-                return self._read(Text(prompt, style="approval"))
+                return self._read(Text(visible(prompt, strict=True), style="approval"))
         except (EOFError, KeyboardInterrupt):
             return None

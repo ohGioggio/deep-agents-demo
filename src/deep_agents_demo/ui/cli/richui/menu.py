@@ -7,6 +7,7 @@ from pathlib import Path
 from prompt_toolkit.utils import get_cwidth
 
 from deep_agents_demo.features.images.uploads import FILE_EXTENSIONS
+from deep_agents_demo.ui.cli.visible import shown_name
 
 NEEDS_ARGUMENT = {"/rename", "/switch", "/delete", "/room", "/image", "/attach"}
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg"}
@@ -80,7 +81,7 @@ def _file_items(typed: str, cwd: Path, suffixes) -> list[MenuItem]:
                        if p.is_file() and p.suffix.lower() in suffixes)
     except OSError:
         return []
-    return filter_items([MenuItem(folder + n, n, "") for n in names], prefix and folder + prefix)
+    return filter_items([MenuItem(folder + n, shown_name(n), "") for n in names], prefix and folder + prefix)
 
 
 def ghost_text(typed: str, item: MenuItem) -> str:

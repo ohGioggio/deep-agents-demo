@@ -28,14 +28,16 @@ from rich.segment import Segment
 from rich.text import Text
 
 from deep_agents_demo.models.events import format_footer
-from deep_agents_demo.ui.cli.render import pipeline_step_line, shown_path, size
+from deep_agents_demo.ui.cli.render import one_line, pipeline_step_line, shown_path, size
 from deep_agents_demo.ui.cli.richui.timeline import Timeline
+from deep_agents_demo.ui.cli.visible import one_row, shown_name, visible
 
 REFRESHES_PER_SECOND = 8
 TIMELINE_EVENTS = {"ToolCallEnd", "FileEvent", "StateSnapshot", "ApprovalRequested", "SubagentFinished"}
 # Tools whose run takes Ctrl+C as pause/stop (ctrl_c_controls): no "Ctrl+C to stop" meanwhile.
 PAUSABLE = {"run_plan", "start_room", "run_swarm"}
 STOP_HINT = "Ctrl+C to stop"
+NO_MESSAGE = "the reply failed (no message)"
 # Notices the plan step's line already shows; every other notice is printed.
 SHOWN_BY_STEP_LINE = re.compile(r"^\[plan\] step \d+/\d+ (- .*|passed review)$")
 MARGIN = 1   # rows kept free under the Live region
@@ -66,7 +68,7 @@ class _Box:
     def panel(self, console=None, options=None, max_lines: int | None = None) -> Panel:
         """The box; with ``max_lines``, only its newest lines that fit (for the Live region,
         which can't scroll), under a muted "… N earlier lines"."""
-        body = Markdown(self.text)
+        body = Markdown(visible(self.text))  # whole, so a split CRLF is one break
         if max_lines is not None and console is not None:
             inner = max(1, options.max_width - 4)   # borders and padding
             lines = console.render_lines(body, options.update(width=inner, height=None), pad=False)
@@ -74,7 +76,7 @@ class _Box:
                 keep = max(1, max_lines - 3)        # borders and the marker
                 hidden = len(lines) - keep
                 body = Group(Text(f"… {hidden} earlier lines", style="muted"), _Lines(lines[-keep:]))
-        return Panel(body, title=Text(self.title, style=self.style),
+        return Panel(body, title=Text(one_row(self.title), style=self.style),
                      title_align="left",
                      subtitle=Text(self.footer, style="muted") if self.footer else None,
                      subtitle_align="right", border_style=self.style, box=box.ROUNDED,
@@ -103,6 +105,7 @@ class RichRenderer:
         self._notices: list[str] = []         # from notify(): drawn in Live, printed by _run
         self._pipeline_nodes: dict = {}       # pipeline node run id -> ("N/T", name), for its finish line
         self._hint = False                    # a reply that Ctrl+C stops is running (stop_hint)
+        self._reported: str | None = None     # the run error printed last (see showed)
         self._pausable: set[str] = set()      # running plan, room or swarm calls (Ctrl+C pauses them)
 
     # ---- what the Live region shows ----
@@ -115,7 +118,7 @@ class RichRenderer:
         """The Live region, within the screen's height: the tree gets what the box's
         smallest size leaves, the box what the tree leaves (at least 3 rows)."""
         height = console.size.height
-        parts = [Text(message, style="approval") for message in list(self._notices)]
+        parts = [Text(visible(message), style="approval") for message in list(self._notices)]
         if self._hint and not self._pausable and not (self._box is not None and self._settled):
             parts.append(Text(STOP_HINT, style="muted"))
         if self._waiting_since is not None:
@@ -144,7 +147,7 @@ class RichRenderer:
 
     def _run(self, todo: list) -> None:
         while self._notices:   # notify()'s lines, printed for good above the live region
-            self._print(Text(self._notices.pop(0), style="approval"))
+            self._print(Text(visible(self._notices.pop(0)), style="approval"))
         for op, *args in todo:
             if op == "start":
                 if self._paused:
@@ -170,7 +173,7 @@ class RichRenderer:
     @staticmethod
     def _write(message: str) -> None:
         try:
-            os.write(sys.stderr.fileno(), f"\n{message}\n".encode())
+            os.write(sys.stderr.fileno(), f"\n{visible(message)}\n".encode())
         except (OSError, ValueError, AttributeError):
             pass
 
@@ -185,13 +188,14 @@ class RichRenderer:
         self._labels[event.run_id] = event.label
         if self._root is None and event.parent_id is None:
             self._root = event.run_id
+            self._reported = None
         self._start_live()
         if self._boxed(event.run_id) and self._waiting_since is None and self._box is None:
             self._waiting_since = time.monotonic()
 
     def _on_NoticeEvent(self, event) -> None:
         if not SHOWN_BY_STEP_LINE.match(event.text):
-            self._todo.append(("print", Text(event.text, style="muted")))
+            self._todo.append(("print", Text(visible(event.text), style="muted")))
 
     def _on_SubagentStarted(self, event) -> None:
         self._subagents.add(event.run_id)
@@ -208,13 +212,14 @@ class RichRenderer:
     def _pipeline_line(self, event) -> None:
         line = pipeline_step_line(event, self._pipeline_nodes)
         if line:
-            self._todo.append(("print", Text(line, style="muted")))
+            self._todo.append(("print", Text(visible(line), style="muted")))
 
     def _on_FileEvent(self, event) -> None:
         """A pipeline's file has no ``send_file`` call to hang under: print it here."""
         if event.label == "pipeline":
-            line = f"[file] {event.name}  v{event.version}  {size(event.bytes)}  ->  {shown_path(event.path)}"
-            self._todo.append(("print", Text(line, style="file")))
+            line = (f"[file] {shown_name(event.name)}  v{event.version}  {size(event.bytes)}  ->  "
+                    f"{shown_name(shown_path(event.path))}")
+            self._todo.append(("print", Text(visible(line), style="file")))
 
     def _on_StepFinished(self, event) -> None:
         if event.kind == "pipeline":
@@ -279,7 +284,8 @@ class RichRenderer:
     def _on_RunError(self, event) -> None:
         if event.run_id not in self._subagents:
             self._end_root(event.run_id)
-            self._finish(event.run_id, "", event.message)
+            self._reported = event.message
+            self._finish(event.run_id, "", event.message if event.message.strip() else NO_MESSAGE)
 
     def _end_root(self, run_id: str) -> None:
         self._labels.pop(run_id, None)
@@ -316,7 +322,7 @@ class RichRenderer:
             self._todo.append(("stop",))
         self._flush()
         if error:
-            self._todo.append(("print", Text(f"✗ {error}", style="error")))
+            self._todo.append(("print", Text(f"✗ {visible(one_line(error))}", style="error")))
 
     def pause(self) -> None:
         """Take Live down before a prompt is read; the tree stays in the state and is
@@ -346,6 +352,11 @@ class RichRenderer:
             self._write(message)
         else:
             self._notices.append(message)   # list.append is atomic
+
+    def showed(self, error: BaseException) -> bool:
+        """Was ``error`` already printed here as its run's error? Asked once per error."""
+        reported, self._reported = self._reported, None
+        return reported is not None and reported == str(error)
 
     def stop_hint(self) -> None:
         """A reply that Ctrl+C stops starts: "Ctrl+C to stop" shows until it settles."""

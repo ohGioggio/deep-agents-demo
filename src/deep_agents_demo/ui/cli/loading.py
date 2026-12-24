@@ -21,6 +21,8 @@ import threading
 import time
 from contextlib import ExitStack
 
+from deep_agents_demo.ui.cli.visible import visible
+
 SLICE = 0.1  # the main thread never blocks longer than this at a time
 SHOW_AFTER = 0.3  # a shorter wait shows nothing
 LOADING = "Loading… {seconds} s"
@@ -29,6 +31,11 @@ QDRANT_LOCK = "already accessed by another instance of Qdrant client"
 
 class Cancelled(Exception):
     """The user quit while loading: the load stops, and it is no error."""
+
+
+def _shown(message) -> str:
+    """A load notice can name files (a skill or agent file that was skipped): strict."""
+    return visible(message, strict=True)
 
 
 class Notices:
@@ -44,14 +51,14 @@ class Notices:
             if not self._passing:
                 self._queue.append((False, args, kwargs))
                 return
-        print(*args, **kwargs)
+        print(*map(_shown, args), **kwargs)
 
     def warn(self, message) -> None:
         with self._lock:
             if not self._passing:
                 self._queue.append((True, (message,), {}))
                 return
-        print(message, file=sys.stderr)
+        print(_shown(message), file=sys.stderr)
 
     def release(self) -> None:
         """On the main thread, when the first line is handed over: print what was queued and
@@ -61,9 +68,9 @@ class Notices:
             self._passing = True
         for to_stderr, args, kwargs in queued:
             if to_stderr:
-                print(*args, file=sys.stderr)
+                print(*map(_shown, args), file=sys.stderr)
             else:
-                print(*args, **kwargs)
+                print(*map(_shown, args), **kwargs)
 
 
 class Loader:

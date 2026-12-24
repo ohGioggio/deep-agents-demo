@@ -15,7 +15,9 @@ only handles chat. Context compression is built in, so a short demo may never
 trigger it.
 """
 import argparse
+import logging
 import sys
+import traceback
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -25,6 +27,7 @@ from deep_agents_demo.features.sandbox.scope import chat_folder
 from deep_agents_demo.persistence.chats import valid_name
 from deep_agents_demo.ui.cli.errors import UsageError
 from deep_agents_demo.ui.cli.repl import run_chat
+from deep_agents_demo.ui.cli.visible import visible
 
 
 class _Commands:
@@ -70,7 +73,7 @@ def parse_args(argv=None):
     chats.add_argument("--delete-thread", metavar="NAME", help="Delete a chat and its history")
     chats.add_argument("--rename-thread", nargs=2, metavar=("OLD", "NEW"), help="Rename a chat")
     chats.add_argument("--list-files", metavar="THREAD", help="List the files the agent delivered in a chat")
-    chats.add_argument("--yes", action="store_true", help="Don't ask before deleting")
+    chats.add_argument("--yes", action="store_true", help="Don't ask before deleting or clearing")
     chats.add_argument("--runs", nargs="?", const=20, type=int, metavar="N",
                        help="List your last N chat turns (default 20), newest first, with today's totals")
     chats.add_argument("--list-decisions", nargs="?", const=20, type=int, metavar="N",
@@ -101,9 +104,28 @@ def check_values(args) -> None:
             raise UsageError(f"{flag} needs a value")
 
 
+# The flags that each run one thing and exit: at most one per run.
+ACTION_FLAGS = (("clear_sandbox", "--clear-sandbox"), ("tidy_sandbox", "--tidy-sandbox"),
+                ("check_decider", "--check-decider"), ("list_threads", "--list-threads"),
+                ("list_files", "--list-files"), ("show_thread", "--show-thread"),
+                ("delete_thread", "--delete-thread"), ("rename_thread", "--rename-thread"),
+                ("runs", "--runs"), ("list_decisions", "--list-decisions"), ("show_run", "--show-run"),
+                ("index_docs", "--index-docs"), ("prompt", "--prompt"))
+
+
+def check_one_action(args) -> None:
+    """Two actions together are a usage error: one of them would silently not happen."""
+    # ``is``, not ``==``: --runs 0 is given.
+    given = [flag for attribute, flag in ACTION_FLAGS
+             if getattr(args, attribute) is not None and getattr(args, attribute) is not False]
+    if len(given) > 1:
+        raise UsageError(f"{given[0]} and {given[1]} can't be used together: run one at a time")
+
+
 def dispatch(settings: Settings, args) -> None:
     """Run the one action the arguments ask for."""
     check_values(args)
+    check_one_action(args)
     try:
         chat_folder("/sandbox", args.user, "chat")
     except ValueError:
@@ -111,7 +133,7 @@ def dispatch(settings: Settings, args) -> None:
     if args.dry_run and not args.tidy_sandbox:
         raise UsageError("--dry-run only works with --tidy-sandbox")
     if args.clear_sandbox:
-        commands.clear_openshell_sandbox(settings)
+        commands.clear_openshell_sandbox(settings, yes=args.yes)
     elif args.tidy_sandbox:
         commands.tidy_openshell_sandbox(settings, args.user if args.user_given else None, args.dry_run)
     elif args.check_decider:
@@ -145,12 +167,25 @@ def dispatch(settings: Settings, args) -> None:
                  plain=args.plain)
 
 
+def _show_traceback(kind, error, trace) -> None:
+    """``sys.excepthook``: an error's message can quote what a model, tool or file said."""
+    sys.stderr.write(visible("".join(traceback.format_exception(kind, error, trace))))
+
+
+class _VisibleLines(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        return visible(super().format(record))
+
+
 def main(argv=None) -> None:
     # Chats can contain any character; on a legacy console or a redirected pipe
     # (Windows cp1252), print a replacement instead of crashing.
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
+    sys.excepthook = _show_traceback
+    if logging.lastResort is not None:  # what a library logs when nothing is configured
+        logging.lastResort.setFormatter(_VisibleLines())
     parser, args = parse_args(argv)
     # Explicit path: works even when launched from another directory.
     # Existing shell environment variables take precedence over .env.
@@ -158,11 +193,11 @@ def main(argv=None) -> None:
     try:
         settings = Settings.from_env()  # invalid settings are reported up front
     except ValueError as error:
-        parser.error(str(error))
+        parser.error(visible(error, strict=True))
     try:
         dispatch(settings, args)
     except UsageError as error:
-        parser.error(str(error))
+        parser.error(visible(error, strict=True))
 
 
 if __name__ == "__main__":

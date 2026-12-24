@@ -1222,11 +1222,11 @@ class ChatLoopTests(Guarded):
         self.assertEqual(session.lines, ["never read"])
         self.assertEqual(session.statuses(), ["interrupted"], "the chat is saved")
 
-    def test_a_provider_error_leaves_run_chat_as_today(self):
+    def test_a_provider_error_keeps_the_chat_and_the_turn_is_an_error(self):
         agent = graph(Talker(script=[Say(fail=RuntimeError("provider down"))]))
-        session = Chat(self, agent, ["hello", "never read"])
-        with self.assertRaises(RuntimeError):
-            self.run_chat(session)
+        session = Chat(self, agent, ["hello"])
+        self.run_chat(session)
+        self.assertIn("Reply failed: provider down", session.text())
         self.assertEqual(session.statuses(), ["error"])
 
     def test_plain_mode_says_how_to_stop_once_per_reply_and_not_in_one_shot(self):

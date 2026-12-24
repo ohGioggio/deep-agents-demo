@@ -7,6 +7,7 @@ from collections.abc import Callable
 from contextlib import contextmanager
 
 from deep_agents_demo.core.ports import Interruptible
+from deep_agents_demo.ui.cli.visible import visible
 
 
 @contextmanager
@@ -40,7 +41,7 @@ def ctrl_c_controls(target: Interruptible, interactive: bool, label: str = "",
             return
         # Not through Python's stdout: the handler can fire in the middle of a print.
         try:
-            os.write(sys.stderr.fileno(), f"\n{message}\n".encode())
+            os.write(sys.stderr.fileno(), f"\n{visible(message)}\n".encode())
         except (OSError, ValueError, AttributeError):
             pass
 

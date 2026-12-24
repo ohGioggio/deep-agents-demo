@@ -20,6 +20,7 @@ from deep_agents_demo.ui.cli.render import (
     size,
 )
 from deep_agents_demo.ui.cli.richui.interaction import diff_view
+from deep_agents_demo.ui.cli.visible import shown_name, visible
 
 AGENT_COLOUR = "#a78bfa"
 FILE_COLOUR = "#7ee787"
@@ -37,17 +38,17 @@ def chats_table(chats, current: str | None = None) -> Table:
     table = _table("", "CHAT", "TURNS", "LAST USED", "LAST MESSAGE")
     table.columns[2].justify = "right"
     for c in chats:
-        when = c.updated[:16].replace("T", " ") if c.updated else "-"
-        table.add_row("*" if c.name == current else "", Text(c.name), str(c.turns),
-                      Text(when, style=DIM), Text(shorten(c.last, 48)))
+        when = local_time(c.updated) if c.updated else "-"
+        table.add_row("*" if c.name == current else "", Text(visible(c.name)), str(c.turns),
+                      Text(visible(when), style=DIM), Text(shorten(visible(c.last), 48)))
     return table
 
 
 def files_table(files, folder=None) -> Table:
     table = _table("FILE", "VERSION", "SIZE", "SAVED", "CAPTION")
     for f in files:
-        table.add_row(Text(f.name, style=FILE_COLOUR), f"v{f.version}", size(f.bytes),
-                      Text(local_time(f.saved_at), style=DIM), Text(shorten(f.caption, 48)))
+        table.add_row(Text(shown_name(f.name), style=FILE_COLOUR), f"v{f.version}", size(f.bytes),
+                      Text(local_time(f.saved_at), style=DIM), Text(shorten(visible(f.caption), 48)))
     return table
 
 
@@ -55,8 +56,9 @@ def agents_table(rows) -> Table:
     table = _table("AGENT", "TOOLS", "MODEL", "SOURCE", "DESCRIPTION")
     for r in rows:
         overrides = f" (overrides {r['overrides']})" if r["overrides"] else ""
-        table.add_row(Text(r["name"], style=AGENT_COLOUR), Text(r["tools"]), Text(r["model"]),
-                      Text(r["source"] + overrides), Text(r.get("description", ""), style=DIM))
+        table.add_row(Text(visible(r["name"]), style=AGENT_COLOUR), Text(visible(r["tools"])),
+                      Text(visible(r["model"])), Text(shown_name(r["source"] + overrides)),  # file paths
+                      Text(visible(r.get("description", "")), style=DIM))
     return table
 
 
@@ -66,9 +68,9 @@ def runs_table(runs) -> Table:
     for column in (4, 5, 6, 7):
         table.columns[column].justify = "right"
     for r in runs:
-        status = Text(r.status, style="ok" if r.status == "done" else "error")
-        table.add_row(Text(r.id, style=DIM), Text(run_when(r.started_at), style=DIM), Text(r.chat),
-                      Text(shorten(r.prompt, 40)), str(r.model_calls), f"{r.input_tokens:,}",
+        status = Text(visible(r.status), style="ok" if r.status == "done" else "error")
+        table.add_row(Text(r.id, style=DIM), Text(run_when(r.started_at), style=DIM), Text(visible(r.chat)),
+                      Text(shorten(visible(r.prompt), 40)), str(r.model_calls), f"{r.input_tokens:,}",
                       f"{r.output_tokens:,}", f"{r.seconds:.1f} s", status)
     return table
 
@@ -78,8 +80,8 @@ def decisions_table(rows) -> Table:
     for column in (4, 5):
         table.columns[column].justify = "right"
     for r in rows:
-        table.add_row(Text(run_when(r.at), style=DIM), Text(r.source), Text(shorten(r.question, 30)),
-                      Text(shorten(r.state, 30)), decision_answer(r), f"{r.latency_ms} ms")
+        table.add_row(Text(run_when(r.at), style=DIM), Text(visible(r.source)), Text(shorten(visible(r.question), 30)),
+                      Text(shorten(visible(r.state), 30)), Text(decision_answer(r)), f"{r.latency_ms} ms")
     return table
 
 
@@ -111,7 +113,7 @@ class RichTables:
             return
         self.console.print(files_table(files, folder))
         if folder is not None:
-            self.console.print(Text(f"In {shown_path(str(folder))}", style=DIM))
+            self.console.print(Text(f"In {shown_name(shown_path(str(folder)))}", style=DIM))
 
     def diff(self, text: str) -> None:
         self.console.print(diff_view(text))
@@ -134,8 +136,8 @@ class RichTables:
 
     def run(self, run) -> None:
         self.console.print(Text(f"Run {run.id}  {run.status}  {run_when(run.started_at)}  "
-                                f"chat {run.chat}  model {run.model}", style="bold"))
-        self.console.print(Text(f"Prompt: {run.prompt}"))
+                                f"chat {visible(run.chat)}  model {visible(run.model)}", style="bold"))
+        self.console.print(Text(f"Prompt: {visible(run.prompt)}"))
         self.console.print(Text(f"Total: {calls_text(run.model_calls)} · {run.input_tokens:,} in / "
                                 f"{run.output_tokens:,} out · {run.seconds:.1f} s", style=DIM))
         if run.parts:

@@ -19,6 +19,7 @@ from deep_agents_demo.models.events import (
     StepStarted, SubagentFinished, SubagentStarted, TextMessageEnd, ToolCallEnd, ToolCallStart,
     format_footer,
 )
+from deep_agents_demo.ui.cli.visible import one_row, shown_name, visible
 
 ARG_WIDTH = 48
 TEXT_WIDTH = 100
@@ -46,8 +47,8 @@ def _guided(prefix: str, text: Text) -> Table:
     return grid
 
 
-def _cut(text: str, width: int) -> str:
-    text = " ".join(str(text).split())
+def _cut(text: str, width: int, strict: bool = False) -> str:
+    text = " ".join(visible(text, strict).split())
     return text if len(text) <= width else text[:width - 1] + "…"
 
 
@@ -327,7 +328,7 @@ class Timeline:
         for todo in self._todos:
             mark, style = TODO_MARKS.get(todo.get("status"), TODO_MARKS["pending"])
             line = Text(f"{mark} ", style=style)
-            line.append(str(todo.get("content", "")))
+            line.append(one_row(todo.get("content", "")))
             out.append(_one_row(line))
         return out
 
@@ -356,22 +357,23 @@ class Timeline:
         out: list = []
         if node.kind == "tool" and self.verbose:
             if node.args:
-                for row in json.dumps(node.args, ensure_ascii=False, indent=2, default=str).splitlines():
+                for row in visible(json.dumps(node.args, ensure_ascii=False, indent=2, default=str),
+                                   strict=True).splitlines():  # as the approval shows them
                     out.append(Text(row, style="muted"))
             if node.result:
-                for row in node.result.splitlines():
+                for row in visible(node.result).splitlines():
                     out.append(Text(row, style="muted"))
         if node.file is not None:
             event = node.file
-            line = Text(f"[file] {event.name}  v{event.version}  {_size(event.bytes)}  →  ", style="file")
+            line = Text(f"[file] {shown_name(event.name)}  v{event.version}  {_size(event.bytes)}  →  ", style="file")
             try:
                 uri = Path(event.path).resolve().as_uri()
             except (OSError, ValueError):
                 uri = ""
             start = len(line)
-            line.append(event.path, style="file")
+            line.append(shown_name(event.path), style="file")
             if uri:   # a span on top of the theme's "file" style, so the colour stays the theme's
-                line.stylize(Style(link=uri, underline=True), start, len(line))
+                line.stylize(Style(link=uri, underline=True), start, len(line))  # as_uri percent-encodes
             out.append(line)
         return out
 
@@ -380,10 +382,11 @@ class Timeline:
         didn't pass has its reason on its own line: only the footer goes here)."""
         if node.kind not in ("sub", "step"):
             return None
-        if not node.answer.strip() or (node.kind == "step" and node.status not in STEP_PASSED):
+        answer = visible(node.answer).strip()  # before strip and splitlines take characters away
+        if not answer or (node.kind == "step" and node.status not in STEP_PASSED):
             return Text(node.footer, style="muted") if node.footer else None
-        first = node.answer.strip().splitlines()[0]
-        line = Text(f"{node.name}:", style="subagent" if node.kind == "sub" else "step")
+        first = answer.splitlines()[0]
+        line = Text(f"{one_row(node.name)}:", style="subagent" if node.kind == "sub" else "step")
         line.append(" " + first)
         if node.footer:
             line.append("  " + node.footer, style="muted")
@@ -397,15 +400,15 @@ class Timeline:
         elif node.kind == "sub":
             line.append("task", style="tool")
             line.append(" → ")
-            line.append(node.name, style="subagent")
+            line.append(one_row(node.name), style="subagent")
             self._tail(node, line)
         else:
             self._step_head(node, line)
 
     def _tool_head(self, node: _Node, line: Text) -> None:
-        line.append(node.name, style="tool")
+        line.append(one_row(node.name), style="tool")
         if node.args:
-            line.append("  " + _cut(next(iter(node.args.values())), ARG_WIDTH))
+            line.append("  " + _cut(next(iter(node.args.values())), ARG_WIDTH, strict=True))
         self._tail(node, line)
 
     def _tail(self, node: _Node, line: Text) -> None:
@@ -416,7 +419,7 @@ class Timeline:
         else:
             mark, style = MARKS.get(node.status, ("✓", "ok"))
             line.append(f"  {mark}", style=style)
-            note = node.summary or ("interrupted" if node.status == "cut" else
+            note = one_row(node.summary) or ("interrupted" if node.status == "cut" else
                                     "rejected" if node.status == "rejected" else "")
             parts = [note] if note else []
             if node.duration:
@@ -428,7 +431,7 @@ class Timeline:
         line.append(f"step {node.number}/{node.total}" if node.total else f"step {node.number}",
                     style="step")
         if node.name:
-            line.append(f"  {node.name}")
+            line.append(f"  {one_row(node.name)}")
         if not node.done:
             line.append(f"  {_spinner()} working… {int(time.monotonic() - node.started)} s",
                         style="approval")
@@ -437,8 +440,9 @@ class Timeline:
             line.append("  ✓ done" if node.group == "swarm" else "  ✓ passed review", style="ok")
             line.append(f" · {tries} · {_seconds(node.duration)}", style="muted")
         else:
-            line.append(f"  ✗ {node.status}", style="error")
-            reason = node.answer.strip().splitlines()[0] if node.answer.strip() else ""
+            line.append(f"  ✗ {one_row(node.status)}", style="error")
+            answer = visible(node.answer).strip()
+            reason = answer.splitlines()[0] if answer else ""
             if reason:
                 line.append(": " + _cut(reason, TEXT_WIDTH), style="error")
             if node.attempts:

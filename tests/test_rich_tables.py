@@ -46,7 +46,8 @@ class TablesTests(unittest.TestCase):
         for header in ("CHAT", "TURNS", "LAST USED", "LAST MESSAGE"):
             self.assertIn(header, text)
         self.assertIn("parks", text)
-        self.assertIn("2026-11-12 09:30", text)
+        from deep_agents_demo.ui.cli.render import local_time
+        self.assertIn(local_time(CHATS[0].updated), text)
         self.assertIn("Plan the parks", text)
         current_row = next(line for line in text.splitlines() if "parks" in line)
         self.assertIn("*", current_row)

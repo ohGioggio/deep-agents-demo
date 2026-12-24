@@ -30,6 +30,12 @@ from deep_agents_demo.ui.cli.render import (
 from deep_agents_demo.ui.cli.repl import confirm
 from deep_agents_demo.ui.cli.richui.theme import make_console
 from deep_agents_demo.ui.cli.richui.tables import RichTables
+from deep_agents_demo.ui.cli.visible import shown_name, visible
+
+
+def show(*args, **kwargs) -> None:
+    """``print`` for what comes from outside: chats, files, the sandbox, errors."""
+    print(*map(visible, args), **kwargs)
 
 
 def index_docs(settings: Settings, folder: Path) -> None:
@@ -37,26 +43,29 @@ def index_docs(settings: Settings, folder: Path) -> None:
     if not folder.is_dir():
         raise UsageError("--index-docs must name an existing directory")
     prepare_workspace(settings)
-    index = document_index(settings, warn=lambda message: print(message, file=sys.stderr))
+    index = document_index(settings, warn=lambda message: show(visible(message, strict=True), file=sys.stderr))
     try:
-        print(f"Indexed {index.index(folder)} chunks from {folder}")
+        show(f"Indexed {index.index(folder)} chunks from {shown_name(folder)}")
     finally:
         index.close()
 
 
-def clear_openshell_sandbox(settings: Settings) -> None:
+def clear_openshell_sandbox(settings: Settings, yes: bool = False, ask=input) -> None:
     if settings.sandbox.provider != "openshell":
         raise UsageError("--clear-sandbox needs SANDBOX_PROVIDER=openshell")
+    if not yes and not confirm("Delete every file the agent created in the sandbox (all users and chats)?", ask):
+        print("Nothing was cleared.")
+        return
     with ExitStack() as stack:
-        setup = sandbox_backend(settings, stack, notify=print)
+        setup = sandbox_backend(settings, stack, notify=show)
         workdir = setup.workdir
         work, tmp = clear_sandbox(setup.backend.default, workdir)
-    print(f"Cleared {work} entries from {workdir} and {tmp} from /tmp. "
+    show(f"Cleared {work} entries from {workdir} and {tmp} from /tmp. "
           "The sandbox, image and policy are unchanged.")
     print("Conversation history is kept; use a new --thread for a fresh start.")
 
 
-def tidy_openshell_sandbox(settings: Settings, user: str | None, dry_run: bool = False, say=print,
+def tidy_openshell_sandbox(settings: Settings, user: str | None, dry_run: bool = False, say=show,
                            setup=None) -> None:
     """Move the shared-sandbox leftovers of ``/sandbox`` into the user's old-files chat and drop
     ``.venv`` and ``.cache`` (``dry_run`` only prints that plan). ``setup`` is for tests."""
@@ -67,6 +76,10 @@ def tidy_openshell_sandbox(settings: Settings, user: str | None, dry_run: bool =
         raise UsageError("--tidy-sandbox has nothing to tidy with SANDBOX_ISOLATION=none")
     if not user:
         raise UsageError("--tidy-sandbox needs --user: the leftovers go to that user's old-files chat")
+    tell = say
+
+    def say(line):  # sandbox file names
+        tell(visible(line, strict=True))
     with ExitStack() as stack:
         setup = setup or sandbox_backend(settings, stack, notify=say)
         run = setup.backend.default.maintenance_execute
@@ -92,12 +105,12 @@ def tidy_openshell_sandbox(settings: Settings, user: str | None, dry_run: bool =
 
 def list_threads(settings: Settings, user: str, current: str) -> None:
     with ExitStack() as stack:
-        print(format_table(history_runtime(settings, user, stack).chats.list(), current))
+        show(format_table(history_runtime(settings, user, stack).chats.list(), current))
 
 
 def list_files(settings: Settings, user: str, thread: str) -> None:
     outputs = OutputStore(settings.paths.data / "outputs")
-    print(format_files(outputs.list(user, thread), outputs.folder(user, thread)))
+    show(format_files(outputs.list(user, thread), outputs.folder(user, thread)))
 
 
 def show_thread(settings: Settings, user: str, name: str) -> None:
@@ -105,17 +118,17 @@ def show_thread(settings: Settings, user: str, name: str) -> None:
         chats = history_runtime(settings, user, stack).chats
         if not chats.exists(name):
             raise UsageError(f"no chat named {name!r} for user {user!r}")
-        print(format_transcript(chats.transcript(name)))
+        show(format_transcript(chats.transcript(name)))
 
 
 def _folders(settings: Settings, user: str, stack: ExitStack):
     """The chat folders of ``user`` (sandbox and local), or None when they can't be reached."""
     try:
         sandboxed = settings.sandbox.provider == "openshell" and settings.sandbox.isolation == "chat"
-        setup = sandbox_backend(settings, stack, notify=print) if sandboxed else None
+        setup = sandbox_backend(settings, stack, notify=show) if sandboxed else None
         return chat_folders(settings, setup, user)
     except Exception as error:  # the chat is handled anyway; the folders are best effort
-        print(f"Couldn't reach the chat folders: {error}")
+        show(visible(f"Couldn't reach the chat folders: {error}", strict=True))
         return None
 
 
@@ -132,7 +145,7 @@ def delete_thread(settings: Settings, user: str, name: str, yes: bool = False, a
             print(f"Deleted {name!r}.")
             folders = _folders(settings, user, stack)
             for problem in folders.delete(name) if folders is not None else ():
-                print(problem)
+                show(visible(problem, strict=True))
         else:
             print("Kept.")
 
@@ -151,7 +164,7 @@ def rename_thread(settings: Settings, user: str, old: str, new: str) -> None:
             raise UsageError(str(error)) from None
         print(f"Renamed {old!r} to {new!r}.")
         for problem in folders.rename(old, new) if folders is not None else ():
-            print(problem)
+            show(visible(problem, strict=True))
 
 
 def _runs_store(settings: Settings, stack: ExitStack) -> RunStore:
@@ -172,7 +185,7 @@ def list_runs(settings: Settings, user: str, limit: int = 20) -> None:
     if sys.stdout.isatty():
         RichTables(make_console()).runs(runs, totals)
     else:
-        print(format_runs(runs, totals))
+        show(format_runs(runs, totals))
 
 
 def show_run(settings: Settings, user: str, run_id: str) -> None:
@@ -184,7 +197,7 @@ def show_run(settings: Settings, user: str, run_id: str) -> None:
     if sys.stdout.isatty():
         RichTables(make_console()).run(run)
     else:
-        print(format_run(run))
+        show(format_run(run))
 
 
 def list_decisions(settings: Settings, user: str, limit: int = 20) -> None:
@@ -202,7 +215,7 @@ def list_decisions(settings: Settings, user: str, limit: int = 20) -> None:
     if sys.stdout.isatty():
         RichTables(make_console()).decisions(rows)
     else:
-        print(format_decisions(rows))
+        show(format_decisions(rows))
 
 
 CHECK_SENTENCE = "I was charged twice for invoice 2291 and need the duplicate refunded today."
@@ -215,13 +228,13 @@ def check_decider(settings: Settings, client=None, sleep=None) -> None:
     from langchain_core.decisions import Noul
 
     def fail(message: str):
-        print(message, file=sys.stderr)
+        show(message, file=sys.stderr)
         raise SystemExit(1)
 
     problem = decider_problem(settings)
     if problem:
         fail(problem)
-    decider = make_decider(settings, warn=lambda message: print(message, file=sys.stderr), client=client,
+    decider = make_decider(settings, warn=lambda message: show(message, file=sys.stderr), client=client,
                            sleep=sleep)
     started = time.monotonic()
     try:

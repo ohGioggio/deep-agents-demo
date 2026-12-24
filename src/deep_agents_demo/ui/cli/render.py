@@ -14,8 +14,15 @@ from deep_agents_demo.models.events import (
     TodosEvent,
 )
 from deep_agents_demo.persistence.chats import ChatInfo, shorten
+from deep_agents_demo.ui.cli.visible import one_row, shown_name, visible
 
 STOP_HINT = "(Ctrl+C to stop)"
+
+
+def one_line(error) -> str:
+    """An error as one line: the first non-empty line of its message, else its type."""
+    line = next((part.strip() for part in str(error).splitlines() if part.strip()), "") or type(error).__name__
+    return line if len(line) <= 300 else line[:299] + "…"
 
 
 def format_table(chats: list[ChatInfo], current: str | None = None, width: int = 48) -> str:
@@ -23,8 +30,9 @@ def format_table(chats: list[ChatInfo], current: str | None = None, width: int =
         return "No chats yet. Start one with: uv run deep-agents-demo --thread <name>"
     rows = [("", "CHAT", "TURNS", "LAST USED", "LAST MESSAGE")]
     for c in chats:
-        when = c.updated[:16].replace("T", " ") if c.updated else "-"
-        rows.append(("*" if c.name == current else "", c.name, str(c.turns), when, shorten(c.last, width)))
+        when = local_time(c.updated) if c.updated else "-"
+        rows.append(("*" if c.name == current else "", visible(c.name), str(c.turns), visible(when),
+                     shorten(one_row(c.last), width)))
     widths = [max(len(r[i]) for r in rows) for i in range(4)]
     return "\n".join("  ".join([r[0].ljust(widths[0]), r[1].ljust(widths[1]), r[2].rjust(widths[2]),
                                 r[3].ljust(widths[3]), r[4]]).rstrip() for r in rows)
@@ -33,7 +41,7 @@ def format_table(chats: list[ChatInfo], current: str | None = None, width: int =
 def format_transcript(lines: list[tuple[str, str]], width: int = 400) -> str:
     if not lines:
         return "(empty chat)"
-    return "\n".join(f"{who}: {shorten(text, width)}" for who, text in lines)
+    return "\n".join(f"{who}: {shorten(one_row(text), width)}" for who, text in lines)
 
 
 def size(count: int) -> str:
@@ -81,11 +89,20 @@ def format_files(files, folder=None) -> str:
     if not files:
         return "No files delivered in this chat yet."
     rows = [("FILE", "VERSION", "SIZE", "SAVED", "CAPTION")]
-    rows += [(f.name, f"v{f.version}", size(f.bytes), local_time(f.saved_at), shorten(f.caption, 48))
+    rows += [(shown_name(f.name), f"v{f.version}", size(f.bytes), local_time(f.saved_at), shorten(one_row(f.caption), 48))
              for f in files]
     widths = [max(len(r[i]) for r in rows) for i in range(4)]
     table = "\n".join("  ".join([*(r[i].ljust(widths[i]) for i in range(4)), r[4]]).rstrip() for r in rows)
-    return table + (f"\nIn {shown_path(str(folder))}" if folder is not None else "")
+    return table + (f"\nIn {shown_name(shown_path(str(folder)))}" if folder is not None else "")
+
+
+def _strict_calls(event: MessageEvent) -> str:
+    """The printed message with its tool calls' arguments strict, as an approval shows them; the
+    text before them is prose."""
+    if not event.tool_calls:
+        return event.pretty
+    text, found, calls = event.pretty.partition("Tool Calls:\n")
+    return text + found + visible(calls, strict=True)
 
 
 class CliRenderer:
@@ -94,15 +111,17 @@ class CliRenderer:
 
     def __init__(self, write: Callable[[str], None] | None = None):
         # print is looked up at each call, not bound once (stdout can be redirected).
-        self.write = write or (lambda line: print(line))
+        out = write or (lambda line: print(line))
+        self.write = lambda line: out(visible(line))
         self._pipeline_nodes: dict = {}
 
     def emit(self, event) -> None:
         if isinstance(event, MessageEvent):
             self.write(f"\n[{event.label} / {event.node}]")
-            self.write(event.pretty)
+            self.write(_strict_calls(event))
         elif isinstance(event, FileEvent):
-            self.write(f"[file] {event.name}  v{event.version}  {size(event.bytes)}  ->  {shown_path(event.path)}")
+            self.write(f"[file] {shown_name(event.name)}  v{event.version}  {size(event.bytes)}  ->  "
+                       f"{shown_name(shown_path(event.path))}")
         elif isinstance(event, (StepStarted, StepFinished)):
             line = pipeline_step_line(event, self._pipeline_nodes)
             if line:
@@ -115,6 +134,10 @@ class CliRenderer:
     def stop_hint(self) -> None:
         """A reply that Ctrl+C stops starts: say so, once."""
         self.write(STOP_HINT)
+
+    def showed(self, error: BaseException) -> bool:
+        """Plain output prints no run errors: the chat loop says them."""
+        return False
 
     def stop_reply(self) -> None:
         """Nothing to settle: plain output is printed as it comes."""
@@ -138,7 +161,7 @@ def run_totals_line(totals: dict) -> str:
 
 
 def run_part_line(part) -> str:
-    return (f"{part.kind}: {shorten(part.label, 60)}  ·  {calls_text(part.model_calls)} · {part.input_tokens:,} in / "
+    return (f"{part.kind}: {shorten(one_row(part.label), 60)}  ·  {calls_text(part.model_calls)} · {part.input_tokens:,} in / "
             f"{part.output_tokens:,} out · {part.seconds:.1f} s · {part.status}")
 
 
@@ -164,7 +187,7 @@ def format_runs(runs, totals: dict) -> str:
     if not runs:
         return "No runs yet. A run is saved for each chat turn."
     rows = [("ID", "WHEN", "CHAT", "PROMPT", "CALLS", "IN", "OUT", "TIME", "STATUS")]
-    rows += [(r.id, run_when(r.started_at), r.chat, shorten(r.prompt, 40), str(r.model_calls),
+    rows += [(r.id, run_when(r.started_at), visible(r.chat), shorten(one_row(r.prompt), 40), str(r.model_calls),
               f"{r.input_tokens:,}", f"{r.output_tokens:,}", f"{r.seconds:.1f} s", r.status) for r in runs]
     widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]) - 1)]
     lines = ["  ".join([*(row[i].ljust(widths[i]) for i in range(len(widths))), row[-1]]).rstrip()
@@ -180,7 +203,7 @@ def decision_answer(row) -> str:
         return "?"
     for field, show in (("noul", lambda v: f"{v:.3f}"), ("choice", str), ("score", lambda v: f"{v:.2f}")):
         if field in answer:
-            return show(answer[field])
+            return visible(show(answer[field]))
     return "?"
 
 
@@ -189,7 +212,8 @@ def format_decisions(rows) -> str:
     if not rows:
         return "No decisions yet. One is logged for each question the decision model answers."
     table = [("WHEN", "SOURCE", "QUESTION", "STATE", "ANSWER", "TIME")]
-    table += [(run_when(r.at), r.source, shorten(r.question, 30), shorten(r.state, 30), decision_answer(r),
+    table += [(run_when(r.at), visible(r.source), shorten(one_row(r.question), 30), shorten(one_row(r.state), 30),
+               decision_answer(r),
                f"{r.latency_ms} ms") for r in rows]
     widths = [max(len(row[i]) for row in table) for i in range(len(table[0]) - 1)]
     return "\n".join("  ".join([*(row[i].ljust(widths[i]) for i in range(len(widths))), row[-1]]).rstrip()
@@ -198,8 +222,9 @@ def format_decisions(rows) -> str:
 
 def format_run(run) -> str:
     """One run: its header, then its parts as an indented list."""
-    lines = [f"Run {run.id}  {run.status}  {run_when(run.started_at)}  chat {run.chat}  model {run.model}",
-             f"Prompt: {run.prompt}",
+    lines = [f"Run {run.id}  {run.status}  {run_when(run.started_at)}  chat {visible(run.chat)}  "
+             f"model {visible(run.model)}",
+             f"Prompt: {one_row(run.prompt)}",
              f"Total: {calls_text(run.model_calls)} · {run.input_tokens:,} in / {run.output_tokens:,} out · "
              f"{run.seconds:.1f} s"]
     if not run.parts:
