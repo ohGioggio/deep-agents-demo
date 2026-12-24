@@ -7,8 +7,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from deep_agents_demo.persistence import attachments as module
-from deep_agents_demo.persistence import outputs
-from deep_agents_demo.persistence.attachments import INDEX, NEXT, AttachmentStore
+from deep_agents_demo.persistence import chat_folders
+from deep_agents_demo.persistence.attachments import NEXT, AttachmentStore
+from deep_agents_demo.persistence.chat_folders import INDEX
 
 
 class AttachmentStoreTests(unittest.TestCase):
@@ -83,7 +84,7 @@ class AttachmentStoreTests(unittest.TestCase):
 
     def test_a_rename_whose_owner_write_fails_leaves_the_records_where_they_were(self):
         self.store.add("alice", "parks", {"name": "plan.pdf"})
-        with patch("deep_agents_demo.persistence.attachments._write", side_effect=OSError("in use")):
+        with patch("deep_agents_demo.persistence.chat_folders._write", side_effect=OSError("in use")):
             with self.assertRaises(OSError):
                 self.store.rename_chat("alice", "parks", "gardens")
         self.assertEqual([r["name"] for r in self.store.list("alice", "parks")], ["plan.pdf"])
@@ -177,17 +178,18 @@ class AttachmentStoreTests(unittest.TestCase):
             written.append(Path(target).name)
             real(target, data)
 
-        with patch.object(module, "_write", side_effect=record):
+        with patch.object(module, "_write", side_effect=record), \
+                patch.object(chat_folders, "_write", side_effect=record):
             self.store.add("alice", "parks", {"name": "plan.pdf"})
-        last_owner = max(i for i, name in enumerate(written) if name == outputs.OWNER)
+        last_owner = max(i for i, name in enumerate(written) if name == chat_folders.OWNER)
         self.assertLess(last_owner, written.index(NEXT))
         self.assertLess(written.index(NEXT), written.index(INDEX))
 
     def test_owner_files_name_the_user_and_chat(self):
         self.store.add("alice", "My Chat", {"name": "plan.pdf"})
         folder = self.store.folder("alice", "My Chat")
-        self.assertEqual((folder / outputs.OWNER).read_text(encoding="utf-8"), "My Chat")
-        self.assertEqual((folder.parent / outputs.OWNER).read_text(encoding="utf-8"), "alice")
+        self.assertEqual((folder / chat_folders.OWNER).read_text(encoding="utf-8"), "My Chat")
+        self.assertEqual((folder.parent / chat_folders.OWNER).read_text(encoding="utf-8"), "alice")
 
 
 if __name__ == "__main__":

@@ -584,7 +584,7 @@ class ChatStepFailureTests(unittest.TestCase):
                 self.chats.rename("c1", "c2")
 
     def test_a_rename_whose_owner_write_fails_moves_nothing(self):
-        with patch("deep_agents_demo.persistence.outputs._write", side_effect=OSError("in use")):
+        with patch("deep_agents_demo.persistence.chat_folders._write", side_effect=OSError("in use")):
             with self.assertRaisesRegex(ValueError, "nothing was changed"):
                 self.chats.rename("c1", "c2")
         self.assert_chat_under("c1")

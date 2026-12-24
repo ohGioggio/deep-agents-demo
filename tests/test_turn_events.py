@@ -14,7 +14,9 @@ from test_orchestration import RunnerBase
 from test_rooms import RoomBase
 
 from deep_agents_demo.core.assembly import build_agent
-from deep_agents_demo.core.turns import _failed, _Progress, run_turn, summarize_result
+from deep_agents_demo.core.progress import _Progress
+from deep_agents_demo.core.results import _failed, summarize_result
+from deep_agents_demo.core.turns import run_turn
 from deep_agents_demo.features.guardrails.feature import Guardrails
 from deep_agents_demo.models.events import (
     ApprovalRequested,
@@ -213,7 +215,7 @@ class ApprovalEventTests(EngineTest):
         self.assertEqual(end.status, "ok")
 
     def test_unmatched_approval_has_no_call_id(self):
-        from deep_agents_demo.core.turns import _Progress
+        from deep_agents_demo.core.progress import _Progress
         sink = RecordingSink()
         progress = _Progress("main")
         ids = progress.approval_requested({"action_requests": [{"name": "delete", "args": {"a": 1}}]}, sink.emit)
@@ -323,7 +325,7 @@ class DelegatedApprovalEventTests(unittest.TestCase):
         self.assertEqual(self.removed, [])
 
     def test_two_task_calls_count_their_delegated_requests_apart(self):
-        from deep_agents_demo.core.turns import _Progress
+        from deep_agents_demo.core.progress import _Progress
         progress = _Progress("main")
         for task_id, agent in (("t1", "alpha"), ("t2", "beta")):
             progress.calls[task_id] = (progress.main, "task", {"subagent_type": agent}, 0.0)

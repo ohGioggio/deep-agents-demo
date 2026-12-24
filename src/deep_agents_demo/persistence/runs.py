@@ -5,9 +5,10 @@ A part's ``parent`` is the number of its parent part within the same run, or Non
 Parts are saved in the order they began, so a parent always comes before its children.
 Every read and write is scoped to one user.
 """
-import sqlite3
 import threading
 from dataclasses import dataclass, field
+
+from deep_agents_demo.persistence.database import open_database
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -85,8 +86,7 @@ class RunStore:
 
     def __init__(self, path):
         self.lock = threading.Lock()
-        self.db = sqlite3.connect(str(path), check_same_thread=False)
-        self.db.executescript(SCHEMA)
+        self.db = open_database(path, SCHEMA)
 
     def close(self) -> None:
         with self.lock:

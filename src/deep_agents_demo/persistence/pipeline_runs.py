@@ -11,11 +11,12 @@ from __future__ import annotations
 import json
 import os
 import socket
-import sqlite3
 import sys
 import threading
 import time
 from dataclasses import dataclass
+
+from deep_agents_demo.persistence.database import open_database
 
 STALE_SECONDS = 600
 MAX_BYTES = 64 * 1024
@@ -165,9 +166,7 @@ class PipelineRunStore:
 
     def __init__(self, path):
         self.lock = threading.RLock()
-        self.db = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None, timeout=30)
-        with self.lock:
-            self.db.executescript(SCHEMA)
+        self.db = open_database(path, SCHEMA, isolation_level=None, timeout=30)
 
     def close(self) -> None:
         with self.lock:

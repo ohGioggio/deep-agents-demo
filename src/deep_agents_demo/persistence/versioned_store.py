@@ -8,11 +8,12 @@ a skill adds a "remove" version, and restoring copies an old version forward.
 """
 import functools
 import json
-import sqlite3
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+
+from deep_agents_demo.persistence.database import open_database
 
 SKILL_TABLES = ("skills", "skill_versions", "installs")
 AGENT_TABLES = ("agents", "agent_versions", "agent_installs")
@@ -95,8 +96,7 @@ class VersionedStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
         self.tables = dict(zip(("items", "versions", "installs"), tables))
-        self.db = sqlite3.connect(str(self.path), check_same_thread=False, timeout=10)
-        self.db.executescript(self._sql(SCHEMA))
+        self.db = open_database(self.path, self._sql(SCHEMA), timeout=10)
 
     def _sql(self, text: str) -> str:
         return text.format(**self.tables)

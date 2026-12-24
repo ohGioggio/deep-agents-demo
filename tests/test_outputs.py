@@ -136,7 +136,7 @@ class OutputStoreTests(unittest.TestCase):
 
     def test_a_rename_whose_owner_write_fails_leaves_the_files_where_they_were(self):
         self.store.save("alice", "parks", "plan.md", b"# Plan")
-        with patch("deep_agents_demo.persistence.outputs._write", side_effect=OSError("in use")):
+        with patch("deep_agents_demo.persistence.chat_folders._write", side_effect=OSError("in use")):
             with self.assertRaises(OSError):
                 self.store.rename_thread("alice", "parks", "gardens")
         self.assertEqual(self.store.read("alice", "parks", "plan.md"), b"# Plan")  # visible under the old name
@@ -144,7 +144,7 @@ class OutputStoreTests(unittest.TestCase):
 
     def test_a_failed_owner_restore_does_not_hide_why_the_delete_stopped(self):
         self.store.save("alice", "parks", "plan.md", b"x")
-        with patch.object(Path, "rmdir", side_effect=OSError("in use")),                 patch("deep_agents_demo.persistence.outputs._write", side_effect=OSError("restore denied")):
+        with patch.object(Path, "rmdir", side_effect=OSError("in use")),                 patch("deep_agents_demo.persistence.chat_folders._write", side_effect=OSError("restore denied")):
             with self.assertRaises(OSError) as raised:
                 self.store.delete_thread("alice", "parks")
         self.assertEqual(str(raised.exception), "in use")
@@ -157,7 +157,7 @@ class OutputStoreTests(unittest.TestCase):
             if Path(path).name == "gardens":  # the move back
                 raise OSError("move back denied")
             return real_rename(path, target)
-        with patch("deep_agents_demo.persistence.outputs._write", side_effect=OSError("owner denied")),                 patch.object(Path, "rename", rename):
+        with patch("deep_agents_demo.persistence.chat_folders._write", side_effect=OSError("owner denied")),                 patch.object(Path, "rename", rename):
             with self.assertRaises(OSError) as raised:
                 self.store.rename_thread("alice", "parks", "gardens")
         self.assertEqual(str(raised.exception), "owner denied")

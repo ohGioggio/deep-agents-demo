@@ -24,8 +24,8 @@ import zipfile
 from pathlib import Path
 
 from deep_agents_demo.core.media import sniff
+from deep_agents_demo.core.results import format_size as _size
 from deep_agents_demo.core.sandbox_unavailable import unreachable_reason
-from deep_agents_demo.core.turns import format_size as _size
 
 CONVERTED = ("pdf", "docx", "xlsx", "pptx", "html")
 TEXT_KINDS = {".csv": "csv", ".tsv": "tsv", ".txt": "txt", ".md": "md", ".json": "json", ".html": "html"}

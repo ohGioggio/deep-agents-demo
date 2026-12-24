@@ -142,7 +142,7 @@ class ChatSession:
 
     @staticmethod
     def _confirmation(record, where) -> str:
-        from deep_agents_demo.core.turns import format_size
+        from deep_agents_demo.core.results import format_size
         markdown = record.get("markdown")
         if markdown is None:
             conversion = ""
@@ -190,7 +190,7 @@ class ChatSession:
         if not records:
             self.say("No files attached in this chat.")
             return
-        from deep_agents_demo.core.turns import format_size
+        from deep_agents_demo.core.results import format_size
         rows = [(r["id"], _attached_name(r["name"]), r["kind"], format_size(r["bytes"]),
                  (r.get("markdown") or {}).get("status", "-")) for r in records]
         rows.insert(0, ("id", "name", "kind", "size", "text"))

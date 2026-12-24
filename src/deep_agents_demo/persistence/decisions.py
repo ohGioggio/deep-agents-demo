@@ -14,15 +14,16 @@ rows is the real usage. ``latency_ms`` is per call and repeated on every row of 
 """
 import hashlib
 import json
-import sqlite3
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from deep_agents_demo.persistence.database import open_database
+
 STATE_CHARS = 500
 
-SCHEMA = """
+TABLE = """
 CREATE TABLE IF NOT EXISTS decisions (
     call_id TEXT NOT NULL,   -- one per provider call; shared by the rows of its questions
     at REAL NOT NULL,
@@ -39,12 +40,32 @@ CREATE TABLE IF NOT EXISTS decisions (
     latency_ms INTEGER NOT NULL,      -- the whole call's, repeated on each of its rows
     input_tokens INTEGER,             -- the call's, on its first row only (NULL on the others)
     output_tokens INTEGER
-);
+)
+"""
+SCHEMA = TABLE + """;
 CREATE INDEX IF NOT EXISTS decisions_by_user ON decisions (user, at);
 """
 
 COLUMNS = ("call_id, at, user, source, provider, model, question, state_hash, state, answer_json, threshold, "
            "outcome, latency_ms, input_tokens, output_tokens")
+
+
+def _before_call_id(db) -> bool:
+    columns = [row[1] for row in db.execute("PRAGMA table_info(decisions)")]
+    return bool(columns) and "call_id" not in columns
+
+
+def _add_call_id(db) -> None:
+    """A table from before ``call_id`` is rebuilt: each old row becomes a call of its own, and
+    the token columns may now be NULL."""
+    db.execute("ALTER TABLE decisions RENAME TO decisions_old")
+    db.execute(TABLE)
+    db.execute(f"INSERT INTO decisions ({COLUMNS}) SELECT lower(hex(randomblob(8))), "
+               f"{COLUMNS.removeprefix('call_id, ')} FROM decisions_old")
+    db.execute("DROP TABLE decisions_old")
+
+
+MIGRATIONS = ((_before_call_id, _add_call_id),)  # 1: call_id
 
 
 @dataclass
@@ -105,22 +126,7 @@ class DecisionLog:
     def __init__(self, path, redact: Callable[[str], str]):
         self.redact = redact
         self.lock = threading.Lock()
-        self.db = sqlite3.connect(str(path), check_same_thread=False)
-        self._migrate()
-        self.db.executescript(SCHEMA)
-
-    def _migrate(self) -> None:
-        """A table from before ``call_id`` is rebuilt: each old row becomes a call of its own, and
-        the token columns may now be NULL."""
-        columns = [row[1] for row in self.db.execute("PRAGMA table_info(decisions)")]
-        if not columns or "call_id" in columns:
-            return
-        with self.db:
-            self.db.execute("ALTER TABLE decisions RENAME TO decisions_old")
-            self.db.executescript(SCHEMA)
-            self.db.execute(f"INSERT INTO decisions ({COLUMNS}) SELECT lower(hex(randomblob(8))), "
-                            f"{COLUMNS.removeprefix('call_id, ')} FROM decisions_old")
-            self.db.execute("DROP TABLE decisions_old")
+        self.db = open_database(path, SCHEMA, migrations=MIGRATIONS)
 
     def close(self) -> None:
         with self.lock:

@@ -17,7 +17,8 @@ from deep_agents_demo.features.sandbox.local_filter import UserScopedBackend
 from deep_agents_demo.features.sandbox.openshell import OpenShellBackend
 from deep_agents_demo.features.sandbox.providers import LazySandbox
 from deep_agents_demo.features.sandbox.scope import ChatScope
-from deep_agents_demo.persistence.outputs import INDEX, OutputStore
+from deep_agents_demo.persistence.chat_folders import INDEX
+from deep_agents_demo.persistence.outputs import OutputStore
 
 
 class Base(unittest.TestCase):

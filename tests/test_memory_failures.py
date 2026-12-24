@@ -13,7 +13,7 @@ from langgraph.types import Command
 
 from deep_agents_demo.config import Paths, Settings
 from deep_agents_demo.core.assembly import build_agent
-from deep_agents_demo.core.turns import _failed
+from deep_agents_demo.core.results import _failed
 from deep_agents_demo.features.documents.index import DocumentIndex
 from deep_agents_demo.features.memory.feature import memory_feature
 from deep_agents_demo.features.memory.recall import AutoRecallMiddleware
