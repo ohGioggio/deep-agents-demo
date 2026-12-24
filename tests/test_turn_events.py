@@ -505,6 +505,16 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(summarize_result("send_file", json.dumps({"name": "a.md", "version": 2, "bytes": 4300})),
                          "v2 · 4.2 KB")
 
+    def test_a_plan_a_swarm_and_a_room_say_how_they_went_not_their_json(self):
+        steps = [{"task": "a", "status": "passed"}, {"task": "b", "status": "failed"}]
+        self.assertEqual(summarize_result("run_plan", json.dumps({"goal": "g", "steps": steps})), "1 of 2 steps passed")
+        tasks = [{"task": "a", "status": "done"}, {"task": "b", "status": "done"}]
+        self.assertEqual(summarize_result("run_swarm", json.dumps({"goal": "g", "tasks": tasks, "error": ""})),
+                         "2 of 2 tasks done")
+        for turns, said in ((1, "1 turn"), (4, "4 turns")):
+            self.assertEqual(summarize_result("start_room", json.dumps({"question": "q", "turns": turns})), said)
+        self.assertEqual(summarize_result("run_plan", "The user stopped it."), "The user stopped it.")
+
     def test_first_line_otherwise(self):
         self.assertEqual(summarize_result("ls", "No files found"), "No files found")
         self.assertEqual(summarize_result("read_file", "Error: File '/x' not found\nmore"), "Error: File '/x' not found")

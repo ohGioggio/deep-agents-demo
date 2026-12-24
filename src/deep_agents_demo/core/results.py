@@ -104,8 +104,29 @@ def _image_data(block) -> str:
     return data if isinstance(data, str) else ""
 
 
+# Where the parts of a plan's or a swarm's result are, and the status of one that went well.
+_PARTS = {"run_plan": ("steps", "passed"), "run_swarm": ("tasks", "done")}
+
+
+def _orchestration_summary(name: str, content: str) -> str:
+    """"2 of 3 steps passed", "3 of 4 tasks done", "4 turns", or "" for another result."""
+    parsed = _parsed(content, json.loads)
+    if not isinstance(parsed, dict):
+        return ""
+    if name == "start_room":
+        turns = parsed.get("turns")
+        return f"{turns} turn{'' if turns == 1 else 's'}" if isinstance(turns, int) else ""
+    key, good = _PARTS[name]
+    parts = parsed.get(key)
+    if not isinstance(parts, list) or not parts:
+        return ""
+    passed = sum(isinstance(part, dict) and part.get("status") == good for part in parts)
+    return f"{passed} of {len(parts)} {key} {good}"
+
+
 def summarize_result(name: str, content: str, *, exit_code: int | None = None, media=None) -> str:
     """A tool result in a few words: "12 lines", "3 entries", "v2 · 4.2 KB", "image · 130.3 KB",
+    "2 of 3 steps passed",
     "exit 1 · its first output line", or its first line. ``exit_code`` is an execute result's
     artifact exit code; ``media`` is the image or file block of a read."""
     content = _REJECTED.sub("", content.strip())
@@ -138,4 +159,6 @@ def summarize_result(name: str, content: str, *, exit_code: int | None = None, m
         parsed = _parsed(content, json.loads)
         if isinstance(parsed, dict) and isinstance(parsed.get("version"), int) and isinstance(parsed.get("bytes"), int):
             return f"v{parsed['version']} · {_size(parsed['bytes'])}"
+    elif name in ("run_plan", "start_room", "run_swarm"):
+        return _orchestration_summary(name, content) or first
     return first
