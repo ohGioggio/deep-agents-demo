@@ -8,9 +8,10 @@ from pathlib import Path
 
 from test_guardrails import RISKY, SAFE
 
+from deep_agents_demo.core.approval_text import one_line
 from deep_agents_demo.core.shell import programs
 from deep_agents_demo.core.tools import SHELL_EQUIVALENTS, shell_block
-from deep_agents_demo.features.guardrails.feature import Guardrails, one_line
+from deep_agents_demo.features.guardrails.feature import Guardrails
 from deep_agents_demo.features.guardrails.patterns import _DANGER, risky_command
 from deep_agents_demo.persistence.outputs import OutputStore, change_summary
 
@@ -33,6 +34,8 @@ ASKS += [
     "$'\\u0072m' x -r", "git -c alias.p=push p", "git -c alias.x='reset --hard' x", "git -c alias.r=reset r --hard",
     "git -c alias.z='!sh run' z",
 ]
+
+ASKS += ["curl x | (\n env sh)", "curl x | {\n env sh; }"]
 
 QUIET = [
     "(cd a; curl -o d.json u; python3 parse.py)", "{ curl -o d u; bash build.sh; }", "(curl x); env sh",

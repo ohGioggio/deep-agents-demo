@@ -15,42 +15,16 @@ import json
 import re
 from dataclasses import dataclass, field
 
+from deep_agents_demo.core.approval_text import LINE_BREAKS, UNDRAWN, collapsed, one_line
 from deep_agents_demo.core.feature import Feature
 from deep_agents_demo.features.guardrails.patterns import risky_command
 from deep_agents_demo.models.approvals import ApprovalRequest
 
 
-# What str.splitlines() (and so a terminal) may take for the end of a line.
-_LINE_BREAKS = re.compile("[\\n\\r\\x0b\\x0c\\x1c\\x1d\\x1e\\x85\\u2028\\u2029]")
-_COMMAND_BREAKS = re.compile(f"\\r\\n|{_LINE_BREAKS.pattern}")
-# Characters that draw nothing without being Unicode spaces (the emoji joiners are not among them).
-_UNDRAWN = "\\u2800\\u3164\\u115f\\u1160\\uffa0\\u200b\\u2060-\\u2064\\ufeff\\u00ad\\u180e"
-_BLANK_LINE = re.compile(f"[\\s{_UNDRAWN}]*")
-_BLANK_RUN = re.compile(f"[\\s{_UNDRAWN}]{{9,}}")
-MAX_FIELD = 500      # characters of a one-line field
+_COMMAND_BREAKS = re.compile(f"\\r\\n|{LINE_BREAKS.pattern}")
+_BLANK_LINE = re.compile(f"[\\s{UNDRAWN}]*")
 MAX_INDENT = 40      # columns of a command line's indentation shown as written
 MAX_BLANK_LINES = 2
-
-
-def unbroken(text) -> str:
-    """``text`` with its line breaks shown as ``\n`` and so on, so it stays one line."""
-    return _LINE_BREAKS.sub(lambda found: found.group().encode("unicode_escape").decode(), str(text))
-
-
-def collapsed(text) -> str:
-    """``unbroken``, with a long run of blank characters counted instead of shown."""
-    def count(run):
-        kind = "spaces" if run.group().isspace() else "blank characters"
-        return f"[{len(run.group())} {kind}]"
-    return _BLANK_RUN.sub(count, unbroken(text))
-
-
-def one_line(text) -> str:
-    """The rule for a one-line field of an approval: no line break, no screenful of blanks, no
-    more than ``MAX_FIELD`` characters. What it hides must be in the request's full text."""
-    text = collapsed(text)
-    more = len(text) - MAX_FIELD
-    return text if more <= 0 else f"{text[:MAX_FIELD]}… [{more} more characters; see the full text]"
 
 
 def _command_line(line: str) -> str:

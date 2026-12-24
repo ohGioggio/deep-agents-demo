@@ -2,7 +2,7 @@
 from collections.abc import Callable
 
 from deep_agents_demo.models.approvals import ApprovalRequest, Decision
-from deep_agents_demo.ui.cli.visible import visible
+from deep_agents_demo.ui.cli.visible import approval
 
 APPROVE_PROMPT = "[a]pprove  [r]eject (with a reason)  [d]iff  [f]ull file > "
 
@@ -13,8 +13,8 @@ class CliInteraction:
 
     def __init__(self, ask: Callable[[str], str] | None = None, say: Callable[..., None] | None = None):
         read, show = ask or (lambda prompt: input(prompt)), say or (lambda *args: print(*args))
-        self._ask = lambda prompt: read(visible(prompt, strict=True))
-        self._say = lambda *args: show(*(visible(arg, strict=True) for arg in args))
+        self._ask = lambda prompt: read(approval(prompt))
+        self._say = lambda *args: show(*(approval(arg) for arg in args))
 
     def decide(self, request: ApprovalRequest) -> Decision:
         self._say("\n" + request.summary)

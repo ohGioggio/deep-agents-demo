@@ -6,6 +6,10 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 from qdrant_client import QdrantClient, models
 
 
+class DocumentError(ValueError):
+    """The documents can't be indexed as they are; the message is written for the user."""
+
+
 class DocumentIndex:
     """A separate Qdrant collection for local Markdown/text source passages."""
     collection = "project_documents"
@@ -23,11 +27,11 @@ class DocumentIndex:
         chunks = []
         for path in paths:
             if path.stat().st_size > 2_000_000:
-                raise ValueError(f"Document exceeds 2 MB: {path.name}")
+                raise DocumentError(f"Document exceeds 2 MB: {path.name}")
             for i, text in enumerate(splitter.split_text(path.read_text(encoding="utf-8"))):
                 chunks.append({"text": text, "source": path.relative_to(folder).as_posix(), "chunk": i})
         if not chunks:
-            raise ValueError("No nonempty .md or .txt documents; existing index preserved.")
+            raise DocumentError("No nonempty .md or .txt documents; existing index preserved.")
         # Finish embedding before replacing the old collection.
         vectors = self.embeddings.embed_documents([c["text"] for c in chunks])
         if self.client.collection_exists(self.collection):

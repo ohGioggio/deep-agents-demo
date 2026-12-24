@@ -24,8 +24,8 @@ from dotenv import load_dotenv
 
 from deep_agents_demo.config import ENV_FILE, Settings
 from deep_agents_demo.features.sandbox.scope import chat_folder
-from deep_agents_demo.persistence.chats import valid_name
-from deep_agents_demo.ui.cli.errors import UsageError
+from deep_agents_demo.persistence.chats import valid_name, valid_new_name
+from deep_agents_demo.ui.cli.errors import UsageError, bad_new_name
 from deep_agents_demo.ui.cli.repl import run_chat
 from deep_agents_demo.ui.cli.visible import visible
 
@@ -163,6 +163,9 @@ def dispatch(settings: Settings, args) -> None:
         problem = settings.chat.problem()
         if problem:
             raise UsageError(problem)
+        # Asked of the history only for such a name: a chat that already has it still opens.
+        if not valid_new_name(args.thread) and not commands.chat_exists(settings, args.user, args.thread):
+            raise UsageError(bad_new_name(args.thread))
         run_chat(settings, args.user, args.thread, args.prompt, verbose=args.verbose,
                  plain=args.plain)
 

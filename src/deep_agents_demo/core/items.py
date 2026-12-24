@@ -13,7 +13,6 @@ import difflib
 import hashlib
 import inspect
 import json
-import re
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -22,41 +21,15 @@ from functools import partial
 import yaml
 from deepagents.middleware.skills import _FRONTMATTER_PATTERN
 
+from deep_agents_demo.core.approval_text import one_line, unbroken
 from deep_agents_demo.models.approvals import ApprovalRequest
 from deep_agents_demo.persistence.versioned_store import VersionedStore
 
 USER, MARKETPLACE = "user", "marketplace"
 SCOPES = (USER, MARKETPLACE)
 MAX_YAML_DEPTH = 50  # far past any real frontmatter, far short of Python's recursion limit
-# What str.splitlines() (and so a terminal) may take for the end of a line.
-_LINE_BREAKS = re.compile("[\\n\\r\\x0b\\x0c\\x1c\\x1d\\x1e\\x85\\u2028\\u2029]")
-# Characters that draw nothing without being Unicode spaces (the emoji joiners are not among them).
-_UNDRAWN = "\\u2800\\u3164\\u115f\\u1160\\uffa0\\u200b\\u2060-\\u2064\\ufeff\\u00ad\\u180e"
-_BLANK_RUN = re.compile(f"[\\s{_UNDRAWN}]{{9,}}")
-MAX_FIELD = 500  # characters of a one-line field
 MAX_FILES_LISTED = 30
 MAX_WARNINGS_LISTED = MAX_NOTES_LISTED = 10
-
-
-def unbroken(text) -> str:
-    """``text`` with its line breaks shown as ``\n`` and so on, so it stays one line."""
-    return _LINE_BREAKS.sub(lambda found: found.group().encode("unicode_escape").decode(), str(text))
-
-
-def collapsed(text) -> str:
-    """``unbroken``, with a long run of blank characters counted instead of shown."""
-    def count(run):
-        kind = "spaces" if run.group().isspace() else "blank characters"
-        return f"[{len(run.group())} {kind}]"
-    return _BLANK_RUN.sub(count, unbroken(text))
-
-
-def one_line(text) -> str:
-    """The rule for a one-line field of an approval: no line break, no screenful of blanks, no
-    more than ``MAX_FIELD`` characters. What it hides must be in the request's full text."""
-    text = collapsed(text)
-    more = len(text) - MAX_FIELD
-    return text if more <= 0 else f"{text[:MAX_FIELD]}… [{more} more characters; see the full text]"
 
 
 def _listed(values, limit: int) -> str:

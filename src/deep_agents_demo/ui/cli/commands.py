@@ -11,6 +11,7 @@ from pathlib import Path
 
 from deep_agents_demo.config import Settings
 from deep_agents_demo.core.secrets import redact
+from deep_agents_demo.features.documents.index import DocumentError
 from deep_agents_demo.features.sandbox.providers import clear_sandbox
 from deep_agents_demo.persistence.decisions import DecisionLog
 from deep_agents_demo.persistence.outputs import OutputStore
@@ -18,7 +19,7 @@ from deep_agents_demo.persistence.runs import RunStore
 from deep_agents_demo.startup.resources import decider_problem, document_index, make_decider, sandbox_backend
 from deep_agents_demo.startup.runtime import chat_folders, history_runtime
 from deep_agents_demo.startup.workspace import prepare_workspace
-from deep_agents_demo.ui.cli.errors import UsageError  # noqa: F401 (defined there, used and exported here)
+from deep_agents_demo.ui.cli.errors import UsageError, files_unreadable, opening_features  # noqa: F401 (UsageError is also exported here)
 from deep_agents_demo.ui.cli.render import (
     format_decisions,
     format_files,
@@ -30,7 +31,7 @@ from deep_agents_demo.ui.cli.render import (
 from deep_agents_demo.ui.cli.repl import confirm
 from deep_agents_demo.ui.cli.richui.theme import make_console
 from deep_agents_demo.ui.cli.richui.tables import RichTables
-from deep_agents_demo.ui.cli.visible import shown_name, visible
+from deep_agents_demo.ui.cli.visible import one_row, shown_name, visible
 
 
 def show(*args, **kwargs) -> None:
@@ -43,9 +44,13 @@ def index_docs(settings: Settings, folder: Path) -> None:
     if not folder.is_dir():
         raise UsageError("--index-docs must name an existing directory")
     prepare_workspace(settings)
-    index = document_index(settings, warn=lambda message: show(visible(message, strict=True), file=sys.stderr))
+    with opening_features():
+        index = document_index(settings, warn=lambda message: show(visible(message, strict=True), file=sys.stderr))
     try:
         show(f"Indexed {index.index(folder)} chunks from {shown_name(folder)}")
+    except DocumentError as error:  # as at opening: one line; any other error is a bug's
+        print(one_row(error, strict=True), file=sys.stderr)
+        raise SystemExit(1) from None
     finally:
         index.close()
 
@@ -103,6 +108,11 @@ def tidy_openshell_sandbox(settings: Settings, user: str | None, dry_run: bool =
         raise UsageError(f"{len(problems)} step(s) failed (see above); run it again to retry")
 
 
+def chat_exists(settings: Settings, user: str, name: str) -> bool:
+    with ExitStack() as stack:
+        return history_runtime(settings, user, stack).chats.exists(name)
+
+
 def list_threads(settings: Settings, user: str, current: str) -> None:
     with ExitStack() as stack:
         show(format_table(history_runtime(settings, user, stack).chats.list(), current))
@@ -110,7 +120,12 @@ def list_threads(settings: Settings, user: str, current: str) -> None:
 
 def list_files(settings: Settings, user: str, thread: str) -> None:
     outputs = OutputStore(settings.paths.data / "outputs")
-    show(format_files(outputs.list(user, thread), outputs.folder(user, thread)))
+    try:
+        files, folder = outputs.list(user, thread), outputs.folder(user, thread)
+    except OSError as error:
+        print(files_unreadable(error), file=sys.stderr)
+        raise SystemExit(1) from None
+    show(format_files(files, folder))
 
 
 def show_thread(settings: Settings, user: str, name: str) -> None:

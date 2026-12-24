@@ -22,9 +22,10 @@ from deep_agents_demo.features.images.uploads import (
     image_paths,
     message_content,
 )
-from deep_agents_demo.persistence.chats import Chats, new_name, thread_id, valid_name
+from deep_agents_demo.persistence.chats import Chats, new_name, thread_id, valid_name, valid_new_name
 from deep_agents_demo.persistence.files import user_folder
 from deep_agents_demo.startup.workspace import prepare_workspace
+from deep_agents_demo.ui.cli.errors import bad_new_name, files_unreadable, opening_features
 from deep_agents_demo.ui.cli.interrupts import ctrl_c_controls
 from deep_agents_demo.ui.cli.loading import Cancelled, Loader, Notices, presses_recorded, start_problem
 from deep_agents_demo.ui.cli.prompts import CliInteraction
@@ -435,6 +436,9 @@ class ChatSession:
             except ValueError as error:
                 self.fail(visible(str(error), strict=True))
                 return
+            except OSError as error:
+                self.fail(files_unreadable(error))
+                return
             # The header lines carry the file's name; the rest is the file's own text.
             head, hunk, body = text.partition("\n@@")  # a body line may start "--- " too
             head = "\n".join(visible(line, strict=True) if line.startswith(("--- ", "+++ ")) else line
@@ -445,7 +449,11 @@ class ChatSession:
             else:
                 self.say(text)
             return
-        files, folder = self.outputs.list(user, self.current), self.outputs.folder(user, self.current)
+        try:
+            files, folder = self.outputs.list(user, self.current), self.outputs.folder(user, self.current)
+        except OSError as error:
+            self.fail(files_unreadable(error))
+            return
         if self.tables is not None:
             self.tables.files(files, folder)
         else:
@@ -472,6 +480,8 @@ class ChatSession:
             self.fail(f"Invalid name {name!r}: use letters, digits, '.', '_' or '-'.")
         elif self.chats.exists(name):
             self.fail(f"A chat named {name!r} already exists; use /switch {name}.")
+        elif not valid_new_name(name):
+            self.fail(bad_new_name(name))
         elif (left := self.folders.leftover(name) if self.folders is not None else None) and left[0]:
             self.fail(f"{left[1]}. Pick a different name, or /switch {name} if that chat exists.")
         else:
@@ -610,7 +620,9 @@ def run_chat(settings: Settings, user: str, thread: str, prompt: str | None = No
                 loader = Loader(lambda stack, cancelled: _load(settings, user, thread, notices, stack, cancelled))
                 loader.start()
             else:
-                resources = owned.enter_context(Resources.open(settings, notify=say, warn=_warn))
+                with opening_features():
+                    opened = Resources.open(settings, notify=say, warn=_warn)
+                resources = owned.enter_context(opened)
                 loaded = (resources, build_runtime(resources, user, notify=say, chat=thread))
             tables = box = None
             interaction, notify = CliInteraction(), None
@@ -775,8 +787,9 @@ def run_chat(settings: Settings, user: str, thread: str, prompt: str | None = No
                 except Exception as error:  # the chat goes on; one-shot still fails
                     if prompt is not None:
                         raise
-                    # Asked before ready(), which forgets. A command's line is always printed.
-                    printed = view.showed(error) and command is None
+                    # Asked before ready(), which forgets. A command's line is always printed, but
+                    # not /room's when it is its follow-up reply that failed: that one is on screen.
+                    printed = view.showed(error) and (command is None or command.lower() == "/room")
                     view.stop_reply()  # nothing left drawing when the line is printed
                     view.ready()
                     if not printed:

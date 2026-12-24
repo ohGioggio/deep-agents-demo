@@ -219,9 +219,13 @@ class _Reader:
             elif char in " \t\r":
                 self.end_word(frame)
             elif char == "\n":
-                # After "|" (and comments or blank lines) the shell goes on with the same pipeline.
-                if not (frame.piping and frame.word is None and frame.command is None):
-                    self.end_command(frame)
+                # After "|" (and comments, blank lines or the "(" or "{" that opens a group) the
+                # shell goes on with the same pipeline.
+                self.end_word(frame)
+                if not (frame.piping and frame.command is None):
+                    opens = frame.piping and frame.command.words == ["{"]
+                    self.end_command(frame, piped=opens)
+                    frame.piping = opens
                 at = self.bodies(text, at)
             elif char == "#" and frame.word is None:
                 end = text.find("\n", at)
@@ -238,9 +242,11 @@ class _Reader:
                 frame.piping = following != "|"
                 at += following in ("|", "&")
             elif char == "(":
+                piping = frame.piping
                 frame.depth += 1
                 self.end_command(frame, piped=True)
                 frame.groups.append(self.pipeline)
+                frame.piping = piping
             elif char == ")":
                 if frame.depth:
                     frame.depth -= 1

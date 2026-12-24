@@ -13,7 +13,7 @@ call is rejected. Otherwise the ``Interaction`` gets an ``ApprovalRequest``.
 """
 import json
 
-from deep_agents_demo.core.items import collapsed, one_line
+from deep_agents_demo.core.approval_text import collapsed, one_line
 from deep_agents_demo.core.ports import Interaction
 from deep_agents_demo.models.approvals import NO_HUMAN, ApprovalRequest
 
