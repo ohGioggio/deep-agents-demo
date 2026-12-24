@@ -3,8 +3,11 @@
 ``install()`` wraps ``sqlite3.connect`` and ``QdrantClient`` so that a path under the real
 ``config.DATA`` or ``config.CHECKPOINTS`` raises ``RealDataOpened`` before anything is opened.
 Every hit is also kept in ``HITS``: code that catches the error (the start-up loader keeps it to
-re-raise later) can't hide it. ``python tests/guarded.py PATTERN`` runs test files under it.
+re-raise later) can't hide it. The databases tests make also skip the wait for the disk after
+each save, which only guards against a power cut: on GitHub's Windows machines it was most of the
+time. ``python tests/guarded.py PATTERN`` runs test files under it.
 """
+import contextlib
 import functools
 import sqlite3
 from pathlib import Path
@@ -49,7 +52,10 @@ def install() -> None:
     @functools.wraps(connect)
     def guarded_connect(database, *args, **kwargs):
         check("sqlite3.connect", database)
-        return connect(database, *args, **kwargs)
+        db = connect(database, *args, **kwargs)
+        with contextlib.suppress(sqlite3.Error):  # a damaged or locked file: the test's own call says so
+            db.execute("PRAGMA synchronous=OFF")
+        return db
     guarded_connect.real_data_guard = True
     sqlite3.connect = guarded_connect
 
