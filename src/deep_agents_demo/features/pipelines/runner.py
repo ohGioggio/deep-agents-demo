@@ -13,6 +13,7 @@ from typing import Any, Callable
 
 from deep_agents_demo.core.quiet import install_quiet_at_exit
 from deep_agents_demo.models.events import FileEvent, StepFinished, StepStarted
+from deep_agents_demo.providers.chat import BEFORE_ATTEMPT
 from deep_agents_demo.providers.usage import CURRENT, Tally
 
 from .compile import compile_pipeline
@@ -47,6 +48,11 @@ class RunResult:
 
 class _Halt(Exception):
     """Ends the graph early: a stop, a failure elsewhere, or a lost lease (the reason is on the runner)."""
+
+
+class _StopNode(KeyboardInterrupt):
+    """``stop()`` reached a node's model or decision call: no further attempt. Not an ``Exception``, so no
+    ``except Exception`` on the way (the HTTP client's, an op's) retries it or records a failed node."""
 
 
 def _is_ref(value: Any) -> bool:
@@ -207,6 +213,12 @@ class PipelineRunner:
         ticker = threading.Thread(target=self._beat, args=(done,), daemon=True)
         ticker.start()
         context = contextvars.copy_context()  # the turn's usage tally follows the run into its thread
+
+        def check_stopped() -> None:  # this run's own event: a later run of the runner has another
+            if abandon.is_set():
+                raise _StopNode()
+
+        context.run(BEFORE_ATTEMPT.set, check_stopped)  # asked before every retry, and while one waits
         worker = threading.Thread(target=context.run, args=(work,), daemon=True)
         worker.start()
         def abandon_worker() -> None:
@@ -409,6 +421,8 @@ class PipelineRunner:
                 output = self.catalog[node.op].run(ctx, args)
         except _Halt:  # a lost lease raised inside the op (a failed memo write): not an op bug
             raise
+        except _StopNode:
+            raise self._drop(epoch) from None
         except ConditionError as error:
             raise self._failed(node_id, started, "condition_error", str(error), epoch, tally) from None
         except ValueResolutionError as error:
@@ -425,7 +439,7 @@ class PipelineRunner:
             with self._lock:
                 self._usage[node_id] = used
         if self._discarded(epoch):  # the run was stopped while this node ran: drop its result
-            raise _Halt()
+            raise self._drop(epoch)
         with self._lock:
             self._durations[node_id] = time.monotonic() - started
             self._statuses[node_id] = "ok"
@@ -439,10 +453,15 @@ class PipelineRunner:
     def _discarded(self, epoch: int) -> bool:
         return epoch != self._epoch or self._abandon.is_set()
 
+    def _drop(self, epoch: int) -> _Halt:
+        """The exception for a node whose run was stopped. The stop is recorded here too: the node can end
+        before the run's own thread has seen it. A node of an earlier run records nothing."""
+        return self._halt("stopped") if epoch == self._epoch else _Halt()
+
     def _failed(self, node_id: str, started: float, code: str, message: str, epoch: int,
                 tally: Tally | None = None) -> _Halt:
         if self._discarded(epoch):
-            return _Halt()
+            return self._drop(epoch)
         with self._lock:
             self._statuses[node_id] = "failed"
             self._durations[node_id] = time.monotonic() - started

@@ -3,7 +3,8 @@
 Chat has its own (the OpenAI client retries inside one call). This one waits what the server
 asks (``Retry-After``; 0 means at once) or 2, 4, 8 ... seconds, plus jitter, never longer than ``max_wait``, and
 gives up after ``max_retries`` by raising the last error. Each attempt first takes a request
-from the shared limiter and then runs ``before_attempt``, which may raise to stop the retries.
+from the shared limiter and then runs ``before_attempt``, which may raise to stop the retries;
+it also runs during the waits, so a stop does not sit out a long one.
 
 The backoff base stops at ``BACKOFF_CAP`` (a minute) before jitter. ``max_wait`` is an optional
 cap on the whole wait, Retry-After included (``None``: the server's word is honoured in full).
@@ -15,6 +16,7 @@ from typing import TypeVar
 T = TypeVar("T")
 
 BACKOFF_CAP = 60.0  # seconds: the longest backoff step before jitter
+STOP_SLICE = 0.1    # seconds: with a ``before_attempt``, a wait is slept in steps no longer than this
 
 
 def retry_after(headers) -> float | None:
@@ -24,6 +26,17 @@ def retry_after(headers) -> float | None:
         return max(0.0, float(value)) if value is not None else None
     except (TypeError, ValueError):
         return None
+
+
+def _wait(delay: float, sleep: Callable[[float], None], check: Callable[[], None] | None) -> None:
+    """``sleep(delay)``; with a ``check``, in short steps with a check before each."""
+    if check is None:
+        sleep(delay)
+        return
+    while delay > 0:
+        check()
+        sleep(min(delay, STOP_SLICE))
+        delay -= STOP_SLICE
 
 
 def with_retries(attempt: Callable[[], T], *, retryable: Callable[[Exception], bool], max_retries: int,
@@ -50,5 +63,7 @@ def with_retries(attempt: Callable[[], T], *, retryable: Callable[[Exception], b
             if max_wait is not None:
                 delay = min(max_wait, delay)
             cause = (f"({describe(error)})" if describe else f"({type(error).__name__}); probably a rate limit")
-            notify(f"{label} failed {cause}. Retrying in {delay:.0f}s ({number + 1}/{max_retries}).")
-            sleep(delay)
+            notice = f"{label} failed {cause}. Retrying in {delay:.0f}s ({number + 1}/{max_retries})."
+        notify(notice)
+        # outside the except: a stop raised while waiting must not carry the failed request along
+        _wait(delay, sleep, before_attempt)

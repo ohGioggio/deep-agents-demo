@@ -16,7 +16,7 @@ import httpx
 from langchain_core.decisions import BaseDecisionModel, Choice, ClassifierResponse, Noul, Score
 from pydantic import PrivateAttr, ValidationError
 
-from deep_agents_demo.providers.chat import _before_attempt
+from deep_agents_demo.providers.chat import BEFORE_ATTEMPT
 from deep_agents_demo.providers.registry import ProviderRegistry
 from deep_agents_demo.providers.retry import with_retries
 
@@ -100,7 +100,9 @@ class _Failure(Exception):
 def _retryable(error: Exception) -> bool:
     if isinstance(error, _Failure):
         return error.response.status_code in RETRY_STATUSES
-    return isinstance(error, (httpx.TimeoutException, httpx.ConnectError))
+    # A connection that drops is tried again; a request httpx can't send at all would fail every time.
+    return isinstance(error, httpx.TransportError) and not isinstance(
+        error, (httpx.UnsupportedProtocol, httpx.LocalProtocolError))
 
 
 def _describe(error: Exception) -> str:
@@ -122,7 +124,7 @@ def _provider_message(response: httpx.Response) -> str | None:
         message = error.get("message") if isinstance(error, dict) else error if isinstance(error, str) \
             else body.get("message")
         if isinstance(message, str) and message.strip():
-            return message.strip()[:300]
+            return message.strip()  # cut by the caller, after the key is masked
     return None
 
 
@@ -201,9 +203,9 @@ class HttpDecisionModel(BaseDecisionModel):
             response = with_retries(lambda: self._send(url, body), retryable=_retryable,
                                     max_retries=MAX_RETRIES, sleep=self._sleep, notify=self._notify,
                                     limiter=self._limiter, label="Decision request", max_wait=MAX_WAIT,
-                                    before_attempt=lambda: _before_attempt(None), describe=_describe)
+                                    before_attempt=BEFORE_ATTEMPT.get(), describe=_describe)
         except _Failure as failure:
-            problem = self._masked(self._failure_text(failure.response))
+            problem = self._failure_text(failure.response)
         except (httpx.TimeoutException, httpx.ConnectError) as error:
             problem = (f"couldn't reach the decision provider at {self._url} "
                        f"({type(error).__name__}); check DECIDER_BASE_URL")
@@ -219,13 +221,12 @@ class HttpDecisionModel(BaseDecisionModel):
             raise DecisionError(problem)
         return self._dialect.parse(data, response.headers)
 
-    @staticmethod
-    def _failure_text(response: httpx.Response) -> str:
+    def _failure_text(self, response: httpx.Response) -> str:
         status = response.status_code
         text = f"the decision provider answered {status}"
         message = _provider_message(response)
-        if message:
-            text += f": {message}"
+        if message:  # masked first: a cut through the key would leave a part of it that no longer matches
+            text += f": {self._masked(message)[:300]}"
         if status in (401, 403):
             text += " (check DECIDER_API_KEY)"
         elif status == 404:

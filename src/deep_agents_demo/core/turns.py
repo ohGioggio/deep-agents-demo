@@ -521,8 +521,10 @@ def stream_once(agent, payload, config, sink, shown=None, label=None, progress=N
 
 
 def final_answer(agent, config) -> str:
-    """The text of the last AI message in a thread (what a one-shot run shows)."""
+    """The text of the last AI message since the user's last one (what a one-shot run shows), or ""."""
     for message in reversed(agent.get_state(config).values.get("messages", [])):
+        if message.type == "human":  # the new prompt got no answer: never show an earlier turn's
+            break
         if message.type == "ai" and not getattr(message, "tool_calls", None) and str(message.content).strip():
             return message.text if isinstance(message.text, str) else str(message.content)
     return ""
@@ -590,4 +592,8 @@ def run_turn(agent, prompt, config, sink, decide=None, runners=None, reload_skil
             if quiet:
                 sink.emit(FinalAnswerEvent(final_answer(agent, config)))
             return
-        payload = Command(resume={item.id: answer(item.value) for item in paused})
+        try:
+            payload = Command(resume={item.id: answer(item.value) for item in paused})
+        except Exception as error:  # an approval preview or a runner broke: the run failed all the same
+            target.emit(RunError(run.id, run.label, str(error)))
+            raise

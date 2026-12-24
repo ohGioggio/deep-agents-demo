@@ -32,7 +32,7 @@ class SettingsTests(unittest.TestCase):
     def test_blank_values_fall_back_to_the_chat_settings(self):
         s = Settings.from_env({"OPENAI_API_KEY": "chat-key", "AGENT_MODEL": "chat-model",
                                "OPENAI_BASE_URL": "http://local/v1", "MEMORY_MODEL": "  ",
-                               "EMBEDDING_API_KEY": ""})
+                               "EMBEDDING_API_KEY": "", "EMBEDDING_BASE_URL": "http://local/v1"})
         self.assertEqual((s.memory.model, s.memory.api_key, s.memory.base_url),
                          ("chat-model", "chat-key", "http://local/v1"))
         self.assertEqual(s.embeddings.api_key, "chat-key")

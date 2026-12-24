@@ -1,7 +1,8 @@
 """The embeddings' retry waits are exactly what they were before the shared retry policy.
 
 Expected values come from the pre-extraction loop (4fa1188): wait = (Retry-After, if any and not
-0, else min(60, 2 ** attempt)) + jitter, with no other cap. Jitter is pinned to 0.5 here."""
+0, else min(60, 2 ** attempt)) + jitter. Since v0.10.2 no wait is longer than 120 s, Retry-After
+included. Jitter is pinned to 0.5 here."""
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -36,11 +37,11 @@ class EmbeddingWaitTests(unittest.TestCase):
                 pass
         return sleeps
 
-    def test_a_retry_after_above_a_minute_is_honoured_in_full(self):
-        sleeps = self.sleeps_for(error(openai.RateLimitError, 429, {"retry-after": "120"}), ok())
-        self.assertEqual(sleeps, [120.5])
+    def test_a_retry_after_above_a_minute_is_honoured_up_to_two_minutes(self):
+        sleeps = self.sleeps_for(error(openai.RateLimitError, 429, {"retry-after": "90"}), ok())
+        self.assertEqual(sleeps, [90.5])
         sleeps = self.sleeps_for(error(openai.RateLimitError, 429, {"retry-after": "3600"}), ok())
-        self.assertEqual(sleeps, [3600.5])
+        self.assertEqual(sleeps, [120])
 
     def test_a_retry_after_just_under_a_minute_keeps_its_jitter(self):
         self.assertEqual(self.sleeps_for(error(openai.RateLimitError, 429, {"retry-after": "59.8"}), ok()),

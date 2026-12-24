@@ -66,11 +66,17 @@ SCENARIOS = [
 ]
 
 
+def _says(keyword, text):
+    """``keyword`` as a whole word, a plural "s" allowed; a unit may follow its number ("20ft")."""
+    before = r"(?<![a-z])" if keyword[0].isalpha() else r"(?<![a-z0-9])"
+    return re.search(before + re.escape(keyword) + r"s?(?![a-z0-9])", text) is not None
+
+
 def grade(name, answer, keywords):
     """Right memory used: an expected keyword appears and the answer doesn't hedge."""
     text = str(answer).lower()
     words = set(re.findall(r"[a-z0-9]+", text))
-    return (any(k.lower() in text for k in keywords)
+    return (any(_says(k.lower(), text) for k in keywords)
             and not any(h in words for h in HEDGES.get(name, [])))
 
 

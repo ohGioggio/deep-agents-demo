@@ -61,11 +61,6 @@ def bucket(confidence: float) -> str:
     return BUCKETS[2] if confidence < 0.9 else BUCKETS[3]
 
 
-def _usage_tokens(usage: dict) -> tuple[int, int]:
-    return (sum(u.get("input_tokens", 0) for u in usage.values()),
-            sum(u.get("output_tokens", 0) for u in usage.values()))
-
-
 def _answer(method: str, out: dict) -> dict:
     if method == "llm.classify@1":
         return {"category": out.get("category"), "urgency": out.get("urgency"),
@@ -76,7 +71,6 @@ def _answer(method: str, out: dict) -> dict:
 
 def run_one(method: str, case: Case, chat, decider) -> dict:
     """One op call on one message, timed, with its tokens; a failed node is recorded, not raised."""
-    from langchain_core.callbacks import get_usage_metadata_callback
     ctx = OpContext(run_id="eval", node_id=method, model=chat, folder=None, deliver=None, attachments=None,
                     chat="eval", decider=decider, decision_source="eval:pipeline_decisions", user="eval")
     args = {"text": case.text(), "labels": LABELS, "instructions": INSTRUCTIONS}
@@ -86,17 +80,17 @@ def run_one(method: str, case: Case, chat, decider) -> dict:
            "category_confidence": None, "urgency_confidence": None}
     started = time.perf_counter()
     try:
-        with get_usage_metadata_callback() as usage:
-            try:
-                row.update(_answer(method, CATALOG[method].run(ctx, args)))
-            except NodeFailed as error:
-                row["error"] = f"{error.code}: {error.message}"
+        try:
+            row.update(_answer(method, CATALOG[method].run(ctx, args)))
+        except NodeFailed as error:
+            row["error"] = f"{error.code}: {error.message}"
     finally:
         CURRENT.reset(token)
     row["seconds"] = time.perf_counter() - started
-    calls, decider_in, decider_out = tally.snapshot()
-    chat_in, chat_out = _usage_tokens(usage.usage_metadata)
-    row.update(decider_calls=calls, input_tokens=decider_in + chat_in, output_tokens=decider_out + chat_out)
+    # The tally holds both kinds of call: the chat model reports to it too (providers/chat.py).
+    calls, tokens_in, tokens_out = tally.snapshot()
+    row.update(decider_calls=calls if method == "decide.classify@1" else 0,
+               input_tokens=tokens_in, output_tokens=tokens_out)
     row["category_ok"] = row["error"] is None and row["category"] == case.category
     row["urgency_ok"] = row["error"] is None and row["urgency"] == case.urgency
     return row

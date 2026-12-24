@@ -6,6 +6,8 @@ from langchain.tools import ToolRuntime
 from deep_agents_demo.features.memory.service import MemoryService
 from deep_agents_demo.features.memory.updates import RECENT_MESSAGES
 
+LIST_LIMIT = 100  # memories one list_memories call shows
+
 
 def _text(content) -> str:
     """A message's text: plain content, or the text blocks of a multi-part one."""
@@ -41,12 +43,21 @@ def memory_tools(service: MemoryService, recall_tool=True):
 
     def recall(query: str) -> str:
         """Search this user's long-term memories for relevant preferences."""
-        return json.dumps(service.search(query), default=str)
+        try:
+            return json.dumps(service.search(query), default=str)
+        except Exception as error:
+            return json.dumps({"error": f"couldn't search the memories ({service.why(error)})"})
 
     def list_memories() -> str:
         """List everything remembered about this user, with ids for forget."""
-        items = service.list()
-        return json.dumps({"count": len(items), "memories": items}, default=str)
+        try:
+            items = service.list(LIST_LIMIT + 1)  # one more tells whether the list is cut
+        except Exception as error:
+            return json.dumps({"error": f"couldn't list the memories ({service.why(error)})"})
+        listed = {"count": len(items[:LIST_LIMIT]), "memories": items[:LIST_LIMIT]}
+        if len(items) > LIST_LIMIT:
+            listed["note"] = f"Only {LIST_LIMIT} memories are listed; there are more."
+        return json.dumps(listed, default=str)
 
     def forget(memory_id: str) -> str:
         """Delete one of this user's memories by id (get ids from list_memories or recall).

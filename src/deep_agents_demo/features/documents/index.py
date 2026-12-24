@@ -5,6 +5,8 @@ import uuid
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from qdrant_client import QdrantClient, models
 
+from deep_agents_demo.core.secrets import redact
+
 
 class DocumentError(ValueError):
     """The documents can't be indexed as they are; the message is written for the user."""
@@ -80,7 +82,11 @@ class DocumentIndex:
             """Search the user's indexed project documents (listed in the system prompt) and
             return the most relevant passages with their source names. Use it before answering
             any question those documents could cover."""
-            return self.search(query)
+            try:
+                return self.search(query)
+            except Exception as error:
+                return (f"Error: the document search failed ({redact(str(error))[:300]}). This does not mean "
+                        "the documents say nothing about it.")
         return search_docs
 
     def close(self):

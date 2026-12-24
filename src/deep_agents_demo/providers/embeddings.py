@@ -14,15 +14,18 @@ import openai
 from langchain_core.embeddings import Embeddings
 from openai import OpenAI
 
+from deep_agents_demo.providers.chat import BEFORE_ATTEMPT
 from deep_agents_demo.providers.retry import with_retries
 
 RETRYABLE = (openai.RateLimitError, openai.InternalServerError,
              openai.APIConnectionError, openai.APITimeoutError)
+MAX_WAIT = 120  # seconds: the longest single wait, Retry-After included
 
 
 class CompatibleEmbeddings(Embeddings):
     def __init__(self, model, api_key, base_url, provider="auto", client=None,
-                 rate_limiter=None, max_retries=6, sleep=time.sleep, batch_size=16, notify=None):
+                 rate_limiter=None, max_retries=6, sleep=time.sleep, batch_size=16, notify=None,
+                 timeout=None):
         self.model = model
         self.nvidia = provider == "nvidia" or (
             provider == "auto" and urlparse(base_url).hostname == "integrate.api.nvidia.com"
@@ -30,17 +33,20 @@ class CompatibleEmbeddings(Embeddings):
         if provider not in {"auto", "nvidia", "openai"}:
             raise ValueError("EMBEDDING_PROVIDER must be auto, nvidia or openai")
         # Retries are handled here (with longer waits), not by the OpenAI client.
-        self.client = client or OpenAI(api_key=api_key, base_url=base_url, max_retries=0)
+        if client is None and not api_key:  # the OpenAI client would send OPENAI_API_KEY to this URL
+            raise ValueError("Set EMBEDDING_API_KEY: the embeddings have no key.")
+        limits = {} if timeout is None else {"timeout": timeout}
+        self.client = client or OpenAI(api_key=api_key, base_url=base_url, max_retries=0, **limits)
         self.rate_limiter, self.max_retries, self.sleep = rate_limiter, max_retries, sleep
         self.notify = notify or (lambda message: None)  # retry warnings; the UI decides where
         # Shrinks when the server rejects a batch, so later batches start at a size that works.
         self.batch_size = max(1, int(batch_size))
 
     @classmethod
-    def from_settings(cls, settings, rate_limiter=None, notify=None):
-        """Build from ``config.EmbeddingSettings``."""
+    def from_settings(cls, settings, rate_limiter=None, notify=None, timeout=None):
+        """Build from ``config.EmbeddingSettings``; ``timeout`` is the seconds one request may take."""
         return cls(settings.model, settings.api_key, settings.base_url, settings.provider,
-                   rate_limiter=rate_limiter, batch_size=settings.batch_size, notify=notify)
+                   rate_limiter=rate_limiter, batch_size=settings.batch_size, notify=notify, timeout=timeout)
 
     def _create(self, retry_server_errors=True, **kwargs):
         """One request, with backoff on rate limits and transient failures.
@@ -55,7 +61,8 @@ class CompatibleEmbeddings(Embeddings):
         # 2, 4, 8, 16, 32, 60 s (+ jitter): the later waits outlast a 1-minute window.
         return with_retries(lambda: self.client.embeddings.create(**kwargs), retryable=retryable,
                             max_retries=self.max_retries, sleep=self.sleep, notify=self.notify,
-                            limiter=self.rate_limiter, label="Embedding request", max_wait=None)
+                            limiter=self.rate_limiter, label="Embedding request", max_wait=MAX_WAIT,
+                            before_attempt=BEFORE_ATTEMPT.get())
 
     def _embed_batch(self, batch, mode):
         """Embed one batch. NVIDIA's endpoint can fail some multi-text requests

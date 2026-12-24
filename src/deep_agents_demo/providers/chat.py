@@ -101,7 +101,10 @@ def chat_model(settings: Settings, model: str | None = None) -> ChatOpenAI:
 
 def memory_chat_model(settings: Settings) -> ChatOpenAI:
     """The model that decides how a new memory changes the old ones (settings.memory).
-    Blank memory settings fall back to the chat model's."""
+    Blank memory settings fall back to the chat model's; its key only on the chat's own origin."""
     memory, chat = settings.memory, settings.chat
+    problem = settings.memory_key_problem()
+    if problem:  # never leave the key blank here: the client would read OPENAI_API_KEY itself
+        raise ValueError(problem)
     return _client(settings, memory.model or chat.model, memory.api_key or chat.api_key,
                    memory.base_url or chat.base_url)

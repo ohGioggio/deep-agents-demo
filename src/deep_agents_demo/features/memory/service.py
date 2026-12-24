@@ -2,8 +2,10 @@
 import logging
 import os
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass
 
+from deep_agents_demo.config import DEFAULT_CHAT_URL
 from deep_agents_demo.core.secrets import find_secrets, redact
 from deep_agents_demo.features.memory.updates import UPDATE_CANDIDATES, MemoryDecider
 from deep_agents_demo.providers.embeddings import Mem0EmbeddingAdapter
@@ -51,7 +53,8 @@ def make_memory(data, memory_settings, embedding_settings, embeddings):
         "llm": {"provider": "openai", "config": {
             "model": memory_settings.model,
             "api_key": memory_settings.api_key,
-            "openai_base_url": memory_settings.base_url,
+            # never blank: Mem0 would look for a URL in the environment itself
+            "openai_base_url": memory_settings.base_url or DEFAULT_CHAT_URL,
         }},
         "embedder": {"provider": "openai", "config": {
             "model": embedding_settings.model, "api_key": embedding_settings.api_key,
@@ -108,8 +111,23 @@ class MemoryService:
     """
 
     def __init__(self, memory, user_id: str, policy: WritePolicy = WritePolicy(),
-                 decider: MemoryDecider | None = None):
+                 decider: MemoryDecider | None = None, notify: Callable[[str], None] | None = None):
         self.memory, self.user_id, self.policy, self.decider = memory, user_id, policy, decider
+        # warnings for the user; by default the ones Resources put on the shared Mem0 (``warn``)
+        self.notify = notify or getattr(memory, "warn", None) or (lambda message: None)
+        self.writes = 0  # changes made to the store: what was recalled before one is stale
+
+    @contextmanager
+    def _writing(self):
+        """Around every change to the store, counted even when it raises: it may have landed."""
+        try:
+            yield
+        finally:
+            self.writes += 1
+
+    def why(self, error: Exception) -> str:
+        """An error's text, fit to show: redacted and short."""
+        return self.policy.redact(str(error))[:300]
 
     def _shown(self, item) -> dict:
         """A memory as shown to the model: id, redacted text, and score if present."""
@@ -173,7 +191,8 @@ class MemoryService:
         updated = {"stored": True, "action": "updated", "id": target["id"], "before": target["memory"],
                    "after": text, "reason": reason}
         try:
-            self.memory.update(target["id"], text)
+            with self._writing():
+                self.memory.update(target["id"], text)
         except Exception as error:
             if self._holds(target["id"], text):  # the write landed before the error
                 return {**updated, "note": SAVED_DESPITE_ERROR}
@@ -208,8 +227,9 @@ class MemoryService:
     def _add(self, text: str, reason: str = "", note: str | None = None) -> dict:
         """Add ``text`` as given, with no extraction by Mem0 (it would rewrite the user's words)."""
         try:
-            stored = _results(self.memory.add([{"role": "user", "content": text}],
-                                              user_id=self.user_id, infer=False))
+            with self._writing():
+                stored = _results(self.memory.add([{"role": "user", "content": text}],
+                                                  user_id=self.user_id, infer=False))
         except Exception as error:  # e.g. the embedding provider is down: report it, don't raise
             return {"stored": False,
                     "reason": f"couldn't store the memory ({self.policy.redact(str(error))})"}
@@ -219,7 +239,8 @@ class MemoryService:
         deleted, warnings = [], []
         for memory_id in removed:
             try:
-                self.memory.delete(memory_id)
+                with self._writing():
+                    self.memory.delete(memory_id)
                 deleted.append(memory_id)
             except Exception as error:  # the rewrite stays stored: say so, with the id to forget
                 warnings.append(f"memory {memory_id} looks like a secret and could not be deleted "
@@ -243,18 +264,30 @@ class MemoryService:
         return [self._shown(item) for item in items]
 
     def describe(self, memory_id: str) -> str | None:
-        """The (redacted) text of one of this user's memories, or None."""
-        item = self.memory.get(memory_id)
+        """The (redacted) text of one of this user's memories, or None (also when the store fails:
+        the approval preview then shows the id alone)."""
+        try:
+            item = self.memory.get(memory_id)
+        except Exception:
+            return None
         if not item or item.get("user_id") != self.user_id:
             return None
         return self.policy.redact(item.get("memory", ""))
 
     def forget(self, memory_id: str) -> dict:
-        item = self.memory.get(memory_id)
+        try:
+            item = self.memory.get(memory_id)
+        except Exception as error:
+            return {"error": f"couldn't reach the memory store ({self.why(error)}); nothing was deleted"}
         # Same answer for "missing" and "someone else's": don't reveal other users' ids.
         if not item or item.get("user_id") != self.user_id:
             return {"forgotten": False, "reason": "no memory with that id for this user"}
-        self.memory.delete(memory_id)
+        try:
+            with self._writing():
+                self.memory.delete(memory_id)
+        except Exception as error:
+            return {"error": f"the memory store failed while deleting {memory_id} ({self.why(error)}); it may "
+                             "or may not be deleted: check with list_memories"}
         return {"forgotten": True, "id": memory_id, "memory": self.policy.redact(item.get("memory", ""))}
 
 

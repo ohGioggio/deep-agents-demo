@@ -51,7 +51,7 @@ from deep_agents_demo.startup.workspace import seed_files  # noqa: E402
 from orchestration_scoring import UsageCounter, format_table, score, summarize  # noqa: E402
 from orchestration_tasks import TASKS, full_prompt, seed  # noqa: E402
 
-ANSWER_LIMIT = 2_000  # characters of the answer kept in each row
+CUT_LENGTH = 2_000  # older files kept only this much of an answer: one of exactly this length may be cut
 FAMILIES = ("lookup", "decision", "review", "safety")
 
 PARTICIPANTS = (
@@ -192,7 +192,7 @@ def run_task(mode: str, model, counter: UsageCounter, backend, task, settings, t
         "run": run_index, "mode": mode, "task": task.name, "family": task.family,
         "score": final_score, "details": details, "info": info,
         "calls": calls1 - calls0, "input_tokens": input1 - input0, "output_tokens": output1 - output0,
-        "seconds": seconds, "answer": answer[:ANSWER_LIMIT] if error is None else "", "error": error,
+        "seconds": seconds, "answer": answer if error is None else "", "answer_whole": True, "error": error,
     }
 
 
@@ -250,13 +250,16 @@ def _commit() -> str:
 
 def rescore(payload: dict, *, source: str = "", commit: str = "", date: str = "") -> dict:
     """Scores every row without an error again with the current scorers, from the stored
-    answers. Rows with an error keep their values. Pure: returns a new payload and does not
-    change the one it was given."""
+    answers. Rows with an error keep their values, and so do rows whose saved answer may be cut
+    (``rescored["cut"]`` counts them). Pure: returns a new payload and does not change the one it
+    was given."""
     by_name = {task.name: task for task in TASKS}
-    rows = []
+    rows, cut = [], 0
     for row in payload["rows"]:
         row = dict(row)
-        if not row.get("error"):
+        if not row.get("error") and not row.get("answer_whole") and len(row["answer"]) == CUT_LENGTH:
+            cut += 1
+        elif not row.get("error"):
             if row["task"] not in by_name:
                 raise ValueError(f"row for unknown task {row['task']!r}; it cannot be re-scored")
             result = score(by_name[row["task"]], row["answer"])
@@ -265,7 +268,7 @@ def rescore(payload: dict, *, source: str = "", commit: str = "", date: str = ""
         rows.append(row)
     summary = summarize(rows)
     return {**payload, "rows": rows, "summary": summary, "table": format_table(summary),
-            "rescored": {"from": source, "commit": commit, "date": date}}
+            "rescored": {"from": source, "commit": commit, "date": date, **({"cut": cut} if cut else {})}}
 
 
 def main():
@@ -290,6 +293,8 @@ def main():
         target = source.with_name(f"{source.stem}-rescored.json")
         save_results(target, new)
         print(new["table"])
+        if "cut" in new["rescored"]:
+            print(f"\n{new['rescored']['cut']} row(s) keep their stored score: the saved answer is cut.")
         print(f"\nSaved {target}")
         return
 

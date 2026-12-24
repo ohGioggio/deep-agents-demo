@@ -37,8 +37,11 @@ def _quiet(*_args, **_kwargs) -> None:
 
 def embeddings(settings: Settings, warn: Notify | None = None) -> CompatibleEmbeddings:
     """The embeddings client; ``warn`` receives retry warnings."""
+    problem = settings.embedding_key_problem()
+    if problem:
+        raise ValueError(problem)
     return CompatibleEmbeddings.from_settings(settings.embeddings, rate_limiter(settings.requests_per_minute),
-                                              notify=warn)
+                                              notify=warn, timeout=settings.request_timeout)
 
 
 def decider_problem(settings: Settings) -> str | None:
@@ -124,8 +127,11 @@ class Resources:
                     decider = LoggedDecisionModel(decider, decision_log, notify=warn)
             memory = None
             if settings.memory.enabled:
+                if settings.memory_key_problem():
+                    raise ValueError(settings.memory_key_problem())
                 memory = make_memory(data, settings.memory, settings.embeddings, embeddings(settings, warn))
                 stack.callback(close_memory, memory)
+                memory.warn = warn or _quiet  # each user's MemoryService warns through it
             documents = None
             if settings.rag_enabled:
                 documents = document_index(settings, warn)
