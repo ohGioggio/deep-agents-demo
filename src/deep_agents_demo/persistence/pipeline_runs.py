@@ -179,10 +179,11 @@ class PipelineRunStore:
             self.db.execute("BEGIN IMMEDIATE")
             try:
                 result = work()
-            except BaseException:
-                self.db.execute("ROLLBACK")
+                self.db.execute("COMMIT")
+            except BaseException:  # a failed COMMIT too: it leaves the transaction open
+                if self.db.in_transaction:
+                    self.db.execute("ROLLBACK")
                 raise
-            self.db.execute("COMMIT")
             return result
 
     def _row(self, raw) -> RunRow:

@@ -95,19 +95,23 @@ class Runtime:
                 return False
             if not (self.agent_manager.changed or (retry and self.rebuild_failed)):
                 return False
+            # Cleared before the definitions are read, so an agent saved while this rebuild
+            # runs stays pending for the next refresh.
+            self.agent_manager.changed = False
             try:
                 self.agent, self.agents, self.make_worker = self.rebuild()
             except Exception as error:  # keep chatting with the agents that worked
-                self.rebuild_failed = True
-                self.agent_manager.changed = False  # held until a new change or the next message
+                self.rebuild_failed = True  # held until a new change or the next message
                 text = str(error)
                 if text != self.last_rebuild_error:  # the same error again is not said again
                     self.say(f"Couldn't rebuild the agents ({error}); the previous ones stay in use. "
                              "It will be tried again after your next message.")
                 self.last_rebuild_error = text
                 return False
+            except BaseException:  # stopped half-way: still to be done
+                self.agent_manager.changed = True
+                raise
             self.chats.agent = self.agent
-            self.agent_manager.changed = False
             self.rebuild_failed = False
             self.last_rebuild_error = None
             return True
@@ -123,8 +127,8 @@ def newest_worker_factory(runtime):
     return runtime.make_worker
 
 
-def skill_manager(resources: Resources, user: str) -> SkillManager:
-    manager = SkillManager(resources.skill_store, user, resources.settings.paths.workspace)
+def skill_manager(resources: Resources, user: str, say=None) -> SkillManager:
+    manager = SkillManager(resources.skill_store, user, resources.settings.paths.workspace, say)
     manager.sync_folder()  # the database is the source of truth
     return manager
 
@@ -226,7 +230,7 @@ def build_runtime(resources: Resources, user: str, notify=None, chat: str = "def
     settings, saver, setup = resources.settings, resources.checkpointer, resources.sandbox
     scope = ChatScope(user, chat)
     backend = user_backend(setup, user, scope)
-    skills = skill_manager(resources, user)
+    skills = skill_manager(resources, user, say)
     my_agents = agent_manager(resources, user)
     guardrails = Guardrails()
     attachments = attachments_service(resources, user, scope)
@@ -278,6 +282,7 @@ def build_runtime(resources: Resources, user: str, notify=None, chat: str = "def
     for warning in agents.warnings:
         say(f"Agents: {warning}")
 
+    skills.needs_approval = my_agents.needs_approval = True  # the preview below records approvals
     def preview(name, args):
         return skills.plan(name, args) or my_agents.plan(name, args) or guardrails.preview(name, args)
 

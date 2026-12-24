@@ -208,8 +208,8 @@ class VersionedStore:
             self.db.execute(
                 self._sql("INSERT INTO {versions} (skill_id, version, action, files, created_at) "
                           "VALUES (?,?,?,?,?)"), (skill_id, version, action, json.dumps(files), now))
-        except BaseException:
+            self.db.commit()
+        except BaseException:  # a failed commit too: it would leave the transaction open
             self.db.rollback()
             raise
-        self.db.commit()
         return version

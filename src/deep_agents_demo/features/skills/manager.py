@@ -7,12 +7,13 @@ version goes to ``VersionedStore``. The user's current skills are written to
 """
 import json
 import shutil
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from deep_agents_demo.core.feature import Feature
 from deep_agents_demo.core.items import MARKETPLACE, USER, ItemChange, ItemManager
 from deep_agents_demo.features.skills.format import (
     declared_tools,
+    path_problems,
     read_skill_folder,
     render_skill_md,
     split_skill_md,
@@ -34,6 +35,77 @@ class SkillChange(ItemChange):
         return declared_tools(self.after if self.after is not None else self.before or {})
 
 
+def _holds(folder: Path, files: dict) -> bool:
+    """Whether ``folder`` already holds exactly these files."""
+    try:
+        found = {p.relative_to(folder).as_posix(): p for p in folder.rglob("*") if p.is_file()}
+        wanted = {PurePosixPath(path).as_posix(): text for path, text in files.items()}
+        return found.keys() == wanted.keys() and all(
+            found[path].read_bytes() == text.encode("utf-8") for path, text in wanted.items())
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def _replace(target: Path, files: dict, staging: Path) -> None:
+    """Build the skill in ``staging``, then swap it for ``target``. Any failure leaves the old
+    ``target`` as it was (Windows won't rename a folder while a file in it is open)."""
+    new, old = staging / f"{target.name}.new", staging / f"{target.name}.old"
+    for path, text in files.items():
+        file = new / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text, encoding="utf-8", newline="\n")
+    had_one = target.exists()
+    if had_one:
+        target.rename(old)
+    try:
+        new.rename(target)
+    except OSError:
+        if had_one:
+            old.rename(target)
+        raise
+
+
+def _mirror(folder: Path, skills: list) -> list[str]:
+    """Make ``folder`` hold these skills, one folder each; returns what couldn't be done."""
+    problems = []
+    staging = folder.parent / f".{folder.name}.sync"  # a user folder never starts with a dot
+    shutil.rmtree(staging, ignore_errors=True)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        staging.mkdir(exist_ok=True)
+        for skill in skills:
+            bad = path_problems(skill.name, skill.files)
+            try:  # Deep Agents reads it, and some bad YAML crashes its loader
+                split_skill_md(str(skill.files.get("SKILL.md", "")))
+            except ValueError as error:
+                bad.append(f"SKILL.md has {error}")
+            if bad:
+                problems.append(f"Skill {skill.name!r} was not written to disk: {bad[0]}")
+                continue
+            try:
+                if not _holds(folder / skill.name, skill.files):
+                    _replace(folder / skill.name, skill.files, staging)
+            except (OSError, ValueError, TypeError) as error:
+                problems.append(f"Skill {skill.name!r} couldn't be written to disk ({error}); it is "
+                                "tried again at the next skill change or start.")
+        kept = {skill.name for skill in skills}
+        for entry in folder.iterdir():
+            if entry.name in kept:
+                continue
+            try:
+                if entry.is_dir():
+                    entry.rename(staging / f"{entry.name}.gone")  # all of it or nothing
+                else:
+                    entry.unlink()
+            except OSError as error:
+                problems.append(f"Skill {entry.name!r} couldn't be removed from disk ({error}); it is "
+                                "tried again at the next skill change or start.")
+    except OSError as error:
+        problems.append(f"The skills folder {folder} couldn't be updated ({error}).")
+    shutil.rmtree(staging, ignore_errors=True)
+    return problems
+
+
 class SkillManager(ItemManager):
     """One user's skills: their own (scope "user"), the marketplace catalogue they can
     publish to and install from, and the folders Deep Agents loads skills from.
@@ -48,8 +120,10 @@ class SkillManager(ItemManager):
     main_file = "SKILL.md"
     browse_tool = "browse_marketplace"
 
-    def __init__(self, store: VersionedStore, owner: str, workspace: Path):
+    def __init__(self, store: VersionedStore, owner: str, workspace: Path, say=None):
         super().__init__(store, owner)
+        self.say = say  # a UI's notice line, for skills that couldn't be written
+        self.sync_problems: list[str] = []  # from the last sync
         folder = user_folder(owner)
         self.folder_rel = f"user-skills/{folder}/"
         self.installed_rel = f"installed-skills/{folder}/"
@@ -65,6 +139,9 @@ class SkillManager(ItemManager):
 
     def after_apply(self) -> None:
         self.sync_folder()
+
+    def note(self, change) -> str:
+        return " ".join([super().note(change), *(f"Warning: {p}" for p in self.sync_problems)])
 
     # planning (no side effects) -------------------------------------------------
     def plan_create(self, name, description, instructions, files=None, scope=USER, tools=None):
@@ -83,7 +160,11 @@ class SkillManager(ItemManager):
                                                        f"create_{self.noun}"], scope)
         after = dict(current.files)
         if description is not None or instructions is not None or tools is not None:
-            front, body = split_skill_md(after["SKILL.md"])
+            try:
+                front, body = split_skill_md(after["SKILL.md"])
+            except ValueError as error:
+                return self._change("update", name, None,
+                                    [f"the saved SKILL.md has {error}; replace it with files"], scope)
             extra = {k: v for k, v in front.items() if k not in ("name", "description")}
             if tools is not None:  # [] removes the declaration
                 extra.pop("allowed-tools", None)
@@ -102,9 +183,10 @@ class SkillManager(ItemManager):
     def plan_import(self, path, scope=USER):
         try:
             files = read_skill_folder(Path(path))
+            front = split_skill_md(files["SKILL.md"])[0]
         except ValueError as error:
             return SkillChange("import", str(path), self.owner, scope, errors=[str(error)])
-        name = str(split_skill_md(files["SKILL.md"])[0].get("name", "")).strip()
+        name = str(front.get("name", "")).strip()
         if not name:
             return SkillChange("import", str(path), self.owner, scope,
                                errors=["SKILL.md needs a 'name' in its frontmatter"])
@@ -113,29 +195,24 @@ class SkillManager(ItemManager):
 
     # folders ----------------------------------------------------------------------
     def sync_folder(self):
-        """Rewrite the user's skill folders from the database (the source of truth)."""
+        """Update the user's skill folders from the database (the source of truth). A skill
+        that can't be written is reported, once, and the others are written all the same."""
         with self.lock:
-            self._sync_folder()
+            problems = self._sync_folder()
+            for problem in problems:
+                if self.say is not None and problem not in self.sync_problems:
+                    self.say(f"Warning: {problem}")
+            self.sync_problems = problems
 
     def _sync_folder(self):
         installed = [self._live(name, MARKETPLACE) for name in self.store.installed(self.owner)]
-        for folder, skills in ((self.folder, self.store.list_current(USER, self.owner)),
-                               (self.installed_folder, [s for s in installed if s])):
-            if folder.exists():
-                shutil.rmtree(folder)
-            folder.mkdir(parents=True)
-            for skill in skills:
-                for path, text in skill.files.items():
-                    target = folder / skill.name / path
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_text(text, encoding="utf-8", newline="\n")
+        return [*_mirror(self.folder, self.store.list_current(USER, self.owner)),
+                *_mirror(self.installed_folder, [s for s in installed if s])]
 
     # the agent's tools ----------------------------------------------------------------
     def tools(self):
         def done(plan, *args, **kwargs):
-            # Plan and apply under one lock, so parallel calls see each other's results.
-            with self.lock:
-                return json.dumps(self._apply(plan(*args, **kwargs)), default=str)
+            return json.dumps(self.perform(plan, *args, **kwargs), default=str)
 
         def create_skill(name: str, description: str, instructions: str,
                          files: dict[str, str] | None = None, scope: str = "user",

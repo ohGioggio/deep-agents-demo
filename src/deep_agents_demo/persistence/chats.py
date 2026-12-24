@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
+from deep_agents_demo.persistence.files import unportable_path
+
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
 
 
@@ -22,6 +24,12 @@ def thread_id(user: str, name: str) -> str:
 
 def valid_name(name: str) -> bool:
     return bool(NAME_RE.fullmatch(name or ""))
+
+
+def valid_new_name(name: str) -> bool:
+    """A name a chat may be given: also one that can be a folder everywhere (``nul`` can't on
+    Windows). A chat that already has such a name can still be opened, renamed and deleted."""
+    return valid_name(name) and unportable_path(name) is None
 
 
 def new_name(now=None) -> str:
@@ -55,8 +63,9 @@ class ChatInfo:
     last: str
 
 
-# Agent runs of a chat's plans, rooms and swarms live on threads named "<chat thread><marker>...".
-ORCHESTRATION_THREADS = (":plan:", ":room:", ":swarm:")
+# Agent runs of a chat's plans, rooms, swarms and delegated tasks (core.delegation) live on threads
+# named "<chat thread><marker>...".
+ORCHESTRATION_THREADS = (":plan:", ":room:", ":swarm:", ":task:")
 
 
 class ChatStore(Protocol):
@@ -190,6 +199,8 @@ class Chats:
             raise ValueError(f"No chat named {old!r}.")
         if not valid_name(new):
             raise ValueError(f"Invalid chat name {new!r}: use letters, digits, '.', '_' or '-'.")
+        if not valid_new_name(new):
+            raise ValueError(f"Invalid chat name {new!r}: {unportable_path(new)}.")
         # Only a checkpoint blocks here: a store that already holds something under the new name
         # refuses by itself (files, attachments, pipeline runs), and a rename that put a chat back
         # after a failed undo must not trip over the leftovers the failure left under the old name.
@@ -241,21 +252,27 @@ class Chats:
         source, target = thread_id(self.user, old), thread_id(self.user, new)
         moved: list[str] = []
         with self.saver.cursor(transaction=True) as cur:
-            ids: set[str] = set()
-            for table in ("checkpoints", "writes"):
-                cur.execute(f"SELECT DISTINCT thread_id FROM {table} WHERE thread_id = ?", (source,))
-                ids |= {row[0] for row in cur.fetchall()}
-                # Its sub-threads (plans, rooms, swarms, the stores' own) move with it.
-                for marker in markers:
-                    prefix = f"{source}{marker}"
-                    cur.execute(f"SELECT DISTINCT thread_id FROM {table} WHERE substr(thread_id, 1, ?) = ?",
-                                (len(prefix), prefix))
-                    ids |= {row[0] for row in cur.fetchall()}
-            if only is not None:
-                ids &= set(only)
-            for old_id in sorted(ids):
-                new_id = target + old_id[len(source):]
+            # The cursor commits even when its block raises, so end the transaction here.
+            try:
+                ids: set[str] = set()
                 for table in ("checkpoints", "writes"):
-                    cur.execute(f"UPDATE {table} SET thread_id = ? WHERE thread_id = ?", (new_id, old_id))
-                moved.append(new_id)
+                    cur.execute(f"SELECT DISTINCT thread_id FROM {table} WHERE thread_id = ?", (source,))
+                    ids |= {row[0] for row in cur.fetchall()}
+                    # Its sub-threads (plans, rooms, swarms, the stores' own) move with it.
+                    for marker in markers:
+                        prefix = f"{source}{marker}"
+                        cur.execute(f"SELECT DISTINCT thread_id FROM {table} WHERE substr(thread_id, 1, ?) = ?",
+                                    (len(prefix), prefix))
+                        ids |= {row[0] for row in cur.fetchall()}
+                if only is not None:
+                    ids &= set(only)
+                for old_id in sorted(ids):
+                    new_id = target + old_id[len(source):]
+                    for table in ("checkpoints", "writes"):
+                        cur.execute(f"UPDATE {table} SET thread_id = ? WHERE thread_id = ?", (new_id, old_id))
+                    moved.append(new_id)
+                self.saver.conn.commit()
+            except BaseException:
+                self.saver.conn.rollback()
+                raise
         return moved

@@ -31,21 +31,33 @@ NEW_AGENT_POLL = 0.1
 
 def _creating_calls(state, name: str) -> list[str]:
     """The ids of the reply's sibling calls that make an agent called ``name``: create_agent (not
-    into the marketplace, which is not usable until installed), install_agent with that name, or an
-    import_agent whose file is named ``name``. The reply is the last AIMessage; a missing or empty
+    into the marketplace, which is not usable until installed), install_agent or restore_agent with
+    that name, or an import_agent whose file is named ``name``. The reply is the last AIMessage; a missing or empty
     state has no sibling."""
-    messages = state.get("messages") if isinstance(state, dict) else getattr(state, "messages", None)
-    last = next((m for m in reversed(messages or ()) if isinstance(m, AIMessage)), None)
     found = []
-    for call in getattr(last, "tool_calls", None) or ():
+    for call in _own_scope_calls(state):
         tool, args = call.get("name"), call.get("args") or {}
-        if args.get("scope") == "marketplace":
-            continue
         path = args.get("path")
-        if ((tool in ("create_agent", "install_agent") and args.get("name") == name)
+        if ((tool in ("create_agent", "install_agent", "restore_agent") and args.get("name") == name)
                 or (tool == "import_agent" and isinstance(path, str) and Path(path).stem == name)):
             found.append(call.get("id") or "")
     return found
+
+
+def _own_scope_calls(state) -> list:
+    """The last reply's tool calls, leaving out those into the marketplace."""
+    messages = state.get("messages") if isinstance(state, dict) else getattr(state, "messages", None)
+    last = next((m for m in reversed(messages or ()) if isinstance(m, AIMessage)), None)
+    return [call for call in getattr(last, "tool_calls", None) or ()
+            if (call.get("args") or {}).get("scope") != "marketplace"]
+
+
+def _open_imports(state) -> list[str]:
+    """The unanswered import_agent calls: the file's name need not be the agent's, so any of
+    them may make the agent a task asks for."""
+    answered = _answered_ids(state)
+    return [call.get("id") or "" for call in _own_scope_calls(state)
+            if call.get("name") == "import_agent" and (call.get("id") or "") not in answered]
 
 
 def _answered_ids(state) -> set[str]:
@@ -103,7 +115,7 @@ def _task_text(call) -> str:
     return str((call.get("args") or {}).get("description", ""))
 
 
-# Tool call id -> the parent's answers already applied to that call, in order. LangGraph gives
+# Delegated thread id -> the parent's answers already applied to that call, in order. LangGraph gives
 # a re-run of the tool node its earlier answers by position, so the answers are replayed first
 # (one interrupt() each), then the current pause is raised. Kept in memory only. After a process
 # restart the entry is gone while the delegated run is still paused on its checkpoint, so the
@@ -166,9 +178,10 @@ class NewAgentDelegation(AgentMiddleware):
         return make if make is not None and name in getattr(make, "names", ()) else None
 
     def _first_look(self, request):
-        """None when ``task`` runs the call. Else (name, make, creating): make is the newest factory
-        when it knows the agent now, or None when the agent is still to be created in this reply
-        (``creating``: the ids of the calls that make it)."""
+        """None when ``task`` runs the call. Else (name, make, creating, maybe): make is the newest
+        factory when it knows the agent now, or None when the agent is still to be created in this
+        reply (``creating``: the ids of the calls that make it). ``maybe``: they are imports of
+        other file names, which may or may not turn out to make it."""
         name = self._delegated_name(request)
         if name is None:
             return None
@@ -176,8 +189,9 @@ class NewAgentDelegation(AgentMiddleware):
         state = getattr(request, "state", None)
         creating = [] if make is not None else _open_creating(state, name)
         if make is None and not creating and not _creating_calls(state, name):
-            return None
-        return name, make, creating  # no open call and no agent: every create was answered (rejected)
+            imports = _open_imports(state) if self.settled is not None else []
+            return (name, None, imports, True) if imports else None
+        return name, make, creating, False  # no open call and no agent: every create was answered (rejected)
 
     def _all_settled(self, creating) -> bool:
         return self.settled is not None and all(self.settled(call_id) is not None for call_id in creating)
@@ -200,28 +214,28 @@ class NewAgentDelegation(AgentMiddleware):
         first = self._first_look(request)
         if first is None:
             return None
-        name, make, creating = first
+        name, make, creating, maybe = first
         deadline = time.monotonic() + NEW_AGENT_WAIT
         while make is None and creating:
             done, make = self._poll(name, creating, deadline)
             if done:
                 break
             time.sleep(NEW_AGENT_POLL)
-        return (make, name)
+        return None if make is None and maybe else (make, name)
 
     async def _atarget(self, request):
         """The async twin of _target: waits with asyncio.sleep, so the event loop keeps running."""
         first = self._first_look(request)
         if first is None:
             return None
-        name, make, creating = first
+        name, make, creating, maybe = first
         deadline = time.monotonic() + NEW_AGENT_WAIT
         while make is None and creating:
             done, make = self._poll(name, creating, deadline)
             if done:
                 break
             await asyncio.sleep(NEW_AGENT_POLL)
-        return (make, name)
+        return None if make is None and maybe else (make, name)
 
     def _unready(self, request, name: str) -> str:
         """The error text for a wait that ended without the agent: every create was rejected, the create
@@ -237,8 +251,18 @@ class NewAgentDelegation(AgentMiddleware):
         return _create_failed(name)
 
     @staticmethod
-    def _config(call) -> dict:
-        return {"configurable": {"thread_id": f"task-{call.get('id') or ''}"}}
+    def _config(request) -> dict:
+        """The delegated run's thread, under the chat's own: "<parent thread>:task:<message id>:<call
+        id>". Providers repeat call ids, so the id of the message that made the call is part of it;
+        both are checkpointed, so a resumed call finds the same thread."""
+        call_id = request.tool_call.get("id") or ""
+        config = getattr(getattr(request, "runtime", None), "config", None) or {}
+        parent = (config.get("configurable") or {}).get("thread_id", "")
+        state = getattr(request, "state", None)
+        messages = state.get("messages") if isinstance(state, dict) else getattr(state, "messages", None)
+        made_by = next((m.id for m in reversed(messages or ()) if isinstance(m, AIMessage)
+                        and any(c.get("id") == call_id for c in m.tool_calls)), "")
+        return {"configurable": {"thread_id": f"{parent}:task:{made_by}:{call_id}"}}
 
     @staticmethod
     def _message(request, text: str, status: str = "success") -> ToolMessage:
@@ -257,7 +281,7 @@ class NewAgentDelegation(AgentMiddleware):
     def _take(self, request, name, started: bool):
         """Take the call's entry before it runs. A call that already has a started run but no
         entry (a restart) gets the refusal instead; otherwise None and the call may run."""
-        key = request.tool_call.get("id") or ""
+        key = self._config(request)["configurable"]["thread_id"]
         if key in _APPLIED:
             return None
         if started:
@@ -267,15 +291,17 @@ class NewAgentDelegation(AgentMiddleware):
 
     def _claim(self, agent, request, name):
         """The sync path's entry (the sync saver's state)."""
-        if (request.tool_call.get("id") or "") in _APPLIED:
+        config = self._config(request)
+        if config["configurable"]["thread_id"] in _APPLIED:
             return None
-        return self._take(request, name, bool(agent.get_state(self._config(request.tool_call)).values.get("messages")))
+        return self._take(request, name, bool(agent.get_state(config).values.get("messages")))
 
     async def _aclaim(self, agent, request, name):
         """The async path's entry: an async-only saver (AsyncSqliteSaver) reads state only async."""
-        if (request.tool_call.get("id") or "") in _APPLIED:
+        config = self._config(request)
+        if config["configurable"]["thread_id"] in _APPLIED:
             return None
-        state = await agent.aget_state(self._config(request.tool_call))
+        state = await agent.aget_state(config)
         return self._take(request, name, bool(state.values.get("messages")))
 
     def wrap_tool_call(self, request, handler):
@@ -292,16 +318,16 @@ class NewAgentDelegation(AgentMiddleware):
         refusal = self._claim(agent, request, name)
         if refusal is not None:
             return refusal
-        key, kept = request.tool_call.get("id") or "", False
+        call, config, kept = request.tool_call, self._config(request), False
+        key = config["configurable"]["thread_id"]
         try:
-            call, config = request.tool_call, self._config(request.tool_call)
             applied = _APPLIED[key]
             for _ in applied:  # a re-run: the answers already applied, replayed by position
                 interrupt(None)
             if not agent.get_state(config).values.get("messages"):
                 agent.invoke(_start(_task_text(call)), config)
             while pending := _pending(agent.get_state(config)):
-                response = interrupt(_merged(pending, key))  # the parent asks the user, once per pause
+                response = interrupt(_merged(pending, call.get("id") or ""))  # the parent asks, once per pause
                 applied.append(response)
                 agent.invoke(Command(resume=_split(pending, response)), config)
             return self._message(request, _answer(agent.get_state(config).values["messages"]))
@@ -326,16 +352,16 @@ class NewAgentDelegation(AgentMiddleware):
         refusal = await self._aclaim(agent, request, name)
         if refusal is not None:
             return refusal
-        key, kept = request.tool_call.get("id") or "", False
+        call, config, kept = request.tool_call, self._config(request), False
+        key = config["configurable"]["thread_id"]
         try:
-            call, config = request.tool_call, self._config(request.tool_call)
             applied = _APPLIED[key]
             for _ in applied:  # a re-run: the answers already applied, replayed by position
                 interrupt(None)
             if not (await agent.aget_state(config)).values.get("messages"):
                 await agent.ainvoke(_start(_task_text(call)), config)
             while pending := _pending(await agent.aget_state(config)):
-                response = interrupt(_merged(pending, key))  # the parent asks the user, once per pause
+                response = interrupt(_merged(pending, call.get("id") or ""))  # the parent asks, once per pause
                 applied.append(response)
                 await agent.ainvoke(Command(resume=_split(pending, response)), config)
             return self._message(request, _answer((await agent.aget_state(config)).values["messages"]))

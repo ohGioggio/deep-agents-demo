@@ -76,7 +76,7 @@ class AgentManager(ItemManager):
         self.changed = False  # set after an approved change; the runtime rebuilds and clears it
         self.registry = None  # the AgentRegistry in use, for list_agents (set by the runtime)
         self.refresh = None  # () -> rebuilds the agents if a change is waiting (set by the runtime)
-        # Tool call id -> whether that create, install or import saved its change (False: refused or
+        # Tool call id -> whether that create, install, import or restore saved its change (False: refused or
         # raised), written when the call ends. A ``task`` in the same reply that waits for the agent
         # reads it (core.delegation) to stop waiting once the creating call has settled.
         self.settled: dict[str, bool] = {}
@@ -199,16 +199,13 @@ class AgentManager(ItemManager):
     # the agent's tools ----------------------------------------------------------------
     def tools(self):
         def done(plan, *args, runtime=None, **kwargs):
-            # Plan and apply under one lock, so parallel calls see each other's results. The call's
-            # outcome (saved, refused, or raised) is recorded for a task waiting on it.
+            # The call's outcome (saved, refused, or raised) is recorded for a task waiting on it.
             call_id = getattr(runtime, "tool_call_id", None)
             saved = False
             try:
-                with self.lock:
-                    change = plan(*args, **kwargs)
-                    result = self._apply(change)
-                    saved = bool(result["saved"])
-                    return json.dumps(result, default=str)
+                result = self.perform(plan, *args, **kwargs)
+                saved = bool(result["saved"])
+                return json.dumps(result, default=str)
             finally:
                 if call_id:
                     with self.lock:
@@ -240,9 +237,10 @@ class AgentManager(ItemManager):
             user's machine (only when asked). Needs approval."""
             return done(self.plan_import, path, scope, runtime=runtime)
 
-        def restore_agent(name: str, version: int, scope: str = "user") -> str:
+        def restore_agent(name: str, version: int, scope: str = "user",
+                          runtime: ToolRuntime = None) -> str:
             """Restore an earlier version of a subagent (see agent_history). Needs approval."""
-            return done(self.plan_restore, name, version, scope)
+            return done(self.plan_restore, name, version, scope, runtime=runtime)
 
         def publish_agent(name: str) -> str:
             """Publish one of the user's agents to the marketplace (only when asked). Needs approval."""
@@ -259,8 +257,8 @@ class AgentManager(ItemManager):
 
         def list_agents() -> str:
             """Every subagent you can hand work to: built-in, folders, installed, the user's own."""
-            if self.changed and self.refresh is not None:
-                self.refresh()  # an agent approved in this message is listed at once
+            if self.refresh is not None:
+                self.refresh()  # lists an agent approved in this message; waits for a running rebuild
             if self.registry is None:
                 return json.dumps(self.overview())
             # The registry lists what loaded; the notes say what didn't (e.g. an installed

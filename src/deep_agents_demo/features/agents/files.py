@@ -19,6 +19,7 @@ import re
 
 import yaml
 
+from deep_agents_demo.core.items import load_yaml
 from deep_agents_demo.models.agents import AgentDefinition
 
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -84,8 +85,8 @@ def split_agent_md(text: str) -> tuple[dict, str]:
     text = normalise_agent_text(text)
     match = _FRONTMATTER.match(text)
     try:
-        front = yaml.safe_load(match.group(1)) if match else None
-    except yaml.YAMLError:
+        front = load_yaml(match.group(1)) if match else None
+    except ValueError:
         front = None
     if not isinstance(front, dict):
         return {}, text
@@ -99,9 +100,9 @@ def parse_agent_md(text: str, source: str, known_tools) -> tuple[AgentDefinition
     if not match:
         return None, [f"{source}: skipped: no YAML frontmatter between --- lines"]
     try:
-        front = yaml.safe_load(match.group(1))
-    except yaml.YAMLError as error:
-        return None, [f"{source}: skipped: invalid YAML frontmatter ({str(error).splitlines()[0]})"]
+        front = load_yaml(match.group(1))
+    except ValueError as error:
+        return None, [f"{source}: skipped: invalid YAML frontmatter ({error})"]
     if not isinstance(front, dict):
         return None, [f"{source}: skipped: the frontmatter is not a mapping"]
     name, description = front.get("name"), front.get("description")

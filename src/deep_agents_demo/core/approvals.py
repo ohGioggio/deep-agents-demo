@@ -3,7 +3,8 @@
 Tools listed in a feature's ``approvals`` are paused by LangChain's
 HumanInTheLoopMiddleware. Each pause arrives as a request with one entry per tool
 call; ``Approvals.decide`` returns one decision per entry: approve, or reject with a
-message the agent reads.
+message the agent reads. An approved change is told so (``approved()``), and saves
+only what was shown.
 
 A ``preview(tool_name, args)`` callable can describe a call before it runs (skill
 and agent changes, risky actions do). A call whose preview has errors is rejected
@@ -12,17 +13,18 @@ call is rejected. Otherwise the ``Interaction`` gets an ``ApprovalRequest``.
 """
 import json
 
+from deep_agents_demo.core.items import collapsed, one_line
 from deep_agents_demo.core.ports import Interaction
 from deep_agents_demo.models.approvals import NO_HUMAN, ApprovalRequest
 
 
 def generic_request(action: dict) -> ApprovalRequest:
     """A call nothing previews: its name and arguments."""
-    args = json.dumps(action.get("args", {}), ensure_ascii=False)
+    args = collapsed(json.dumps(action.get("args", {}), ensure_ascii=False))  # before the cut
     shown = json.dumps(action.get("args", {}), indent=2, ensure_ascii=False)
     return ApprovalRequest(title=action["name"], diff=shown, full=shown,
-                           summary=f"Approval needed: {action['name']}({args[:300]}"
-                                   f"{'...' if len(args) > 300 else ''})")
+                           summary=one_line(f"Approval needed: {action['name']}({args[:300]}"
+                                            f"{'...' if len(args) > 300 else ''})"))
 
 
 class Approvals:
@@ -42,4 +44,8 @@ class Approvals:
         if not self.interactive:
             return {"type": "reject", "message": NO_HUMAN}
         request = change.as_request() if change is not None else generic_request(action)
-        return self.interaction.decide(request).to_resume()
+        decision = self.interaction.decide(request)
+        record = getattr(change, "approved", None)
+        if decision.approved and record is not None:
+            record()
+        return decision.to_resume()
