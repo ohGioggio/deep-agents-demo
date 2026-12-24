@@ -16,6 +16,8 @@ from dataclasses import dataclass
 
 from langchain_core.tools import BaseTool
 
+from deep_agents_demo.core.shell import Program, git_command, programs
+
 # Deep Agents' own tools: name -> (group, description).
 BUILTIN = {
     "ls": ("files", "List the files in a folder"),
@@ -106,18 +108,31 @@ class ToolRegistry:
 # refuses them too, so the agent can't do through the shell what was turned off.
 SHELL_EQUIVALENTS = {
     "delete": (r"(?:^|[\s;&|(`])(?:sudo\s+)?(?:rm|rmdir|unlink|shred)(?=\s|$)",
-               r"\bfind\b.*\s-(?:delete\b|exec\s+rm\b)",
+               r"(?m)^(?:(?!\bfind\b).)*+\bfind\b.*\s-(?:delete\b|exec\s+rm\b)",
                r"\bgit\s+(?:rm|clean)\b", r"\b(?:os\.(?:remove|unlink|rmdir)|shutil\.rmtree)\b",
-               r"\.unlink\(", r"\bmv\b.*\s/dev/null\b"),
+               r"\.unlink\(", r"(?m)^(?:(?!\bmv\b).)*+\bmv\b.*\s/dev/null\b"),
 }
 _SHELL_EQUIVALENTS = {tool: [re.compile(p) for p in patterns]
                       for tool, patterns in SHELL_EQUIVALENTS.items()}
 
 
+def _deletes(program: Program) -> bool:
+    name, args = program.name, program.args
+    return (name in ("rm", "rmdir", "unlink", "shred")
+            or name == "find" and "-delete" in args
+            or name == "git" and git_command(args)[0] in ("rm", "clean")
+            or name == "mv" and "/dev/null" in args)
+
+
+# The same, asked of each program the command starts, so "/bin/rm" and "\rm" count too.
+_PROGRAM_EQUIVALENTS = {"delete": _deletes}
+
+
 def shell_block(command: str, disabled) -> str | None:
     """The disabled tool a shell command stands in for, or None."""
     for tool in sorted(set(disabled) & set(_SHELL_EQUIVALENTS)):
-        if any(pattern.search(command or "") for pattern in _SHELL_EQUIVALENTS[tool]):
+        if (any(pattern.search(command or "") for pattern in _SHELL_EQUIVALENTS[tool])
+                or any(_PROGRAM_EQUIVALENTS[tool](program) for program in programs(command))):
             return tool
     return None
 

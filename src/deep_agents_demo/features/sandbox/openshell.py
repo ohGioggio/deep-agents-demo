@@ -35,6 +35,8 @@ from deep_agents_demo.features.sandbox.scope import ChatScope
 IS_DIRECTORY_EXIT = 3
 UPLOAD_CHUNK = 2 * 1024 * 1024  # bytes per gRPC message when uploading a file
 USER_MARKER = ".chat-folders"  # in each user's folder: "this is a chat-folders user folder"
+# Gateway errors after which the connection is dropped, so the next call makes a new one.
+LOST_CODES = (grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.FAILED_PRECONDITION)
 
 
 class IsolationUnavailable(Exception):
@@ -53,13 +55,14 @@ class OpenShellBackend(BaseSandbox):
         self._isolation = isolation
         self._made: set[str] = set()
         self._abi: int | None = None
+        self.lost = threading.Event()  # the gateway or sandbox became unavailable
 
     def with_scope(self, scope: ChatScope) -> "OpenShellBackend":
         """The same sandbox connection working for another ``ChatScope`` (one per user's runtime).
         The folders made so far are shared, so forgetting one forgets it for every scope."""
         other = OpenShellBackend(self._session, workdir=self._workdir, default_timeout=self._default_timeout,
                                  scope=scope, isolation=self._isolation)
-        other._made, other._abi = self._made, self._abi
+        other._made, other._abi, other.lost = self._made, self._abi, self.lost
         return other
 
     def forget_folder(self, folder: str) -> None:
@@ -88,18 +91,30 @@ class OpenShellBackend(BaseSandbox):
 
     def maintenance(self, command, *, timeout=None):
         """Run a command unjailed (for the app's own housekeeping, never the agent's tools)."""
-        return self._session.exec(
+        return self._session_exec(
             ["bash", "-c", command], workdir=self._workdir, no_login_shell=True,
             timeout_seconds=timeout if timeout is not None else self._default_timeout,
         )
 
+    def _session_exec(self, argv, **kwargs):
+        """Every call to the gateway: one that finds it unavailable marks the connection lost.
+        The failed command is not run again, as it may have run."""
+        try:
+            return self._session.exec(argv, **kwargs)
+        except grpc.RpcError as error:
+            code = getattr(error, "code", None)
+            if callable(code) and code() in LOST_CODES:
+                self.lost.set()
+            raise
+
     def landlock_ok(self) -> bool:
-        """Whether the sandbox kernel has Landlock. Only a successful probe is cached."""
+        """Whether the sandbox kernel has Landlock. Only a successful probe is cached.
+        A probe that could not run (a gateway error) raises: it says nothing about Landlock."""
         if self._abi is None:
             try:
                 result = self.maintenance(probe_command())
                 abi = int(result.stdout.strip().splitlines()[-1]) if result.exit_code == 0 else 0
-            except (ValueError, IndexError, grpc.RpcError):
+            except (ValueError, IndexError):
                 abi = 0
             if abi >= 1:
                 self._abi = abi
@@ -133,7 +148,7 @@ class OpenShellBackend(BaseSandbox):
             self.ensure_folder()
             command = jail_command(command, folder)
         # Jailed commands start in "/" and the jail moves into the folder once restricted.
-        return self._session.exec(
+        return self._session_exec(
             ["bash", "-c", command], workdir="/" if self._isolation == "chat" else folder, stdin=stdin,
             no_login_shell=True, timeout_seconds=timeout if timeout is not None else self._default_timeout,
         )
@@ -195,23 +210,42 @@ class OpenShellBackend(BaseSandbox):
             pass
         return error
 
+    def file_size(self, path: str) -> int | None:
+        """The size of a sandbox file in bytes, or None when it can't be told (the download says why)."""
+        try:
+            result = self._exec(f"stat -L -c %s -- {shlex.quote(path)}")
+            return int(result.stdout.strip()) if result.exit_code == 0 else None
+        except Exception:
+            return None
+
     def download_files(self, paths: list[str]) -> list[FileDownloadResponse]:
         responses = []
         for path in paths:
-            quoted = shlex.quote(path)
-            command = f"if [ -d {quoted} ]; then exit {IS_DIRECTORY_EXIT}; fi; base64 -- {quoted}"
-            try:
-                result = self._exec(command)
-            except Exception:
-                responses.append(FileDownloadResponse(path=path, content=None, error="file_not_found"))
-                continue
-            if result.exit_code == 0:
-                responses.append(FileDownloadResponse(
-                    path=path, content=base64.b64decode(result.stdout), error=None))
-            else:
-                error = "is_directory" if result.exit_code == IS_DIRECTORY_EXIT else "file_not_found"
-                responses.append(FileDownloadResponse(path=path, content=None, error=error))
+            content, error = self._download(path)
+            responses.append(FileDownloadResponse(path=path, content=content, error=error))
         return responses
+
+    def _download(self, path: str) -> tuple[bytes | None, str | None]:
+        """(content, None) or (None, why). ``file_not_found`` only when the command ran and
+        found no file: anything else would send the agent to write it again."""
+        quoted = shlex.quote(path)
+        command = f"if [ -d {quoted} ]; then exit {IS_DIRECTORY_EXIT}; fi; base64 -- {quoted}"
+        try:
+            result = self._exec(command)
+            if result.exit_code == 0:
+                return base64.b64decode(result.stdout), None
+        except IsolationUnavailable as error:
+            return None, str(error)
+        except Exception as error:
+            return None, f"OpenShell error: {error}"
+        if result.exit_code == IS_DIRECTORY_EXIT:
+            return None, "is_directory"
+        said = (result.stderr or "").strip()
+        if "No such file" in said or "Not a directory" in said:
+            return None, "file_not_found"
+        if "Permission denied" in said:
+            return None, "permission_denied"
+        return None, f"the sandbox could not read it ({said[-200:] or f'exit code {result.exit_code}'})"
 
 
 # Restarting a sandbox stuck in Error is tried once per process for each (workspace, name). The lock

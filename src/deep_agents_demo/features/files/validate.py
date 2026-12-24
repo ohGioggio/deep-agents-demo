@@ -57,14 +57,33 @@ _PDF_TOKEN = re.compile(rb"%[^\r\n]*|<<|>>|<[^<>]*>|/[^\x00\t\n\f\r /<>\[\]()%{}
 _PDF_STRING_PART = re.compile(rb"[()\\]")
 # Anywhere in the bytes (readers reach objects through the xref offsets, so one can sit
 # where a front-to-back read sees stream data or nothing): an action type that runs
-# something; an action type written unusually (a comment after /S, or an indirect /S),
-# which no generator does; a /JS script; an /XFA form. Linear: possessive, no nesting.
+# something, or an indirect /S, which no generator writes; a /JS script; an /XFA form.
+# Linear: possessive, no nesting.
 _WS = rb"[\x00\t\n\f\r ]"
 _NAME_END = rb"(?![^\x00\t\n\f\r /<>\[\]()%{}])"
 _REFERENCE = rb"\d++" + _WS + rb"++\d++" + _WS + rb"++R"
 _PDF_ACTION_RAW = re.compile(
-    rb"/S" + _WS + rb"*+(?:/(?:" + b"|".join(sorted(PDF_ACTIONS)) + rb")" + _NAME_END + rb"|%|" + _REFERENCE + rb")"
+    rb"/S" + _WS + rb"*+(?:/(?:" + b"|".join(sorted(PDF_ACTIONS)) + rb")" + _NAME_END + rb"|" + _REFERENCE + rb")"
     rb"|/JS" + _WS + rb"*+(?:[(<]|" + _REFERENCE + rb")|/XFA" + _NAME_END)
+# PDFium (Chrome, Edge) also reads the bytes 0x80 and 0xFF as spaces. The two checks below
+# know it, with sets of their own: they only add refusals. The patterns above, and the token
+# reader, stay with the standard's spaces, as other parts depend on them.
+_LOOSE_WS = rb"[\x00\t\n\f\r \x80\xff]"
+_LOOSE_NAME_END = rb"(?![^\x00\t\n\f\r \x80\xff/<>\[\]()%{}])"
+_LOOSE_REFERENCE = rb"\d++" + _LOOSE_WS + rb"++\d++" + _LOOSE_WS + rb"++R"
+_PDF_ACTION_LOOSE = re.compile(
+    rb"/S" + _LOOSE_WS + rb"*+(?:/(?:" + b"|".join(sorted(PDF_ACTIONS)) + rb")" + _LOOSE_NAME_END + rb"|"
+    + _LOOSE_REFERENCE + rb")"
+    rb"|/JS" + _LOOSE_WS + rb"*+(?:[(<]|" + _LOOSE_REFERENCE + rb")|/XFA" + _LOOSE_NAME_END)
+# A comment after /S, also found anywhere. The random bytes of an image can look like its
+# start ("/S%"), so it counts only when what a reader takes as the value, past every comment
+# and space, is an action's name or an indirect reference (which may hold comments too).
+_PDF_S_COMMENT = re.compile(rb"/(?:S|#53)" + _LOOSE_WS + rb"*+(?=%)")
+_PDF_SKIP = re.compile(rb"(?:" + _LOOSE_WS + rb"++|%[^\r\n]*+)*+")
+_PDF_NAME = re.compile(rb"/[^\x00\t\n\f\r \x80\xff/<>\[\]()%{}]*+")
+_GAP = rb"(?:" + _LOOSE_WS + rb"++|%[^\r\n]*+)++"
+_NUMBER = rb"[+\-.]*+\d[+\-.\d]*+"  # as loose as a lenient reader: "+3", "3."
+_PDF_SPLIT_REFERENCE = re.compile(_NUMBER + _GAP + _NUMBER + rb"(?:" + _GAP + rb")?+R")  # "3 0R" too
 _PDF_ANY_STREAM = re.compile(rb"(?<!end)stream\r?\n")  # "endstream" ends one, it starts none
 _PDF_OBJECT_STREAM = re.compile(rb"/(?:ObjStm|First)" + _NAME_END)  # /N and /First make one
 _PDF_PLAIN_FLATE = re.compile(rb"/Filter" + _WS + rb"*+(?:/FlateDecode" + _NAME_END + rb"|\[" + _WS
@@ -108,7 +127,7 @@ def _check_text(suffix: str, text: str) -> str | None:
 def _check_format(suffix: str, text: str) -> str | None:
     if suffix == ".json":
         try:
-            json.loads(text)
+            json.loads(text.removeprefix("\ufeff"))  # the BOM Windows editors write is allowed
         except ValueError as error:
             return f"it is not valid JSON: {error}"
     elif suffix == ".csv":
@@ -232,6 +251,23 @@ def _check_parts(name: str, archive: zipfile.ZipFile, names: list) -> str | None
 
 def _unescape(raw: bytes) -> bytes:
     return _PDF_ESCAPE.sub(lambda m: bytes([int(m[1], 16)]), raw)
+
+
+def _action_after_comment(data: bytes) -> bytes | None:
+    """The first ``/S``, comment, action value in ``data``, or None."""
+    skipped_to = 0
+    for found in _PDF_S_COMMENT.finditer(data):
+        if found.end() < skipped_to:
+            continue  # inside comments already skipped: it leads to the same value (keeps this linear)
+        at = skipped_to = _PDF_SKIP.match(data, found.end()).end()
+        name = _PDF_NAME.match(data, at)
+        if name:
+            value = name if _unescape(name.group()[1:]) in PDF_ACTIONS else None
+        else:
+            value = _PDF_SPLIT_REFERENCE.match(data, at)
+        if value:
+            return data[found.start():value.end()]
+    return None
 
 
 class _PdfProblem(Exception):
@@ -372,10 +408,14 @@ class _PdfScan:
 
     @staticmethod
     def _match(data) -> None:
-        found = _PDF_ACTION_RAW.search(_unescape(bytes(data)))
-        if found:
+        data = bytes(data)
+        plain = _unescape(data)
+        found = _PDF_ACTION_RAW.search(plain) or _PDF_ACTION_LOOSE.search(plain)
+        # A comment is looked for in the bytes as written too: there "#0A" doesn't end it.
+        action = found.group() if found else _action_after_comment(data) or _action_after_comment(plain)
+        if action:
             raise _PdfProblem(f"contains scripts, launch or remote actions "
-                              f"({found.group()[:40].decode('latin-1')!r}); build the PDF without them")
+                              f"({action[:40].decode('latin-1')!r}); build the PDF without them")
 
 
 def _check_pdf(name: str, data: bytes) -> str | None:
@@ -387,6 +427,12 @@ def _check_pdf(name: str, data: bytes) -> str | None:
     except _PdfProblem as problem:
         return f"{name} {problem}"
     return None
+
+
+def size_limit(name: str) -> int:
+    """The most bytes a file of this name may have, so a larger one needn't be read at all."""
+    kind = PurePosixPath(name).suffix.lower()[1:]
+    return IMAGE_LIMIT if kind in IMAGE_KINDS else BINARY_LIMIT if kind in BINARY_KINDS else TEXT_LIMIT
 
 
 def validate(name: str, data: bytes) -> str | None:
@@ -409,7 +455,7 @@ def validate(name: str, data: bytes) -> str | None:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return f"{name} is not UTF-8 text"
-    if not text.strip():
+    if not text.lstrip("\ufeff").strip():
         return f"{name} is empty"
     problem = _check_text(suffix, text)
     if problem:

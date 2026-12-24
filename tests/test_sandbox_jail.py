@@ -186,7 +186,7 @@ class JailedBackendTests(unittest.TestCase):
         response = backend.execute("ls")
         self.assertEqual((response.output, response.exit_code), (NO_LANDLOCK, 1))
         self.assertEqual(backend.upload_files([("/sandbox/a", b"x")])[0].error, "permission_denied")
-        self.assertEqual(backend.download_files(["/sandbox/a"])[0].error, "file_not_found")
+        self.assertEqual(backend.download_files(["/sandbox/a"])[0].error, NO_LANDLOCK)
         self.assertFalse(any(c.args[0][2] == "ls" or "execvpe" in c.args[0][2]
                              for c in session.exec.call_args_list))
         probes = [c for c in session.exec.call_args_list if "print(max(abi" in c.args[0][2]]
@@ -219,7 +219,7 @@ class RoundTwoTests(unittest.TestCase):
         self.assertEqual(response.exit_code, 1)
         self.assertIn("Unsafe", response.output)
         self.assertEqual(backend.upload_files([("/sandbox/a", b"x")])[0].error, "permission_denied")
-        self.assertEqual(backend.download_files(["/sandbox/a"])[0].error, "file_not_found")
+        self.assertIn("Unsafe chat name", backend.download_files(["/sandbox/a"])[0].error)
         session.exec.assert_not_called()
 
 

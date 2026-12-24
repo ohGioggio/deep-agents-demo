@@ -15,6 +15,8 @@ from deepagents.backends.protocol import (
     WriteResult,
 )
 
+from deep_agents_demo.features.sandbox.chat_files import unwritable
+
 SHARED = frozenset({"skills", "sandbox-skills", "memories", "agents"})
 PER_USER = frozenset({"user-skills", "installed-skills", "uploads", "rooms"})
 # Shared folders the agent may write through its file tools: the file memory (memories/AGENTS.md).
@@ -94,11 +96,15 @@ class UserScopedBackend(BackendProtocol):
     def write(self, file_path, content):
         if not self._allowed(file_path, "write"):
             return WriteResult(error=f"Error: cannot write '{file_path}': not found")
+        if problem := unwritable(file_path):
+            return WriteResult(error=f"Error: cannot write '{file_path}': {problem}")
         return self.inner.write(file_path, content)
 
     def edit(self, file_path, old_string, new_string, replace_all=False):
         if not self._allowed(file_path, "write"):
             return EditResult(error=f"Error: {self._missing(file_path)}")
+        if problem := unwritable(file_path):
+            return EditResult(error=f"Error: cannot write '{file_path}': {problem}")
         return self.inner.edit(file_path, old_string, new_string, replace_all)
 
     def delete(self, file_path):
@@ -123,10 +129,22 @@ class UserScopedBackend(BackendProtocol):
         return result
 
     def upload_files(self, files):
-        allowed = [(p, c) for p, c in files if self._allowed(p, "write")]
+        def ok(p):
+            return self._allowed(p, "write") and not unwritable(p)
+
+        allowed = [(p, c) for p, c in files if ok(p)]
         done = iter(self.inner.upload_files(allowed) if allowed else [])
-        return [next(done) if self._allowed(p, "write") else FileUploadResponse(path=p, error="permission_denied")
+        return [next(done) if ok(p) else FileUploadResponse(path=p, error="permission_denied")
                 for p, _ in files]
+
+    def file_size(self, path) -> int | None:
+        """The size of a file this user may read, or None."""
+        if not self._allowed(path):
+            return None
+        try:
+            return self.inner._resolve_path(path).stat().st_size
+        except (ValueError, OSError, RuntimeError):
+            return None
 
     def download_files(self, paths):
         allowed = [p for p in paths if self._allowed(p)]

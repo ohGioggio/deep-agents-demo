@@ -78,7 +78,15 @@ class OutputFile:
 
 
 def _lines(data: bytes) -> list[str]:
-    return data.decode("utf-8", errors="replace").splitlines()
+    """Split on "\\n" only: a change of any other line break or line ending stays a change."""
+    lines = data.decode("utf-8", errors="replace").split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+# Two versions whose bytes differ though their lines don't.
+_UNSEEN_CHANGE = "only the final newline or bytes that aren't text"
 
 
 def _too_large(old: list[str], new: list[str]) -> bool:
@@ -102,6 +110,8 @@ def change_summary(old: bytes, new: bytes, since: int) -> str:
             removed += i2 - i1
         if tag in ("replace", "insert"):
             added += j2 - j1
+    if old != new and not added and not removed:
+        return f"changed from v{since}: {_UNSEEN_CHANGE}"
     return f"changed from v{since}: +{added} −{removed} lines"
 
 
@@ -160,9 +170,10 @@ class OutputStore:
         path = folder / INDEX
         if not path.exists():
             return []
+        raw = path.read_bytes()  # an OSError (say, a file in use) is not a broken index
         try:
-            index = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, ValueError):
+            index = json.loads(raw.decode("utf-8"))
+        except ValueError:  # includes UnicodeDecodeError
             index = None
         return index if _valid(index) else self._rebuild(folder)
 
@@ -319,6 +330,8 @@ class OutputStore:
                         f"(over {DIFF_MAX_LINES} lines).")
             text = "\n".join(difflib.unified_diff(old_lines, new_lines,
                                                  f"{label} v{v1}", f"{label} v{v2}", lineterm=""))
+            if not text and old != new:
+                return f"(v{v1} and v{v2} differ only in the final newline or in bytes that aren't text)"
             return text or f"(no changes between v{v1} and v{v2})"
 
     def delete_thread(self, user: str, chat: str) -> None:

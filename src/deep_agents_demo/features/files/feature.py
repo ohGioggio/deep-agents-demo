@@ -16,10 +16,19 @@ from langchain.agents.middleware import AgentMiddleware
 from langchain.tools import ToolRuntime, tool
 from langchain_core.messages import SystemMessage
 
+from deepagents.backends import CompositeBackend, FilesystemBackend
+
 from deep_agents_demo.core.delivery import DeliveryRefused
 from deep_agents_demo.core.feature import Feature
 from deep_agents_demo.features.files.fields import strip_outside_fields
-from deep_agents_demo.features.files.validate import BINARY_KINDS, OUTSIDE_LINK, clean_name, describe, validate
+from deep_agents_demo.features.files.validate import (
+    BINARY_KINDS,
+    OUTSIDE_LINK,
+    clean_name,
+    describe,
+    size_limit,
+    validate,
+)
 from deep_agents_demo.models.media import IMAGE_KINDS
 from deep_agents_demo.persistence.outputs import OutputFile, OutputStore, binary_summary, change_summary
 
@@ -44,6 +53,26 @@ NO_CHAT = "send_file works only in a chat (this run isn't one); answer in the ch
 def _absolute(path: str) -> bool:
     """"/x", "\\x" or "C:/x": not resolved from some current folder."""
     return str(path).startswith(("/", "\\")) or bool(re.match(r"^[A-Za-z]:[\\/]", str(path)))
+
+
+def _size_of(backend, path: str) -> int | None:
+    """The size of ``path`` behind ``backend``, or None where it can't be told (the content
+    is checked against the limit anyway)."""
+    if isinstance(backend, CompositeBackend):
+        for prefix in sorted(backend.routes, key=len, reverse=True):
+            if path.startswith(prefix):
+                backend, path = backend.routes[prefix], path[len(prefix) - 1:]
+                break
+        else:
+            backend = backend.default
+    if ask := getattr(type(backend), "file_size", None):
+        return ask(backend, path)
+    if isinstance(backend, FilesystemBackend):
+        try:
+            return backend._resolve_path(path).stat().st_size
+        except (ValueError, OSError, RuntimeError):
+            return None
+    return None
 
 
 def _changes(outputs: OutputStore, user: str, chat: str, saved: OutputFile, new: bytes) -> str | None:
@@ -109,17 +138,23 @@ def make_send_file(backend, outputs: OutputStore, user: str, chat_of: Callable[[
         if not chat:
             return NO_CHAT, None
         try:
-            clean_name(path)  # a bad name is reported before anything is read; deliver_file cleans it
+            name = clean_name(path)  # a bad name is reported before anything is read; deliver_file cleans it
         except ValueError as error:
             return str(error), None
         try:
+            size, limit = _size_of(backend, path), size_limit(name)
+            if size is not None and size > limit:  # before reading it all into memory
+                return f"Not sent: {name} is larger than {limit // (1024 * 1024)} MB.", None
             [found] = backend.download_files([path])
             if found.error or found.content is None:
                 why = f"Can't read {path}: {found.error or 'no content'}."
-                if not _absolute(path):  # e.g. a sandbox resolves it from another folder
+                if not _absolute(path) and found.error in (None, "file_not_found", "invalid_path"):
+                    # e.g. a sandbox resolves it from another folder
                     return (f"{why} Use the absolute path you wrote the file to (it starts "
                             "with /), then send it again."), None
-                return f"{why} Write the file first (write_file), then send it.", None
+                if found.error == "file_not_found":
+                    return f"{why} Write the file first (write_file), then send it.", None
+                return why, None
             delivered = deliver_file(outputs, user, chat, path, found.content, caption)
         except DeliveryRefused as error:
             return str(error), None
@@ -149,7 +184,10 @@ class DeliveredFilesNote(AgentMiddleware):
 
     def _with_files(self, request):
         chat = self.chat_of()
-        files = self.outputs.list(self.user, chat) if chat else []
+        try:
+            files = self.outputs.list(self.user, chat) if chat else []
+        except OSError:  # e.g. the index is held by another program: only the note is missing
+            files = []
         if not files:
             return request
         note = ("\n\nFiles delivered in this chat: "

@@ -1,5 +1,6 @@
 """A chat's local files (what Deep Agents offloads, and the working folder without a sandbox),
 and moving or removing a chat's folders when the chat is renamed or deleted."""
+import os
 import posixpath
 import shlex
 import shutil
@@ -20,6 +21,7 @@ from deepagents.backends.protocol import (
 )
 
 from deep_agents_demo.features.sandbox.scope import ChatScope, chat_folder
+from deep_agents_demo.persistence.files import unportable_path
 
 # Where the agent sees the current chat's local folder. CompositeBackend(artifacts_root=CHAT_FILES)
 # makes Deep Agents write its offloaded tool results and history under it.
@@ -29,6 +31,14 @@ LOCAL_FOLDERS = "chats"  # <workspace>/chats/<user folder>/<chat>/
 
 def local_chat_folder(workspace, user: str, chat: str) -> Path:
     return Path(chat_folder((Path(workspace) / LOCAL_FOLDERS).as_posix(), user, chat))
+
+
+def unwritable(path) -> str | None:
+    """On Windows, why a local write to ``path`` would save nothing or something else
+    (``NUL``, ``a:b``), though it reports success; None elsewhere or for a good name."""
+    if os.name != "nt":
+        return None
+    return unportable_path(str(path).replace("\\", "/").lstrip("/"))
 
 
 class ChatFilesBackend(BackendProtocol):
@@ -68,10 +78,14 @@ class ChatFilesBackend(BackendProtocol):
                           file_path, offset, limit)
 
     def write(self, file_path, content):
+        if problem := unwritable(file_path):
+            return WriteResult(error=f"Error: cannot write '{file_path}': {problem}")
         return self._call("write", lambda e: WriteResult(error=f"Error: cannot write '{file_path}': {e}"),
                           file_path, content, create=True)
 
     def edit(self, file_path, old_string, new_string, replace_all=False):
+        if problem := unwritable(file_path):
+            return EditResult(error=f"Error: cannot write '{file_path}': {problem}")
         return self._call("edit", lambda _e: EditResult(error=f"Error: File '{file_path}' not found"),
                           file_path, old_string, new_string, replace_all)
 
@@ -85,11 +99,19 @@ class ChatFilesBackend(BackendProtocol):
         return self._call("glob", lambda _e: GlobResult(matches=[]), pattern, path)
 
     def upload_files(self, files):
-        if not files:
-            return []
-        return self._call("upload_files",
-                          lambda _e: [FileUploadResponse(path=p, error="permission_denied") for p, _ in files],
-                          files, create=True)
+        good = [(p, c) for p, c in files if not unwritable(p)]
+        done = iter(self._call(
+            "upload_files", lambda _e: [FileUploadResponse(path=p, error="permission_denied") for p, _ in good],
+            good, create=True) if good else [])
+        return [FileUploadResponse(path=p, error="invalid_path") if unwritable(p) else next(done)
+                for p, _ in files]
+
+    def file_size(self, path) -> int | None:
+        """The size of a file in the chat's folder, or None when there is none to tell."""
+        try:
+            return self._files()._resolve_path(path).stat().st_size
+        except (ValueError, OSError, RuntimeError):
+            return None
 
     def download_files(self, paths):
         return self._call("download_files",

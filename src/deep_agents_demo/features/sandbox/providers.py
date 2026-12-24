@@ -1,4 +1,5 @@
 """Backend selection: local files only, or a Daytona / OpenShell sandbox."""
+import contextlib
 import shlex
 import threading
 from dataclasses import dataclass
@@ -63,6 +64,12 @@ def _quiet(*_args, **_kwargs) -> None:
     return None
 
 
+def _usable(backend) -> bool:
+    """Connected, and not marked as having lost the sandbox."""
+    lost = getattr(backend, "lost", None)
+    return backend is not None and not (isinstance(lost, threading.Event) and lost.is_set())
+
+
 class LazySandbox(BaseSandbox):
     """Connects to the real sandbox on first use, not when the chat starts.
 
@@ -71,7 +78,8 @@ class LazySandbox(BaseSandbox):
     so the execute tool is offered, and every file tool goes through execute,
     upload_files and download_files, which are the only methods wrapped here.
     If the sandbox can't be reached, the tool gets an error message instead of
-    the chat crashing, and the next call tries to connect again.
+    the chat crashing, and the next call tries to connect again. So does the call
+    after one that found a connected sandbox unavailable (its ``lost`` event).
     """
 
     def __init__(self, connect, label, say=None):
@@ -89,12 +97,13 @@ class LazySandbox(BaseSandbox):
 
     def _get(self):
         backend = self._backend
-        if backend is not None:
+        if _usable(backend):
             return backend
         with self._lock:  # parallel callers share one connection
-            if self._backend is None:
+            if not _usable(self._backend):
+                again = " again" if self._backend is not None else " (first use in this session)"
                 self._backend = self._connect()
-                self._say(f"Connected to {self._label} (first use in this session).")
+                self._say(f"Connected to {self._label}{again}.")
             return self._backend
 
     def scoped(self, scope) -> "LazySandbox":
@@ -131,6 +140,12 @@ class LazySandbox(BaseSandbox):
         run = getattr(backend, "maintenance_execute", backend.execute)
         return run(command, timeout=timeout)
 
+    def file_size(self, path: str) -> int | None:
+        """The size of a sandbox file, or None where the sandbox can't say (Daytona).
+        A sandbox that can't be reached raises: asking again to download would only wait again."""
+        ask = getattr(self._get(), "file_size", None)
+        return ask(path) if ask else None
+
     def upload_files(self, files: list[tuple[str, bytes]]) -> list[FileUploadResponse]:
         try:
             backend = self._get()
@@ -141,8 +156,9 @@ class LazySandbox(BaseSandbox):
     def download_files(self, paths: list[str]) -> list[FileDownloadResponse]:
         try:
             backend = self._get()
-        except Exception:
-            return [FileDownloadResponse(path=path, content=None, error="file_not_found") for path in paths]
+        except Exception as error:  # not "file_not_found": the file may well be there
+            why = f"sandbox unavailable ({self._label}): {error}"
+            return [FileDownloadResponse(path=path, content=None, error=why) for path in paths]
         return backend.download_files(paths)
 
 
@@ -183,11 +199,23 @@ def _daytona(settings, data, stack, say, scope=None) -> Remote:
 
 @SANDBOXES.register("openshell")
 def _openshell(settings, data, stack, say, scope=None) -> Remote:
+    clients = []  # the current one last, after at most the one it replaced
+
+    def close(old):
+        for client in old:
+            with contextlib.suppress(Exception):
+                client.close()
+
+    stack.callback(lambda: close(clients))
+
     def connect():
         from deep_agents_demo.features.sandbox.openshell import OpenShellBackend
         from deep_agents_demo.features.sandbox.openshell import connect as open_session
         client, session = open_session(settings.openshell_name, settings.openshell_workspace, say=say)
-        stack.callback(client.close)
+        clients.append(client)
+        # The one just replaced stays open: a parallel call may still be running on it.
+        close(clients[:-2])
+        del clients[:-2]
         return OpenShellBackend(session, workdir=settings.openshell_workdir,
                                 scope=scope, isolation=settings.isolation)
 

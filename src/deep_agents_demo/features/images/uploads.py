@@ -31,7 +31,10 @@ FILE_EXTENSIONS = ("pdf", "docx", "xlsx", "pptx", "csv", "tsv", "txt", "md", "js
 
 def _path_pattern(extensions) -> "re.Pattern":
     ext = "|".join(extensions).replace("jpeg", "jpe?g").replace("|jpg", "")
-    return re.compile(rf"\"([^\"]+\.(?:{ext}))\"|'([^']+\.(?:{ext}))'|([^\s\"']+\.(?:{ext}))\b", re.IGNORECASE)
+    # An unquoted path is only tried where a run of characters starts: trying it again at every
+    # character of a long paste takes quadratic time.
+    return re.compile(rf"\"([^\"]+\.(?:{ext}))\"|'([^']+\.(?:{ext}))'|(?<![^\s\"'])([^\s\"']+\.(?:{ext}))\b",
+                      re.IGNORECASE)
 
 
 _PATH = _path_pattern(IMAGE_EXTENSIONS)
@@ -55,13 +58,18 @@ def load_image(path: Path) -> tuple[bytes, str, tuple[int, int]]:
     mime = sniff(data)
     if mime is None:
         raise ImageError(f"{path.name} is not a PNG or JPG image")
-    from PIL import Image, UnidentifiedImageError
+    from PIL import Image
+    too_big = f"{path.name} has too many pixels to open safely"
     try:
         with Image.open(io.BytesIO(data)) as image:
+            # The header gives the size: refuse before decoding, which is what takes the memory.
+            if Image.MAX_IMAGE_PIXELS and image.width * image.height > Image.MAX_IMAGE_PIXELS:
+                raise ImageError(f"{too_big} ({image.width}x{image.height})")
             image.load()
             size = image.size
             if max(size) <= MAX_SIDE:
                 return data, mime, size
+            image = _upright(image)  # the scaled copy loses the EXIF note that rotates it
             image.thumbnail((MAX_SIDE, MAX_SIDE))
             out = io.BytesIO()
             if mime == "image/png":
@@ -69,8 +77,21 @@ def load_image(path: Path) -> tuple[bytes, str, tuple[int, int]]:
             else:
                 image.convert("RGB").save(out, "JPEG", quality=85)
             return out.getvalue(), mime, image.size
-    except (UnidentifiedImageError, OSError) as error:
+    except Image.DecompressionBombError:  # neither an OSError nor a ValueError
+        raise ImageError(too_big) from None
+    except ImageError:
+        raise
+    except Exception as error:  # OSError, ValueError (a huge text chunk), SyntaxError... all mean unreadable
         raise ImageError(f"{path.name} could not be read as an image ({error})") from None
+
+
+def _upright(image):
+    """``image`` rotated as its EXIF orientation says; as it is when the EXIF can't be read."""
+    from PIL import ImageOps
+    try:
+        return ImageOps.exif_transpose(image)
+    except Exception:  # damaged EXIF: several error types, none worth refusing the image for
+        return image
 
 
 @dataclass(frozen=True)
@@ -99,10 +120,17 @@ class Uploads:
     def attach(self, path) -> Attachment:
         data, mime, size = load_image(Path(path))
         stem = re.sub(r"[^A-Za-z0-9._-]", "_", Path(path).stem)[:60] or "image"
-        name = f"{time.strftime('%Y%m%d-%H%M%S')}-{stem}{EXTENSIONS[mime]}"
+        stem = f"{time.strftime('%Y%m%d-%H%M%S')}-{stem}"
         self.folder.mkdir(parents=True, exist_ok=True)
-        (self.folder / name).write_bytes(data)
-        return Attachment(self.virtual + name, mime, data, size, Path(path).name)
+        name, number = f"{stem}{EXTENSIONS[mime]}", 1
+        while True:  # "x": never over another image with this name from the same second
+            try:
+                with open(self.folder / name, "xb") as out:
+                    out.write(data)
+                return Attachment(self.virtual + name, mime, data, size, Path(path).name)
+            except FileExistsError:
+                number += 1
+                name = f"{stem}-{number}{EXTENSIONS[mime]}"
 
 
 def _is_bare_name(candidate: str) -> bool:

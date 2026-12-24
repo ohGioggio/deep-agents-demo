@@ -524,7 +524,7 @@ class ProviderSelectionTests(unittest.TestCase):
         self.assertFalse(lazy.connected)
         self.assertEqual(lazy.execute("ls").output, "ok")
         [failed] = LazySandbox(lambda: 1 / 0, "x", say=print).download_files(["/a"])
-        self.assertEqual(failed.error, "file_not_found")
+        self.assertIn("sandbox unavailable", failed.error)
 
     def test_agent_turn_without_commands_never_connects(self):
         from deepagents.backends import CompositeBackend, FilesystemBackend
