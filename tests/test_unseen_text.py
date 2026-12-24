@@ -24,7 +24,8 @@ from deep_agents_demo.ui.cli.loading import Notices
 from deep_agents_demo.ui.cli.pipeline_command import PipelineCommands, _show_value
 from deep_agents_demo.ui.cli.prompts import CliInteraction
 from deep_agents_demo.ui.cli.render import CliRenderer, format_files, format_table
-from deep_agents_demo.ui.cli.repl import COMMANDS, ChatSession, _warn
+from deep_agents_demo.ui.cli.repl import _warn
+from deep_agents_demo.ui.cli.session import COMMANDS, ChatSession
 from deep_agents_demo.ui.cli.richui.input_box import InputBox
 from deep_agents_demo.ui.cli.richui.interaction import RichInteraction
 from deep_agents_demo.ui.cli.richui.menu import argument_items

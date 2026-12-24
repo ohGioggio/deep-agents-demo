@@ -110,7 +110,7 @@ def run_room(model, backend, task, settings, tmp: Path, label: str, keep: Path |
                       max_turns=settings.room_max_turns, budget=settings.orchestration_max_calls,
                       interactive=False, transcripts=transcripts,
                       describe=lambda name: DESCRIPTIONS.get(name, ""),
-                      # the room settings the app passes (ui/cli/repl.py runners_for)
+                      # the room settings the app passes (ui/cli/runners.py runners_for)
                       recent_turns=settings.room_recent_turns,
                       opening_round=settings.room_opening_round, format=settings.room_format,
                       max_parallel=settings.swarm_max_parallel)

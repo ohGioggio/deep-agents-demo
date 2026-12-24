@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 from deep_agents_demo.config import Settings
 from deep_agents_demo.persistence.outputs import OutputStore
-from deep_agents_demo.ui.cli import commands, repl
+from deep_agents_demo.ui.cli import commands, session as chat_session
 
 LINE = "The file list can't be read right now ("
 LOCKED = PermissionError(13, "Permission denied", "C:\\data\\a\u200bb\\.index.json")
@@ -20,7 +20,7 @@ class LockedFilesTests(unittest.TestCase):
         said = []
         chats = MagicMock()
         chats.user = "al"
-        session = repl.ChatSession(chats, "c1", outputs=outputs,
+        session = chat_session.ChatSession(chats, "c1", outputs=outputs,
                                    say=lambda *a, **k: said.append(" ".join(map(str, a))))
         return session, said
 

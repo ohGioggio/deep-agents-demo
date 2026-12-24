@@ -1,0 +1,410 @@
+"""The chat's session: the current chat and the slash commands typed in the chat loop.
+
+This module is light (ui/cli/repl.py imports it before the input box is shown): the heavy parts
+are imported where they are used.
+"""
+from pathlib import Path
+
+from deep_agents_demo.features.images.uploads import (
+    IMAGE_EXTENSIONS,
+    ImageError,
+    file_paths,
+    image_paths,
+    message_content,
+)
+from deep_agents_demo.persistence.chats import Chats, new_name, thread_id, valid_name, valid_new_name
+from deep_agents_demo.ui.cli.errors import bad_new_name, files_unreadable
+from deep_agents_demo.ui.cli.prompts import confirm
+from deep_agents_demo.ui.cli.render import format_files, format_table, format_transcript
+from deep_agents_demo.ui.cli.visible import masked, shown_name, visible
+
+
+def command(*names, usage, summary):
+    """Register a ChatSession method as a slash command: /name, any aliases, and its help line."""
+    def register(method):
+        method.command = (names, usage, summary)
+        return method
+    return register
+
+
+class ChatSession:
+    """Tracks the current chat and handles slash commands typed in the chat loop.
+
+    Each command is one method decorated with ``@command``; the lookup table and
+    the /help text are built from those decorators, so adding a command is
+    adding a method.
+    """
+
+    def __init__(self, chats: Chats, current: str, ask=None, say=None, uploads=None, agents=None,
+                 room=None, outputs=None, tables=None, scope=None, folders=None, attachments=None,
+                 fail=None, note=None):
+        self.chats, self.current = chats, current
+        self.scope = scope  # the ChatScope the agent's backend reads: kept in step with ``current``
+        self.folders = folders  # the ChatFolders: moves or removes a chat's folders
+        # input/print are looked up at each call, not bound once (tests patch them).
+        self.ask = ask or (lambda prompt: input(prompt))
+        out = say or (lambda *args, **kwargs: print(*args, **kwargs))
+        # Everything a command says, /pipeline included: chat names, files, model and error text.
+        self.say = lambda *args, **kwargs: out(*map(visible, args), **kwargs)
+        # Under --prompt stdout is the command's output only: errors (``fail``) and notices such
+        # as "Attached …" (``note``) are then given their own way out. In the chat both are ``say``.
+        self._fail, self._note = fail, note
+        self.failed = False  # a command was refused or failed
+        self.uploads, self.agents = uploads, agents
+        self.attachments = attachments  # the Attachments service: stores files in the chat
+        self.outputs = outputs  # the OutputStore, for /files
+        self.tables = tables  # RichTables: /threads, /files, /agents as tables when given
+        self.pipeline = None  # (arg) -> runs a /pipeline command (set in run_chat)
+        self.room = room  # (participants, question, format) -> runs a room and tells the agent
+        self.pending = []  # (image or None, file record or None) attached with /attach or /image, sent with the next message
+        self.reload_skills = True  # reload once per chat, on its first turn this session
+        self.stored = True  # whether the last /attach also stored the file in the chat
+
+    def fail(self, message) -> None:
+        """Something asked for was refused or could not be done."""
+        self.failed = True
+        (self._fail or self.say)(visible(message))
+
+    def note(self, message) -> None:
+        """A line about what happened that is not part of a command's output."""
+        (self._note or self.say)(visible(message))
+
+    @property
+    def config(self):
+        return {"configurable": {"thread_id": thread_id(self.chats.user, self.current)},
+                "recursion_limit": 80}
+
+    def _enter(self, name, note):
+        self.current, self.reload_skills = name, True
+        if self.scope is not None:
+            self.scope.chat = name
+        if self.pending:  # what was attached belongs to the chat it was attached in
+            self.say(f"Dropped {len(self.pending)} attachment(s) not yet sent: they belonged to the previous chat.")
+            self.pending = []
+        self.say(note)
+
+    def _folders_moved(self, old, new):
+        """The chat's folders follow a rename; a problem is said, never raised."""
+        if self.scope is not None:
+            self.scope.chat = new
+        if self.folders is not None:
+            for problem in self.folders.rename(old, new):
+                self.note(visible(problem, strict=True))
+
+    def handle(self, line: str) -> bool:
+        """Run a slash command. Returns False if ``line`` is not a command."""
+        if not line.startswith("/"):
+            return False
+        name, _, arg = line[1:].partition(" ")
+        method = COMMANDS.get(name.lower())
+        if method is None:
+            self.fail(f"Unknown command /{name.lower()}. Type /help.")
+        else:
+            method(self, arg.strip())
+        return True
+
+    def attach(self, path) -> bool:
+        """Attach one file for the next message; say why if it can't be. An image goes to the
+        model inline (when images are on) and is also stored as a file (when files are on)."""
+        from deep_agents_demo.features.attachments.service import AttachError
+        image = Path(str(path)).suffix.lower().lstrip(".") in IMAGE_EXTENSIONS and self.uploads is not None
+        if not image and self.attachments is None:
+            self.fail("Images can't be attached here.")
+            return False
+        attachment = None
+        if image:
+            try:
+                attachment = self.uploads.attach(path)
+            except ImageError as error:
+                self.fail(visible(f"Not attached: {error}.", strict=True))
+                return False
+        if self.attachments is None:  # images only
+            self.pending.append((attachment, None))
+            self.note(f"Attached {shown_name(attachment.describe())}.")
+            return True
+        try:
+            record = self.attachments.attach(path, on_convert=lambda name: self.note(
+                f"Converting {_attached_name(name)} to readable text (the first time in a chat downloads MarkItDown)…"))
+        except (AttachError, KeyboardInterrupt, Exception) as error:
+            reason = "stopped by Ctrl+C" if isinstance(error, KeyboardInterrupt) else (
+                str(error) or type(error).__name__)
+            if attachment is None:
+                self.fail(visible(f"Not attached: {reason}.", strict=True))
+                return False
+            self.pending.append((attachment, None))  # the image still goes inline
+            self.stored = False
+            self.note(visible(f"Not stored as a file: {reason}.", strict=True))
+            return True
+        self.pending.append((attachment, record))
+        self.stored = True
+        self.note(self._confirmation(record, Path(str(path)).resolve()))
+        return True
+
+    @staticmethod
+    def _confirmation(record, where) -> str:
+        from deep_agents_demo.core.turns import format_size
+        markdown = record.get("markdown")
+        if markdown is None:
+            conversion = ""
+        elif markdown["status"] == "ok":
+            conversion = "; readable text ready"
+        else:
+            conversion = f"; no readable text: {(markdown.get('warnings') or ['conversion failed'])[0]}"
+        return (f"Attached {_attached_name(record['name'])} ({record['kind'].upper()}, "
+                f"{format_size(record['bytes'])}) from {shown_name(where)}{conversion}.")
+
+    def content(self, line: str):
+        """The message to send: the text, plus files attached with /attach or /image or named in it."""
+        for path in (file_paths(line) if self.attachments is not None else image_paths(line)):
+            self.attach(path)
+        pending, self.pending = self.pending, []
+        # Notes are made now, from the records and the chat's folder as it is now (a /rename may have moved it).
+        return message_content(line, [a for a, _ in pending if a is not None],
+                               [self.attachments.note(record) for _, record in pending if record])
+
+    @command("image", usage="/image PATH", summary="attach a PNG or JPG to your next message")
+    def image(self, arg):
+        path = arg.strip().strip('"').strip("'")
+        if not path:
+            self.fail("Usage: /image PATH (or just write the image's path in your message)")
+        elif self.attach(path):
+            self.note("It will be sent with your next message.")
+
+    @command("attach", usage="/attach PATH", summary="attach a file (PDF, Office, CSV, text, image) to your next message")
+    def attach_command(self, arg):
+        path = arg.strip().strip('"').strip("'")
+        if self.attachments is None:
+            self.fail("Files can't be attached here.")
+        elif not path:
+            self.fail("Usage: /attach PATH (or just write the file's path in your message)")
+        elif self.attach(path):
+            self.note("It will be sent with your next message." if self.stored
+                     else "The image will be sent with your next message.")
+
+    @command("attachments", usage="/attachments", summary="list the files attached in this chat")
+    def attachments_command(self, arg):
+        if self.attachments is None:
+            self.fail("Files can't be attached here.")
+            return
+        records = self.attachments.list()
+        if not records:
+            self.say("No files attached in this chat.")
+            return
+        from deep_agents_demo.core.turns import format_size
+        rows = [(r["id"], _attached_name(r["name"]), r["kind"], format_size(r["bytes"]),
+                 (r.get("markdown") or {}).get("status", "-")) for r in records]
+        rows.insert(0, ("id", "name", "kind", "size", "text"))
+        widths = [max(len(row[i]) for row in rows) for i in range(4)]
+        self.say("\n".join("  ".join(f"{cell:<{widths[i]}}" for i, cell in enumerate(row[:4])) + "  " + row[4]
+                           for row in rows))
+
+    @command("agents", usage="/agents", summary="list the subagents the agent can hand work to")
+    def list_agents(self, arg):
+        if self.agents is None:
+            self.fail("No agents here.")
+            return
+        rows = self.agents.overview()
+        footer = ("general-purpose (and researcher, when documents or the catalog are on) are "
+                  "built in unless an agent replaces them.")
+        if self.tables is not None:
+            self.tables.agents(rows)
+            self.say(footer)
+            return
+        width = max(len(r["name"]) for r in rows)
+        lines = [f"  {'NAME':<{width}}  TOOLS / MODEL / SOURCE"]
+        for r in rows:
+            note = f" (overrides {shown_name(r['overrides'])})" if r["overrides"] else ""
+            lines.append(f"  {r['name']:<{width}}  tools: {r['tools']}; model: {r['model']}; "
+                         f"source: {shown_name(r['source'])}{note}")
+        lines.append("  " + footer)
+        self.say("Subagents:\n" + "\n".join(lines))
+
+    @command("room", usage="/room AGENT AGENT [...] [--format moderated|roundrobin|debate|redteam] -- QUESTION",
+             summary="let agents discuss a question (moderated, or a fixed format)")
+    def room_command(self, arg):
+        from deep_agents_demo.features.orchestration.rooms import parse_room_command
+        parsed = parse_room_command(arg)
+        if isinstance(parsed, str):
+            self.fail(parsed)
+            return
+        names, question, room_format = parsed
+        # The demo's own general-purpose (and researcher, when it exists) aren't in the
+        # registry; the room runner checks every name before any model call.
+        built_in = ("general-purpose", "researcher")
+        unknown = [n for n in names if n not in built_in
+                   and (self.agents is None or self.agents.get(n) is None)]
+        if unknown:
+            self.fail(f"There's no agent named {unknown[0]!r}. See /agents.")
+        elif self.room is None:
+            self.fail("Rooms can't run here.")
+        else:
+            self.room(names, question, room_format)
+
+    @command("pipeline", usage="/pipeline list|show|create|edit|check|delete|run|runs|trace|resume|stop ...",
+             summary="your pipelines: write (create NAME -- DESCRIPTION), manage, run and inspect them")
+    def pipeline_command(self, arg):
+        if self.pipeline is None:
+            self.fail("Pipelines can't run here.")
+        else:
+            self.pipeline(arg)
+
+    @command("help", usage="/help", summary="show this help")
+    def help(self, arg):
+        self.say(HELP)
+
+    @command("files", usage="/files [diff NAME [V1 V2]]",
+             summary="list the files the agent delivered in this chat; diff compares two versions")
+    def files(self, arg):
+        if self.outputs is None:
+            self.fail("Files aren't available here.")
+            return
+        user = self.chats.user
+        words = arg.split()
+        if words[:1] == ["diff"]:
+            rest = words[1:]
+            numbers = [w[1:] if w[:1] in ("v", "V") else w for w in rest[-2:]]
+            pair = len(rest) >= 3 and all(n.isdigit() for n in numbers)
+            name = " ".join(rest[:-2] if pair else rest)
+            stray = not pair and len(rest) > 1 and rest[-1].lstrip("vV").isdigit()
+            if not name or stray:
+                self.fail("Usage: /files diff NAME [V1 V2] (names and versions: /files)")
+                return
+            v1, v2 = (int(n) for n in numbers) if pair else (None, None)
+            try:
+                text = self.outputs.diff(user, self.current, name, v1, v2)
+            except ValueError as error:
+                self.fail(visible(str(error), strict=True))
+                return
+            except OSError as error:
+                kept = Path(error.filename or "")
+                if isinstance(error, FileNotFoundError) and kept.parent.name == ".versions":  # NAME.vN
+                    label, _, number = kept.name.rpartition(".v")
+                    self.fail(visible(f"The saved copy of {label} v{number} is missing, "
+                                      "so it can't be compared (see /files).", strict=True))
+                else:
+                    self.fail(files_unreadable(error))
+                return
+            # The header lines carry the file's name; the rest is the file's own text.
+            head, hunk, body = text.partition("\n@@")  # a body line may start "--- " too
+            head = "\n".join(visible(line, strict=True) if line.startswith(("--- ", "+++ ")) else line
+                             for line in head.split("\n"))
+            text = head + hunk + body
+            if self.tables is not None:
+                self.tables.diff(text)
+            else:
+                self.say(text)
+            return
+        try:
+            files, folder = self.outputs.list(user, self.current), self.outputs.folder(user, self.current)
+        except OSError as error:
+            self.fail(files_unreadable(error))
+            return
+        if self.tables is not None:
+            self.tables.files(files, folder)
+        else:
+            self.say(format_files(files, folder))
+
+    @command("threads", "chats", "list", usage="/threads", summary="list your chats (* marks the current one)")
+    def threads(self, arg):
+        chats = self.chats.list()
+        new = not self.chats.exists(self.current)
+        if self.tables is not None:
+            self.tables.threads(chats, self.current)
+            if new:
+                self.say(f"*  {self.current} (new: saved after your first message)")
+            return
+        table = format_table(chats, self.current)
+        if new:
+            table += f"\n*  {self.current} (new: saved after your first message)"
+        self.say(table)
+
+    @command("new", usage="/new [name]", summary="start a new chat (a dated name if you give none)")
+    def new(self, arg):
+        name = arg or new_name()
+        if not valid_name(name):
+            self.fail(f"Invalid name {name!r}: use letters, digits, '.', '_' or '-'.")
+        elif self.chats.exists(name):
+            self.fail(f"A chat named {name!r} already exists; use /switch {name}.")
+        elif not valid_new_name(name):
+            self.fail(bad_new_name(name))
+        elif (left := self.folders.leftover(name) if self.folders is not None else None) and left[0]:
+            self.fail(f"{left[1]}. Pick a different name, or /switch {name} if that chat exists.")
+        else:
+            if left:  # could not be checked: go on, but say so
+                self.note(f"Couldn't check the sandbox for a leftover folder named {name}; "
+                         "if it exists, this chat will use it.")
+            self._enter(name, f"New chat {name!r}. It is saved once you send a message.")
+
+    @command("switch", usage="/switch NAME", summary="continue another chat")
+    def switch(self, arg):
+        if not arg:
+            self.fail("Usage: /switch NAME (see /threads)")
+        elif not self.chats.exists(arg):
+            self.fail(f"No chat named {arg!r}. See /threads, or start one with /new {arg}.")
+        else:
+            self._enter(arg, f"Switched to {arg!r} ({self.chats.info(arg).turns} turns).")
+
+    @command("history", usage="/history", summary="show this chat's messages")
+    def history(self, arg):
+        if self.chats.exists(self.current):
+            self.say(format_transcript(self.chats.transcript(self.current)))
+        else:
+            self.say("(empty chat)")
+
+    @command("rename", usage="/rename NAME", summary="rename this chat")
+    def rename(self, arg):
+        old = self.current
+        blocked = self.folders.blocked(old, arg) if self.folders is not None else None
+        if blocked:  # the chat must not adopt a leftover folder's files
+            self.fail(visible(blocked, strict=True))
+            return
+        try:
+            self.chats.rename(old, arg)
+        except ValueError as error:
+            self.fail(str(error))
+            if self.chats.has_checkpoint(arg) and not self.chats.has_checkpoint(old):  # left under the new name
+                self.current = arg
+                self._folders_moved(old, arg)
+        else:
+            self.current = arg
+            self.say(f"Renamed to {arg!r}.")
+            self._folders_moved(old, arg)
+
+    @command("delete", usage="/delete NAME", summary="delete a chat and its history")
+    def delete(self, arg):
+        if not arg or not self.chats.exists(arg):
+            self.fail(f"No chat named {arg!r}. See /threads.")
+        elif confirm(f"Delete chat {arg!r} ({self.chats.info(arg).turns} turns)?", self.ask):
+            try:
+                self.chats.delete(arg)
+            except ValueError as error:
+                self.fail(str(error))
+                return
+            current = arg == self.current
+            self.say(f"Deleted {arg!r}." + (" You are still in it, now empty." if current else ""))
+            if self.folders is not None:
+                for problem in self.folders.delete(arg):
+                    self.note(visible(problem, strict=True))
+            if current:
+                self.reload_skills = True
+                if self.pending:  # attached in the chat that is gone, its stored files with it
+                    self.note(f"Dropped {len(self.pending)} attachment(s) not yet sent: their chat was deleted.")
+                    self.pending = []
+        else:
+            self.fail("Kept.")
+
+
+# Built from the @command decorators: name or alias -> method, and the /help text.
+_REGISTERED = [m for m in vars(ChatSession).values() if hasattr(m, "command")]
+COMMANDS = {name: m for m in _REGISTERED for name in m.command[0]}
+HELP = "Chat commands:\n" + "\n".join(
+    f"  {usage:<15} {summary}" for _names, usage, summary in
+    sorted((m.command for m in _REGISTERED), key=lambda c: c[1] == "/help")
+) + f"\n  {'exit':<15} quit"
+
+
+def _attached_name(name: str) -> str:
+    """An attachment's name on screen: controls and brackets as "_" (as the note the model
+    gets), a character nobody sees as its escape; at most 80 characters of the name."""
+    cleaned = "".join("_" if masked(c) != c or c in "[]" else c for c in name)
+    return shown_name(cleaned[:80]) + ("…" if len(cleaned) > 80 else "")

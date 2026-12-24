@@ -356,7 +356,7 @@ class PipelineCommands:
         if self.runtime.pipelines.get(cmd.name)[2]:  # KeyError if unknown
             self.fail(f"{cmd.name} is already deleted.")
             return
-        from deep_agents_demo.ui.cli.repl import confirm
+        from deep_agents_demo.ui.cli.prompts import confirm
         if not confirm(f"Delete pipeline {cmd.name}? Its history is kept.", ask=self.session.ask):
             self.fail("Not deleted.")
             return

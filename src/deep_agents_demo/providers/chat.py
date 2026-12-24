@@ -6,7 +6,7 @@ from collections.abc import Callable
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_openai import ChatOpenAI
 
-from deep_agents_demo.config import Settings
+from deep_agents_demo.config import Settings, SettingsError
 from deep_agents_demo.providers.rate_limit import rate_limiter
 from deep_agents_demo.providers.usage import CURRENT
 
@@ -105,6 +105,6 @@ def memory_chat_model(settings: Settings) -> ChatOpenAI:
     memory, chat = settings.memory, settings.chat
     problem = settings.memory_key_problem()
     if problem:  # never leave the key blank here: the client would read OPENAI_API_KEY itself
-        raise ValueError(problem)
+        raise SettingsError(problem)
     return _client(settings, memory.model or chat.model, memory.api_key or chat.api_key,
                    memory.base_url or chat.base_url)

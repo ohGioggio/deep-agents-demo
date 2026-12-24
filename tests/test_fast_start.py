@@ -24,7 +24,7 @@ from unittest.mock import MagicMock, patch
 
 import real_data_guard
 from deep_agents_demo.config import Paths, Settings
-from deep_agents_demo.ui.cli import repl as chat
+from deep_agents_demo.ui.cli import repl as chat, session as chat_session
 
 HEAVY = ("deepagents", "langchain", "langgraph", "openai", "qdrant_client", "mem0")
 NOTICE = "Agents: one agent file was skipped"
@@ -378,8 +378,8 @@ class EarlyLineTests(unittest.TestCase):
         start = Start(self, ["/help"], build_delay=0.5)
         start.run()
         text = start.text()
-        self.assertIn(chat.HELP, text)
-        self.assertLess(text.index("Loading…"), text.index(chat.HELP))
+        self.assertIn(chat_session.HELP, text)
+        self.assertLess(text.index("Loading…"), text.index(chat_session.HELP))
         start = Start(self, ["/switch other", "/threads"], build_delay=0.5)
         start.run()
         self.assertIn("Switched to 'other' (0 turns).", start.text())
@@ -551,7 +551,7 @@ class NoticeTests(unittest.TestCase):
         self.assertNotIn(NOTICE, snapshot["text"], "printed in the middle of the prompt")
         text = start.text()
         self.assertIn(NOTICE, text)
-        self.assertLess(text.index(NOTICE), text.index(chat.HELP))
+        self.assertLess(text.index(NOTICE), text.index(chat_session.HELP))
 
     def test_rich_a_notice_while_the_box_is_shown_appears_after_the_line(self):
         snapshot = {}

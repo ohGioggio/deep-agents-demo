@@ -8,7 +8,7 @@ from langchain_core.messages import HumanMessage
 
 from deep_agents_demo.features.attachments.service import AttachError
 from deep_agents_demo.features.images.uploads import Uploads, _is_bare_name, file_paths
-from deep_agents_demo.ui.cli.repl import ChatSession
+from deep_agents_demo.ui.cli.session import ChatSession
 from tests.test_images import images_in, picture
 
 

@@ -7,7 +7,7 @@ from rich.console import Console
 
 from deep_agents_demo.persistence.chats import ChatInfo
 from deep_agents_demo.persistence.outputs import OutputFile
-from deep_agents_demo.ui.cli.repl import ChatSession
+from deep_agents_demo.ui.cli.session import ChatSession
 from deep_agents_demo.ui.cli.richui.tables import (
     RichTables,
     agents_table,

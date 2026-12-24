@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from deep_agents_demo.config import ChatSettings, Paths, Settings
 from deep_agents_demo.core.approvals import Approvals
 from deep_agents_demo.ui.cli.interrupts import ctrl_c_controls
-from deep_agents_demo.ui.cli.repl import runners_for
+from deep_agents_demo.ui.cli.runners import runners_for
 
 
 class Stopping:

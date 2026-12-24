@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import test_reply_stop as harness
 
-from deep_agents_demo.ui.cli import repl as chat
+from deep_agents_demo.ui.cli import repl as chat, session as chat_session
 
 
 class Streams(harness.Chat):
@@ -89,7 +89,7 @@ class PromptTruthTests(harness.Guarded):
     def test_a_good_command_and_an_answer_stay_on_stdout(self):
         session = Streams(self)
         self.assertEqual(session.code("/help"), 0)
-        self.assertEqual(session.stdout.getvalue(), chat.HELP + "\n")
+        self.assertEqual(session.stdout.getvalue(), chat_session.HELP + "\n")
         session = Streams(self, [harness.Say("the answer")])
         self.assertEqual(session.code("hello"), 0)
         self.assertEqual(session.stdout.getvalue().strip(), "the answer")
@@ -131,7 +131,7 @@ class PromptTruthTests(harness.Guarded):
         session.lines = ["/nope", "/help"]
         session.run()
         self.assertIn("Unknown command /nope", session.stdout.getvalue())
-        self.assertIn(chat.HELP, session.stdout.getvalue())
+        self.assertIn(chat_session.HELP, session.stdout.getvalue())
 
 
 if __name__ == "__main__":

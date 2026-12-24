@@ -5,7 +5,7 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from deep_agents_demo.config import DEFAULT_CHAT_URL
+from deep_agents_demo.config import DEFAULT_CHAT_URL, SettingsError
 from deep_agents_demo.core.secrets import find_secrets, redact
 from deep_agents_demo.features.memory.updates import UPDATE_CANDIDATES, MemoryDecider
 from deep_agents_demo.providers.embeddings import Mem0EmbeddingAdapter
@@ -41,8 +41,8 @@ def make_memory(data, memory_settings, embedding_settings, embeddings):
     from mem0 import Memory
     dimensions = embedding_settings.dimensions
     if embedding_settings.model == "nvidia/nemotron-3.5-embed-8b" and dimensions != 4096:
-        raise ValueError("nvidia/nemotron-3.5-embed-8b returns 4096 dimensions in this demo. "
-                         "Set EMBEDDING_DIMENSIONS=4096; migrate any existing 1536-wide memory index.")
+        raise SettingsError("nvidia/nemotron-3.5-embed-8b returns 4096 dimensions in this demo. "
+                            "Set EMBEDDING_DIMENSIONS=4096; migrate any existing 1536-wide memory index.")
     memory = Memory.from_config({
         "history_db_path": str(data / "mem0_history.sqlite"),
         "vector_store": {"provider": "qdrant", "config": {

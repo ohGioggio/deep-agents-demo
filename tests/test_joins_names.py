@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 from deep_agents_demo.config import Paths, Settings
 from deep_agents_demo.ui.cli import commands
 from deep_agents_demo.ui.cli import main as cli
-from deep_agents_demo.ui.cli import repl
+from deep_agents_demo.ui.cli import session as chat_session
 
 BAD = ("nul", "NUL.txt", "com1", "a.")
 
@@ -20,7 +20,7 @@ def session(exists):
     chats.exists.return_value = exists
     chats.info.return_value.turns = 1
     said = []
-    built = repl.ChatSession(chats, "c1", say=lambda *a, **k: said.append(" ".join(map(str, a))))
+    built = chat_session.ChatSession(chats, "c1", say=lambda *a, **k: said.append(" ".join(map(str, a))))
     return built, said
 
 

@@ -759,7 +759,7 @@ class WiringTests(Workspace):
             Settings,
         )
         from deep_agents_demo.startup import runtime as app
-        from deep_agents_demo.ui.cli.repl import runners_for
+        from deep_agents_demo.ui.cli.runners import runners_for
         settings = Settings(chat=ChatSettings(api_key="unused", model="unused", base_url=None),
                             memory=MemorySettings(enabled=False), rag_enabled=False,
                             paths=Paths(data=self.root / "data", workspace=self.root / "ws",
@@ -798,7 +798,7 @@ class WiringTests(Workspace):
         from deep_agents_demo.providers.chat import usage_counter
         from deep_agents_demo.startup import runtime as app
         from deep_agents_demo.startup.workspace import prepare_workspace
-        from deep_agents_demo.ui.cli.repl import runners_for
+        from deep_agents_demo.ui.cli.runners import runners_for
 
         class Nowhere:
             def emit(self, event):

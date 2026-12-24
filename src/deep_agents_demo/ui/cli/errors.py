@@ -2,6 +2,7 @@
 import sys
 from contextlib import contextmanager
 
+from deep_agents_demo.config import SettingsError
 from deep_agents_demo.persistence.files import unportable_path
 from deep_agents_demo.ui.cli.visible import one_row
 
@@ -15,13 +16,11 @@ def bad_new_name(name: str) -> str:
 @contextmanager
 def opening_features():
     """For a one-shot command, around opening a feature: a wrong or missing setting or key is
-    refused there with a ValueError written for the user, so it is one line on stderr and exit 1.
-    Only a plain ValueError: a subclass (bad JSON, bad bytes) is a bug and keeps its traceback."""
+    refused there with a SettingsError, so it is one line on stderr and exit 1. Any other error,
+    a plain ValueError included, is a bug and keeps its traceback."""
     try:
         yield
-    except ValueError as error:
-        if type(error) is not ValueError:
-            raise
+    except SettingsError as error:
         print(one_row(error, strict=True), file=sys.stderr)
         raise SystemExit(1) from None
 

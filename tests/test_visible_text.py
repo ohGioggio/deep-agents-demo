@@ -25,7 +25,7 @@ from deep_agents_demo.models import events as E
 from deep_agents_demo.models.approvals import ApprovalRequest
 from deep_agents_demo.persistence.chats import ChatInfo
 from deep_agents_demo.persistence.outputs import OutputFile
-from deep_agents_demo.ui.cli import commands, repl
+from deep_agents_demo.ui.cli import commands, prompts, repl, session as chat_session
 from deep_agents_demo.ui.cli import main as cli
 from deep_agents_demo.ui.cli.loading import Notices
 from deep_agents_demo.ui.cli.prompts import CliInteraction
@@ -344,7 +344,7 @@ class SessionTests(Check):
         chats = MagicMock()
         chats.exists.return_value = True
         chats.transcript.return_value = [("You", "x" + HOSTILE)]
-        session = repl.ChatSession(chats, "c", say=said.append, fail=warned.append)
+        session = chat_session.ChatSession(chats, "c", say=said.append, fail=warned.append)
         session.handle("/history")
         session.handle("/nope" + HOSTILE)
         session.say("s" + HOSTILE)
@@ -359,7 +359,7 @@ class SessionTests(Check):
             repl._warn("w" + HOSTILE)
         self.assertSafe(err.getvalue(), "warn")
         asked = []
-        repl.confirm("delete " + HOSTILE, ask=lambda q: asked.append(q) or "n")
+        prompts.confirm("delete " + HOSTILE, ask=lambda q: asked.append(q) or "n")
         self.assertSafe(asked[0], "confirm")
 
     def test_the_menu_and_the_echoed_line(self):
@@ -377,7 +377,7 @@ class SessionTests(Check):
         output = Vt100_Output(out, lambda: Size(rows=24, columns=80), term="xterm", enable_cpr=False)
         with tempfile.TemporaryDirectory() as tmp, create_pipe_input() as pipe, \
                 create_app_session(input=pipe, output=output):
-            box = InputBox(repl.COMMANDS, list, list, Path(tmp) / "history", "c")
+            box = InputBox(chat_session.COMMANDS, list, list, Path(tmp) / "history", "c")
             timers = [threading.Timer(0.5, pipe.send_text, ["inv\u202efdp.exe"]),
                       threading.Timer(1.1, pipe.send_text, ["\r"])]
             for timer in timers:

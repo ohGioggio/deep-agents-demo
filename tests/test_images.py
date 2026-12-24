@@ -24,7 +24,7 @@ from deep_agents_demo.features.images.uploads import (
     sniff,
 )
 from deep_agents_demo.features.images.window import ImageWindow
-from deep_agents_demo.ui.cli.repl import ChatSession
+from deep_agents_demo.ui.cli.session import ChatSession
 
 SEEN = []  # the messages of every model call
 

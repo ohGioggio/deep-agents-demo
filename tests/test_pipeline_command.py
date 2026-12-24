@@ -25,7 +25,7 @@ from deep_agents_demo.persistence.pipeline_runs import PipelineRunStore
 from deep_agents_demo.persistence.runs import RunStore
 from deep_agents_demo.persistence.versioned_store import RevisionConflict
 from deep_agents_demo.providers.chat import UsageCounter
-from deep_agents_demo.ui.cli.repl import pipeline_executor
+from deep_agents_demo.ui.cli.runners import pipeline_executor
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, LLMResult
 from langchain_core.runnables import RunnableLambda
@@ -36,7 +36,7 @@ from deep_agents_demo.models.approvals import Decision
 from deep_agents_demo.persistence.versioned_store import PIPELINE_TABLES, VersionedStore
 from deep_agents_demo.ui.cli.pipeline_command import (
     PipelineCommand, PipelineCommands, parse_pipeline_command, parse_values)
-from deep_agents_demo.ui.cli.repl import ChatSession
+from deep_agents_demo.ui.cli.session import ChatSession
 
 TRIAGE_PATH = Path(__file__).parent / "fixtures" / "pipelines" / "triage.json"
 

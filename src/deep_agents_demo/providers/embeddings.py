@@ -14,6 +14,7 @@ import openai
 from langchain_core.embeddings import Embeddings
 from openai import OpenAI
 
+from deep_agents_demo.config import SettingsError
 from deep_agents_demo.providers.chat import BEFORE_ATTEMPT
 from deep_agents_demo.providers.retry import with_retries
 
@@ -31,10 +32,10 @@ class CompatibleEmbeddings(Embeddings):
             provider == "auto" and urlparse(base_url).hostname == "integrate.api.nvidia.com"
         )
         if provider not in {"auto", "nvidia", "openai"}:
-            raise ValueError("EMBEDDING_PROVIDER must be auto, nvidia or openai")
+            raise SettingsError("EMBEDDING_PROVIDER must be auto, nvidia or openai")
         # Retries are handled here (with longer waits), not by the OpenAI client.
         if client is None and not api_key:  # the OpenAI client would send OPENAI_API_KEY to this URL
-            raise ValueError("Set EMBEDDING_API_KEY: the embeddings have no key.")
+            raise SettingsError("Set EMBEDDING_API_KEY: the embeddings have no key.")
         limits = {} if timeout is None else {"timeout": timeout}
         self.client = client or OpenAI(api_key=api_key, base_url=base_url, max_retries=0, **limits)
         self.rate_limiter, self.max_retries, self.sleep = rate_limiter, max_retries, sleep

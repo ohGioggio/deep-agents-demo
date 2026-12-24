@@ -11,7 +11,7 @@ from prompt_toolkit.application import create_app_session
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
-from deep_agents_demo.ui.cli.repl import COMMANDS
+from deep_agents_demo.ui.cli.session import COMMANDS
 from deep_agents_demo.ui.cli.richui.input_box import InputBox, input_prefix_width
 from deep_agents_demo.ui.cli.richui.theme import make_console
 from deep_agents_demo.ui.cli.richui.menu import (

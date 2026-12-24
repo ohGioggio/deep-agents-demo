@@ -13,7 +13,7 @@ from deep_agents_demo.core.assembly import build_agent
 from deep_agents_demo.core.turns import turn_input
 from deep_agents_demo.persistence.chats import Chats, new_name, thread_id, valid_name
 from deep_agents_demo.ui.cli.render import format_table
-from deep_agents_demo.ui.cli.repl import ChatSession
+from deep_agents_demo.ui.cli.session import ChatSession
 
 
 class ToolFreeFakeModel(FakeMessagesListChatModel):

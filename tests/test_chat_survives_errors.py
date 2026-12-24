@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 import test_reply_stop as harness
 
 from deep_agents_demo.config import Settings
-from deep_agents_demo.ui.cli import repl as chat
+from deep_agents_demo.ui.cli import repl as chat, session as chat_session
 from deep_agents_demo.ui.cli.richui.renderer import RichRenderer
 from deep_agents_demo.ui.cli.richui.theme import make_console
 
@@ -32,7 +32,7 @@ class ErrorsKeepTheChatTests(harness.Guarded):
         session.runtime.chats.list.side_effect = sqlite3.OperationalError("database is locked")
         self.run_chat(session)
         self.assertIn("/threads failed: database is locked\n", session.text())
-        self.assertIn(chat.HELP, session.text())
+        self.assertIn(chat_session.HELP, session.text())
         self.assertNotIn("Traceback", session.text())
         self.assertEqual(session.lines, ["never read"], "exit still quits")
 
@@ -53,7 +53,7 @@ class ErrorsKeepTheChatTests(harness.Guarded):
         session.runtime.chats.list.side_effect = KeyboardInterrupt
         self.run_chat(session)
         self.assertIn("Stopped.\n", session.text())
-        self.assertIn(chat.HELP, session.text())
+        self.assertIn(chat_session.HELP, session.text())
 
     def test_a_failed_reply_is_recorded_and_the_next_message_is_answered(self):
         session = self.session(["hello", "again"], [harness.Say(fail=RuntimeError("provider down")),
@@ -69,7 +69,7 @@ class ErrorsKeepTheChatTests(harness.Guarded):
         with patch.object(chat, "runners_for", side_effect=RuntimeError("no workers")):
             self.run_chat(session)
         self.assertIn("/room failed: no workers\n", session.text())
-        self.assertIn(chat.HELP, session.text())
+        self.assertIn(chat_session.HELP, session.text())
 
     def test_the_rich_view_is_settled_after_a_failed_reply(self):
         buffer = io.StringIO()

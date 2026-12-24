@@ -30,7 +30,7 @@ from deep_agents_demo.persistence.chats import Chats, thread_id
 from deep_agents_demo.persistence.outputs import OutputStore
 from deep_agents_demo.persistence.runs import Run, RunPart, RunStore
 from deep_agents_demo.providers.chat import UsageCounter, chat_model, usage_counter
-from deep_agents_demo.ui.cli.repl import ChatSession
+from deep_agents_demo.ui.cli.session import ChatSession
 
 
 class Collect:

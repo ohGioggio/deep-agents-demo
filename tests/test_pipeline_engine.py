@@ -565,7 +565,7 @@ class EngineTests(unittest.TestCase):
     def _press_twice(self, runner, model, catalog):
         """Run triage under the real Ctrl+C handler; two SIGINTs arrive while ``summary`` runs."""
         import signal
-        from deep_agents_demo.ui.cli.repl import ctrl_c_runner
+        from deep_agents_demo.ui.cli.runners import ctrl_c_runner
         original = self.sink.emit
 
         def press(event):

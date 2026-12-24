@@ -28,7 +28,7 @@ from deep_agents_demo.ui.cli.render import (
     format_table,
     format_transcript,
 )
-from deep_agents_demo.ui.cli.repl import confirm
+from deep_agents_demo.ui.cli.prompts import confirm
 from deep_agents_demo.ui.cli.richui.theme import make_console
 from deep_agents_demo.ui.cli.richui.tables import RichTables
 from deep_agents_demo.ui.cli.visible import one_row, shown_name, visible

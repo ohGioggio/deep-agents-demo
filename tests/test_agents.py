@@ -399,7 +399,7 @@ class WiringTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
 
     def test_agents_command_lists_sources(self):
-        from deep_agents_demo.ui.cli.repl import ChatSession
+        from deep_agents_demo.ui.cli.session import ChatSession
         write(self.root / "agents" / "critic.md", CRITIC)
         registry = AgentRegistry.load([self.root / "agents"], KNOWN)
         said = []
@@ -409,7 +409,7 @@ class WiringTests(unittest.TestCase):
             self.assertIn(expected, text)
 
     def test_agents_footer_matches_reality(self):
-        from deep_agents_demo.ui.cli.repl import ChatSession
+        from deep_agents_demo.ui.cli.session import ChatSession
         write(self.root / "agents" / "gp.md", "---\nname: general-purpose\ndescription: Mine.\n---\nx")
         said = []
         ChatSession(chats=None, current="c", say=said.append,

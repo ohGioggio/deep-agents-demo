@@ -497,7 +497,7 @@ class CommandTests(Workspace):
 
     def test_the_menu_usage_is_the_room_usage(self):
         from deep_agents_demo.features.orchestration.rooms import ROOM_USAGE
-        from deep_agents_demo.ui.cli.repl import ChatSession
+        from deep_agents_demo.ui.cli.session import ChatSession
         _names, usage, _summary = ChatSession.room_command.command
         self.assertTrue(ROOM_USAGE.startswith("Usage: " + usage), usage)
 
@@ -505,7 +505,7 @@ class CommandTests(Workspace):
         from test_agents import KNOWN
 
         from deep_agents_demo.features.agents.registry import AgentRegistry
-        from deep_agents_demo.ui.cli.repl import ChatSession
+        from deep_agents_demo.ui.cli.session import ChatSession
         said, rooms = [], []
         session = ChatSession(chats=None, current="c", say=said.append,
                               agents=AgentRegistry.load([], KNOWN),
@@ -527,7 +527,7 @@ class WiringTests(Workspace):
             Settings,
         )
         from deep_agents_demo.startup import runtime as app
-        from deep_agents_demo.ui.cli.repl import runners_for
+        from deep_agents_demo.ui.cli.runners import runners_for
         settings = Settings(chat=ChatSettings(api_key="unused", model="unused", base_url=None),
                             memory=MemorySettings(enabled=False), rag_enabled=False,
                             paths=Paths(data=self.root / "data", workspace=self.root / "ws",

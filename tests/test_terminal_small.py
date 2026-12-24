@@ -19,7 +19,7 @@ from rich.console import Console
 from deep_agents_demo.persistence.chats import ChatInfo
 from deep_agents_demo.ui.cli.pipeline_command import PipelineCommand, PipelineCommands
 from deep_agents_demo.ui.cli.render import format_table, local_time
-from deep_agents_demo.ui.cli.repl import COMMANDS, ChatSession
+from deep_agents_demo.ui.cli.session import COMMANDS, ChatSession
 from deep_agents_demo.ui.cli.richui.input_box import InputBox, input_prefix_width
 from deep_agents_demo.ui.cli.richui.tables import RichTables, chats_table
 

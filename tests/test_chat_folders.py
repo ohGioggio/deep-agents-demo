@@ -40,7 +40,7 @@ from deep_agents_demo.startup.runtime import build_runtime
 from deep_agents_demo.startup.workspace import SEED_DIR, SUPERSEDED, prepare_workspace
 from deep_agents_demo.ui.cli import commands
 from deep_agents_demo.ui.cli.main import dispatch, parse_args
-from deep_agents_demo.ui.cli.repl import ChatSession
+from deep_agents_demo.ui.cli.session import ChatSession
 
 
 def ok(output=""):

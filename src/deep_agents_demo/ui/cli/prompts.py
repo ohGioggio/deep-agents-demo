@@ -2,9 +2,16 @@
 from collections.abc import Callable
 
 from deep_agents_demo.models.approvals import ApprovalRequest, Decision
-from deep_agents_demo.ui.cli.visible import approval
+from deep_agents_demo.ui.cli.visible import approval, visible
 
 APPROVE_PROMPT = "[a]pprove  [r]eject (with a reason)  [d]iff  [f]ull file > "
+
+
+def confirm(question: str, ask=input) -> bool:
+    try:
+        return ask(f"{visible(question)} [y/N] ").strip().lower() in {"y", "yes"}
+    except (EOFError, KeyboardInterrupt):
+        return False
 
 
 class CliInteraction:

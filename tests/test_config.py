@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 from deep_agents_demo.config import ChatSettings, Settings
 from deep_agents_demo.ui.cli import commands
 from deep_agents_demo.ui.cli import main as cli
-from deep_agents_demo.ui.cli import repl as chat
+from deep_agents_demo.ui.cli import repl as chat, session as chat_session
 
 
 class SettingsTests(unittest.TestCase):
@@ -282,13 +282,13 @@ class RegistryTests(unittest.TestCase):
     def test_every_command_is_in_help_and_dispatches(self):
         for name, method in chat.COMMANDS.items():
             names, usage, _summary = method.command
-            self.assertIn(usage, chat.HELP)
+            self.assertIn(usage, chat_session.HELP)
             self.assertIn(name, names)
-        self.assertEqual(chat.COMMANDS["chats"], chat.COMMANDS["threads"])
+        self.assertEqual(chat_session.COMMANDS["chats"], chat_session.COMMANDS["threads"])
         said = []
-        session = chat.ChatSession(MagicMock(), "c1", say=said.append)
+        session = chat_session.ChatSession(MagicMock(), "c1", say=said.append)
         self.assertTrue(session.handle("/HELP"))
-        self.assertEqual(said[-1], chat.HELP)
+        self.assertEqual(said[-1], chat_session.HELP)
         session.handle("/nope")
         self.assertIn("Unknown command /nope", said[-1])
 

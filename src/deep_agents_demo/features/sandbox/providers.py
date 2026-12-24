@@ -11,6 +11,7 @@ from deepagents.backends.protocol import (
 )
 from deepagents.backends.sandbox import BaseSandbox
 
+from deep_agents_demo.config import SettingsError
 from deep_agents_demo.features.sandbox.feature import sandbox_feature
 from deep_agents_demo.providers.registry import ProviderRegistry
 
@@ -180,8 +181,8 @@ SANDBOXES = ProviderRegistry("sandbox provider")
 def _daytona(settings, data, stack, say, scope=None) -> Remote:
     def connect():
         if settings.isolation == "chat":
-            raise ValueError("Daytona can't isolate chats yet. "
-                             "Set SANDBOX_ISOLATION=none to use it shared.")
+            raise SettingsError("Daytona can't isolate chats yet. "
+                                "Set SANDBOX_ISOLATION=none to use it shared.")
         # The Daytona client reads DAYTONA_API_KEY from the environment itself.
         from daytona import Daytona
         from langchain_daytona import DaytonaSandbox
@@ -268,7 +269,7 @@ def make_backend(settings, workspace, data, stack, say=None, scope=None, *, user
     try:
         provider = SANDBOXES.get(settings.provider)
     except KeyError:
-        raise ValueError(f"Unknown sandbox provider {settings.provider!r}") from None
+        raise SettingsError(f"Unknown sandbox provider {settings.provider!r}") from None
     remote = provider(settings, data, stack, say or _quiet, scope)
 
     def routed(name, scope=scope):

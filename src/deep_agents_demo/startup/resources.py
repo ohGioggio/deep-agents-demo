@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 
-from deep_agents_demo.config import Settings
+from deep_agents_demo.config import Settings, SettingsError
 from deep_agents_demo.core.decisions import LoggedDecisionModel
 from deep_agents_demo.core.secrets import redact
 from deep_agents_demo.features.documents.index import DocumentIndex
@@ -39,7 +39,7 @@ def embeddings(settings: Settings, warn: Notify | None = None) -> CompatibleEmbe
     """The embeddings client; ``warn`` receives retry warnings."""
     problem = settings.embedding_key_problem()
     if problem:
-        raise ValueError(problem)
+        raise SettingsError(problem)
     return CompatibleEmbeddings.from_settings(settings.embeddings, rate_limiter(settings.requests_per_minute),
                                               notify=warn, timeout=settings.request_timeout)
 
@@ -128,7 +128,7 @@ class Resources:
             memory = None
             if settings.memory.enabled:
                 if settings.memory_key_problem():
-                    raise ValueError(settings.memory_key_problem())
+                    raise SettingsError(settings.memory_key_problem())
                 memory = make_memory(data, settings.memory, settings.embeddings, embeddings(settings, warn))
                 stack.callback(close_memory, memory)
                 memory.warn = warn or _quiet  # each user's MemoryService warns through it

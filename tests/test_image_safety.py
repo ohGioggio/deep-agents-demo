@@ -11,7 +11,7 @@ from unittest.mock import patch
 from PIL import Image
 
 from deep_agents_demo.features.images.uploads import MAX_SIDE, ImageError, Uploads, load_image
-from deep_agents_demo.ui.cli.repl import ChatSession
+from deep_agents_demo.ui.cli.session import ChatSession
 
 
 class ImageSafetyTests(unittest.TestCase):

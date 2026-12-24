@@ -53,7 +53,7 @@ from deep_agents_demo.models.events import (
 )
 from deep_agents_demo.persistence.runs import RunStore
 from deep_agents_demo.providers.chat import usage_counter
-from deep_agents_demo.ui.cli import repl as chat
+from deep_agents_demo.ui.cli import repl as chat, runners
 from deep_agents_demo.ui.cli.render import CliRenderer
 from deep_agents_demo.ui.cli.richui.renderer import RichRenderer
 from deep_agents_demo.ui.cli.richui.theme import make_console
@@ -635,7 +635,7 @@ class ReplyTests(Guarded):
         agent = graph(model, [run_plan])
         replies, said, _ = self.replies()
         self.press_when(running, paused)
-        runner = chat.ctrl_c_runner(Plan(), True, notify=lambda message: None)
+        runner = runners.ctrl_c_runner(Plan(), True, notify=lambda message: None)
         replies.run_reply(turn_for(agent, "plan it"), CONFIG, approver=Nobody(), runners={"run_plan": runner},
                           sink=Collect())
         self.assertTrue(notes["main"], "the plan runs on the main thread")
