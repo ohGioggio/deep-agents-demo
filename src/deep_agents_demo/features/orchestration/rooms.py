@@ -11,24 +11,25 @@ Ctrl+C pauses between turns, here to let the user speak.
 """
 import json
 import re
-import threading
 import time
 import uuid
 from concurrent.futures import wait
 from dataclasses import replace
 from pathlib import Path
-from typing import Protocol
 
 from langgraph.types import interrupt
 
 from deep_agents_demo.features.orchestration.limits import Budget, _WrapUp
-from deep_agents_demo.features.orchestration.pool import DaemonPool
+from deep_agents_demo.features.orchestration.openings import (
+    POSITION_INSTRUCTION,
+    OpeningRound,
+    _Ended,
+    opening_input,
+)
 from deep_agents_demo.features.orchestration.room_decisions import (
-    DEFAULT_ASK,
     Decision,
     Minutes,
     RoomState,
-    Turn,
     parse_decision,
     parse_moderator,
     parse_position,
@@ -39,13 +40,9 @@ from deep_agents_demo.features.orchestration.room_formats import (
     format_problem,
     fixed_policy,
 )
-from deep_agents_demo.features.orchestration.runner import LockedSink, Runner, _RunFailed, _StepRun
-from deep_agents_demo.features.orchestration.swarms import WorkerAccess, _RefuseApprovals
-from deep_agents_demo.models.agents import READ_ONLY
-from deep_agents_demo.models.events import StepStarted
+from deep_agents_demo.features.orchestration.runner import Runner, _RunFailed
+from deep_agents_demo.features.orchestration.speakers import ModeratorPolicy
 
-POSITION_INSTRUCTION = ("End with a line POSITION: <your position in one sentence> "
-                        "(confidence: low|medium|high).")
 TRANSCRIPT_LIMIT = 6000   # characters of the discussion the final summary sees (the latest ones)
 REPLY_FORMAT = ('Reply with one JSON object and nothing else: {"action": "next" or "end", "turns": '
                 '[{"speaker": "<participant>", "ask": "<what they should address>"}] (at most one per '
@@ -124,86 +121,6 @@ def _text_summary(text: str) -> str:
 
 def _slug(question: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", question.lower()[:40]).strip("-") or "room"
-
-
-class SpeakerPolicy(Protocol):
-    """Decides the room's next step from its state."""
-
-    def pick(self, state: RoomState) -> Decision: ...
-
-
-class ModeratorPolicy:
-    """Asks the moderator agent who speaks next (or that the room is done). A failed
-    moderator run hands the turn to rotation, and says so in the transcript."""
-
-    def __init__(self, runner: "RoomRunner"):
-        self.runner, self.calls = runner, 0
-
-    def pick(self, state: RoomState) -> Decision:
-        self.calls += 1
-        runner = self.runner
-        if self.calls == 1:  # the first call lists every opening; later calls keep the window
-            state = replace(state, recent=list(runner.entries))
-        base = f"{runner.thread}:room:{runner.room_id}"
-        try:
-            text = runner._run_agent("moderator", runner._moderator_input(state),
-                                     f"{base}:{self.calls}:moderator")
-        except _RunFailed as error:
-            runner.lines.append(f"*(the moderator could not answer: {error})*")
-            runner.lines.append(f"*(the moderator named no participant; {state.rotation_next} speaks next)*")
-            return Decision("next", (Turn(state.rotation_next, DEFAULT_ASK),), source="rotation")
-        decision = parse_decision(text, state.participants, state.rotation_next)
-        if decision.source == "rotation":  # the speaker gets the unreadable reply as the question
-            runner.lines.append(f"*(the moderator named no participant; {state.rotation_next} speaks next)*")
-            decision = replace(decision, turns=(Turn(state.rotation_next, text.strip() or DEFAULT_ASK),))
-        return decision
-
-
-def _tools_line(names: list[str]) -> str:
-    """Tool names in first-use order, a count where one was called more than once: "ls, read_file ×2"."""
-    counts: dict[str, int] = {}
-    for name in names:
-        counts[name] = counts.get(name, 0) + 1
-    return ", ".join(f"{name} ×{count}" if count > 1 else name for name, count in counts.items())
-
-
-class _Ended(Exception):
-    """The user ended the room (or stopped it) between openings: the room's ``ended_by``."""
-
-    def __init__(self, choice: str):
-        super().__init__(choice)
-        self.choice = choice
-
-
-class _Openings:
-    """The steps of the openings, as the threads that run them see them: a step starts when its
-    opening does (on its own thread), and finishes once, whichever comes first: its run's end or a stop."""
-
-    def __init__(self, runner: "RoomRunner"):
-        self.runner, self.lock, self.started, self.closed = runner, threading.Lock(), [], set()
-
-    def start(self, name: str, number: int, total: int) -> _StepRun:
-        step = _StepRun("room", number, total, name)
-        step.attempts = 1  # an opening is one attempt
-        with self.lock:
-            self.started.append(step)
-        if not self.runner.quiet:
-            self.runner.sink.emit(StepStarted(step.id, "room", number, total, name))
-        return step
-
-    def finish(self, step: _StepRun, status: str, text: str = "") -> None:
-        with self.lock:
-            if step.id in self.closed:
-                return
-            self.closed.add(step.id)
-        self.runner.finish_step(step, status, text)
-
-    def abandon(self) -> None:
-        """A stop: every opening that started and has not finished is finished as stopped."""
-        with self.lock:
-            pending = [step for step in self.started if step.id not in self.closed]
-        for step in pending:
-            self.finish(step, "stopped")
 
 
 class RoomRunner(Runner):
@@ -336,12 +253,6 @@ class RoomRunner(Runner):
         path.write_text("\n\n".join(body) + "\n", encoding="utf-8")
         return str(path)
 
-    def _opening_input(self, question: str) -> str:
-        return (f"Question: {question}\n\n{self.room_format.instructions}\n\n"
-                "Give your own answer first. The others answer separately; "
-                "you will see their answers afterwards.\n\n"
-                "Reply with your answer only: a few short paragraphs.\n\n" + POSITION_INSTRUCTION)
-
     def _new_input(self, name: str, prompt: str) -> str:
         """A participant's later turn: only what was said since its last turn, and the minutes."""
         new = "\n\n".join(self.unseen[name]) or "(nothing new)"
@@ -354,7 +265,7 @@ class RoomRunner(Runner):
         """One run of a participant (``prompt`` None: its opening). The participant keeps one
         thread for the room; its first run, and its first run after a failed one (on a fresh
         thread), get the full input. ``options`` go to ``_run_agent``. Raises _RunFailed or _WrapUp."""
-        full = self._opening_input(question) if prompt is None else self._turn_input(question, prompt)
+        full = opening_input(self.room_format, question) if prompt is None else self._turn_input(question, prompt)
         sent_full = prompt is None or name not in self.continuing
         text = full if sent_full else self._new_input(name, prompt)
         thread = self.threads.get(name, f"{self.thread}:room:{self.room_id}:{name}")
@@ -372,155 +283,6 @@ class RoomRunner(Runner):
         self.threads[name] = self.last_thread_id
         self.continuing.add(name)
         return answer
-
-    def _open_round(self, question: str, names: list[str], turns: int) -> tuple[int, BaseException | None]:
-        """The opening round. The read-only participants open side by side on up to ``max_parallel``
-        threads; the rest open one by one after them, and Ctrl+C is honoured before each of those (the
-        user's turn, as between any two turns). Every opening is held and recorded at the end, in
-        participant order, whatever the finish order. A budget cut in the wave is the user's question,
-        asked here on the room's thread: "continue" reruns the cut openings, anything else (or no
-        interaction) ends the room the way a cut turn does. Returns (turns used, the exception that
-        ends the room or None)."""
-        read_only = getattr(self.make, "read_only", frozenset()) if self.max_parallel > 1 else frozenset()
-        parallel = [name for name in names if name in read_only][:max(0, self.max_turns - turns)]
-        others = [name for name in names if name not in parallel]
-        held: dict[str, tuple[str, str]] = {}  # participant -> (status, text) of its opening
-        ledger = _Openings(self)
-        stop: BaseException | None = None
-        counter = turns  # the step numbers: one per opening, and one more for each rerun
-        original, self.sink = self.sink, LockedSink(self.sink)  # the openings share the sink
-        try:
-            try:
-                if parallel:
-                    counter = self._open_parallel(question, parallel, counter, held, ledger)
-                    turns += len(parallel)
-                cut = [name for name in parallel if held[name][0] == "cut"]
-                if cut and self._continue_after_budget():
-                    self.budget.extend()
-                    for name in cut:  # runs again on a fresh thread, as a budget continue does
-                        self.threads[name] = self.threads.get(name, f"{self.thread}:room:{self.room_id}:{name}") + "+"
-                        counter += 1
-                        self._open_one(name, question, counter, held, ledger)
-                        if held[name][0] == "cut":
-                            break
-                    cut = [name for name in cut if held[name][0] == "cut"]
-                if cut:  # the user wrapped up, or cannot be asked: the room ends with what it has
-                    stop = _WrapUp(held[cut[0]][1])
-                else:
-                    for name in others:
-                        if turns >= self.max_turns:
-                            break
-                        if self.pause_requested:  # Ctrl+C: the user's turn before this opening
-                            self._record_openings(names, held)  # the openings so far come before the user's words
-                            held.clear()
-                            choice = self._step_in()
-                            if choice in ("user", "stopped"):
-                                stop = _Ended(choice)
-                                break
-                        turns += 1
-                        counter += 1
-                        self._open_one(name, question, counter, held, ledger)
-                        if held[name][0] == "cut":
-                            stop = _WrapUp(held[name][1])
-                            break
-            except KeyboardInterrupt:  # a second Ctrl+C: nothing waits for the openings, nothing more shows
-                self.budget.drain()
-                ledger.abandon()
-                self.sink.close()
-                raise
-        finally:
-            self._record_openings(names, held)
-            self.sink = original
-        return turns, stop
-
-    def _open_parallel(self, question: str, names: list[str], turns: int, held: dict, ledger) -> int:
-        """The wave: each read-only opening on a pool thread, at most ``max_parallel`` at a time.
-        Their text is not streamed (the openings would garble the one answer box); once the wave
-        is done, each held opening is shown whole, in participant order. Returns the turns counted."""
-        pool = DaemonPool(self.max_parallel)
-        futures = {}
-        try:
-            for offset, name in enumerate(names):
-                self.say(f"{self.label} opening: {name}")
-                futures[name] = pool.submit(self._worker_opening, name, question, turns + offset + 1, ledger)
-            try:
-                self._wait(list(futures.values()))
-            except KeyboardInterrupt:  # the openings still running are abandoned, not waited for
-                running = sum(1 for future in futures.values() if future.running())
-                if running:  # their daemon threads don't hold up quitting the chat
-                    self._stop_noticed = True
-                    self.say(f"{self.label} Stopped. {running} request(s) still running were abandoned.")
-                raise
-        finally:  # every exit, an error included: idle workers must not stay blocked on the queue
-            pool.shutdown(cancel_pending=True)  # on the normal path every future is already done
-        for name in names:
-            status, text, tools = futures[name].result()
-            held[name] = (status, text)
-            used = f"tools: {_tools_line(tools)}\n" if tools else ""  # the tools it called, unseen while it ran
-            if status == "done":
-                self.say(f"{name} (opening):\n{used}{text.strip()}")
-            elif status == "cut" and text.strip():
-                self.say(f"{name} (opening, cut short):\n{used}{text.strip()}")
-            elif status == "failed":
-                self.say(f"{name} (opening) could not answer: {text}")
-        return turns + len(names)
-
-    def _worker_opening(self, name: str, question: str, number: int, ledger) -> tuple[str, str, list[str]]:
-        """One read-only opening, on a pool thread. Its step starts here (so its timer runs from when it
-        runs), with its one attempt, refused approvals, the read-only tool limit, and no question about
-        the budget. Returns (status, text, tools it called); a stop is reported as "stopped", not raised."""
-        step = ledger.start(name, number, self.max_turns)
-        try:
-            status, text = self._opening(name, question, step, approvals=_RefuseApprovals(),
-                                         extra=(WorkerAccess(allowed=READ_ONLY),), ask_on_budget=False,
-                                         shown=False)  # shown whole after the wave (see _open_parallel)
-        except KeyboardInterrupt:  # the room was stopped while this ran
-            status, text = "stopped", ""
-        ledger.finish(step, status, text)
-        return status, text, step.tools_used()
-
-    def _open_one(self, name: str, question: str, number: int, held: dict, ledger) -> None:
-        """A sequential opening, on the room's own thread (its budget questions are asked as usual)."""
-        self.say(f"{self.label} opening: {name}")
-        step = ledger.start(name, number, self.max_turns)
-        status, text = self._opening(name, question, step)
-        ledger.finish(step, status, text)
-        held[name] = (status, text)
-
-    def _opening(self, name: str, question: str, step, **options) -> tuple[str, str]:
-        """One opening's run: (status, text) with status done, failed or cut (text: a budget wrap-up's
-        partial). A KeyboardInterrupt is not caught here."""
-        try:
-            return "done", self._participant_run(name, question, None, step=step, **options)
-        except _RunFailed as error:
-            return "failed", str(error)
-        except _WrapUp as wrap:
-            return "cut", str(wrap.args[0]) if wrap.args else ""
-
-    def _hold_position(self, name: str, text: str) -> None:
-        held = parse_position(text)
-        if held is not None:  # a reply without a POSITION line keeps the last one
-            self.positions[name] = {"position": held[0], "confidence": held[1]}
-
-    def _record_openings(self, names: list[str], held: dict) -> None:
-        """The openings that ran, into the transcript in participant order."""
-        for name in names:
-            if name not in held:
-                continue
-            status, text = held[name]
-            who = f"{name} (opening)"
-            if status == "done":
-                self.answers[name] = text
-                self._hold_position(name, text)
-                self._record(who, text, author=name)
-            elif status == "cut":
-                partial = text.strip()
-                if partial:
-                    self._hold_position(name, partial)
-                    self._record(who, partial, author=name)
-                self.lines.append(f"*({who}'s turn was cut short: the request budget ran out)*")
-            elif status == "failed":
-                self.lines.append(f"*({who} could not answer: {text})*")
 
     @staticmethod
     def _wait(futures) -> None:
@@ -572,26 +334,44 @@ class RoomRunner(Runner):
             raise
 
     def _run(self, request: dict) -> dict:
+        self._reset()
+        question = str(request.get("question", "")).strip()
+        participants = [str(p) for p in request.get("participants", [])]
+        format_name = str(request.get("format") or self.format_name).strip().lower()
+        refusal = self._refusal(participants, format_name)
+        if refusal:
+            return {"question": question, "participants": participants, "error": refusal}
+        self.room_format = FORMATS[format_name]
+        self.unseen = {name: [] for name in participants}
+        turns, ended_by, summary = self._discuss(question, participants)
+        ended_by, summary, ending, error = self._conclude(question, participants, turns, ended_by, summary)
+        outcome = self._outcome(question, participants, turns, ended_by, summary, ending, error)
+        self._write(outcome, question, participants, summary)
+        return outcome
+
+    def _reset(self) -> None:
+        """A new room: its own request budget and id, and nothing left from the last one."""
         self.budget, self.room_id = Budget(self.budget_size), uuid.uuid4().hex[:8]
         self.lines, self.entries, self.user_said = [], [], ""
         self.minutes, self.ending, self.decision_sources = Minutes(), None, {}
         self.positions, self.answers = {}, {}
         self.threads, self.continuing = {}, set()
-        question = str(request.get("question", "")).strip()
-        participants = [str(p) for p in request.get("participants", [])]
+
+    def _refusal(self, participants: list[str], format_name: str) -> str:
+        """Why this room can't be run, or "". Checked before any model call."""
         missing = [name for name in participants if not self._exists(name)]
         if missing:  # before any model call: a typo shouldn't waste the room's turns
-            return {"question": question, "participants": participants,
-                    "error": f"no agent named {missing[0]!r}; see list_agents (or /agents)"}
-        format_name = str(request.get("format") or self.format_name).strip().lower()
+            return f"no agent named {missing[0]!r}; see list_agents (or /agents)"
         problem = format_problem(format_name, participants)
         if problem:  # the same place, for the same reason
-            return {"question": question, "participants": participants, "error": problem}
+            return problem
         if format_name == "debate" and self.max_turns < 3:  # two debaters and a judge need three turns
-            return {"question": question, "participants": participants,
-                    "error": "the debate format needs ROOM_MAX_TURNS of at least 3"}
-        self.room_format = FORMATS[format_name]
-        self.unseen = {name: [] for name in participants}
+            return "the debate format needs ROOM_MAX_TURNS of at least 3"
+        return ""
+
+    def _discuss(self, question: str, participants: list[str]) -> tuple[int, str, str]:
+        """The openings and the turns, until something ends the room. Returns (turns used, what ended
+        it, the summary if the end came with one)."""
         turns = rotation = 0
         openings = list(participants) if (self.opening_round and self.room_format.opening_round) else []
         if self.room_format.policy == "moderator":
@@ -601,7 +381,7 @@ class RoomRunner(Runner):
         ended_by, summary = "", ""
         try:
             if openings:  # the opening round, before the first moderator call; counts towards max_turns
-                turns, stop = self._open_round(question, openings, turns)
+                turns, stop = OpeningRound(self).open_round(question, openings, turns)
                 if stop is not None:
                     raise stop
             while True:
@@ -639,16 +419,8 @@ class RoomRunner(Runner):
                         break
                     name, prompt = spoken.speaker, spoken.ask
                     rotation = participants.index(name) + 1
-                    if self.room_format.policy == "moderator":
-                        asker, tag = "moderator", "Moderator"
-                    else:  # a fixed format has no moderator: the format asks
-                        asker = self.room_format.name
-                        tag = f"Ask ({asker})"
-                    self.say(f"{self.label} {asker} -> {name}: {prompt.splitlines()[0][:200]}")
-                    self.lines.append(f"**{tag}:** {prompt}")
-                    judge = isinstance(policy, DebatePolicy) and name == policy.judge
                     try:
-                        self._speak(name, question, prompt, turns, verdict=judge)
+                        self._ask(policy, name, question, prompt, turns)
                     except _WrapUp:
                         turns += 1
                         raise
@@ -667,6 +439,24 @@ class RoomRunner(Runner):
             ended_by = "stopped"
         if self.ending is None and not isinstance(policy, ModeratorPolicy):
             self.ending = policy.verdict()  # a fixed format's end, when the cap came before its own
+        return turns, ended_by, summary
+
+    def _ask(self, policy, name: str, question: str, prompt: str, turns: int) -> None:
+        """One turn of a round: what is asked is shown and written down, then the participant speaks."""
+        if self.room_format.policy == "moderator":
+            asker, tag = "moderator", "Moderator"
+        else:  # a fixed format has no moderator: the format asks
+            asker = self.room_format.name
+            tag = f"Ask ({asker})"
+        self.say(f"{self.label} {asker} -> {name}: {prompt.splitlines()[0][:200]}")
+        self.lines.append(f"**{tag}:** {prompt}")
+        judge = isinstance(policy, DebatePolicy) and name == policy.judge
+        self._speak(name, question, prompt, turns, verdict=judge)
+
+    def _conclude(self, question: str, participants: list[str], turns: int, ended_by: str,
+                  summary: str) -> tuple[str, str, Decision, str]:
+        """The summary, asked for when the end did not come with one. Returns (what ended the room,
+        the summary, the end decision with its fields filled in, error)."""
         error, summary_end = "", None
         if ended_by in ("turn limit", "user", "budget", "moderator (asked for the summary)"):
             summary, summary_end, error = self._summary(question, participants, turns)
@@ -678,6 +468,11 @@ class RoomRunner(Runner):
             ending = replace(ending, decision=summary_end.decision or ending.decision,
                              dissent=summary_end.dissent or ending.dissent,
                              actions=summary_end.actions or ending.actions)
+        return ended_by, summary, ending, error
+
+    def _outcome(self, question: str, participants: list[str], turns: int, ended_by: str, summary: str,
+                 ending: Decision, error: str) -> dict:
+        """What the room returns; ``transcript`` is filled in once it is saved."""
         outcome = {"question": question, "participants": participants, "turns": turns,
                    "format": self.room_format.name,
                    "summary": summary, "transcript": "",
@@ -688,6 +483,10 @@ class RoomRunner(Runner):
                    "decision_sources": dict(self.decision_sources), **self.usage}
         if error:
             outcome["error"] = error
+        return outcome
+
+    def _write(self, outcome: dict, question: str, participants: list[str], summary: str) -> None:
+        """The transcript and the outcome as JSON, written to disk."""
         try:  # the outcome is still returned if the files can't be written; only they are lost
             outcome["transcript"] = self._save(question, participants, summary)
             if outcome["transcript"]:  # the same outcome, as JSON, beside the transcript
@@ -696,7 +495,6 @@ class RoomRunner(Runner):
         except OSError as failed:
             outcome["report_error"] = str(failed)
             self.say(f"{self.label} The transcript could not be saved: {failed}")
-        return outcome
 
     def _step_in(self) -> str:
         """Ctrl+C was pressed: the user's turn. Returns "go", "user" (/end: summarise now)

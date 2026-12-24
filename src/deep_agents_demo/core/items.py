@@ -29,12 +29,26 @@ USER, MARKETPLACE = "user", "marketplace"
 SCOPES = (USER, MARKETPLACE)
 MAX_YAML_DEPTH = 50  # far past any real frontmatter, far short of Python's recursion limit
 MAX_FILES_LISTED = 30
+MAX_FILE_LIST_CHARS = 1000  # the whole list: 30 long names would still fill the screen
 MAX_WARNINGS_LISTED = MAX_NOTES_LISTED = 10
 
 
-def _listed(values, limit: int) -> str:
-    shown = ", ".join(one_line(value) for value in values[:limit])
-    more = len(values) - limit
+def _names_shown(values) -> list[str]:
+    """The first of ``values`` as the summary lists them: at most ``MAX_FILES_LISTED``, and no more
+    than ``MAX_FILE_LIST_CHARS`` together with their commas. The first is shown whatever its length."""
+    shown, length = [], 0
+    for value in values[:MAX_FILES_LISTED]:
+        name = one_line(value)
+        length += len(name) + (2 if shown else 0)
+        if shown and length > MAX_FILE_LIST_CHARS:
+            break
+        shown.append(name)
+    return shown
+
+
+def _listed(values) -> str:
+    names = _names_shown(values)
+    shown, more = ", ".join(names), len(values) - len(names)
     return shown if more <= 0 else f"{shown} and {more} more; see the full text"
 
 
@@ -192,7 +206,8 @@ class ItemChange:
         fields = [("name", repr(self.name)), ("for", self.where()), ("description", self.description.strip()),
                   ("tools", ", ".join(self.tools_used()))]
         cut = [(what, value) for what, value in fields if one_line(value) != unbroken(value)]
-        for what, values, limit in (("file", self._files(), MAX_FILES_LISTED),
+        files = self._files()
+        for what, values, limit in (("file", files, len(_names_shown(files))),
                                     ("warning", self.warnings, MAX_WARNINGS_LISTED),
                                     ("error", self.errors, len(self.errors))):
             cut += [(what, value) for number, value in enumerate(values)
@@ -238,7 +253,7 @@ class ItemChange:
             found[MAX_NOTES_LISTED:] = [f"and {len(found) - MAX_NOTES_LISTED} more; see the diff"]
         notes = "".join(f" · {note}" for note in found)
         lines.append(f"  Changes: +{added} lines, -{removed} lines{notes} · "
-                     f"files: {_listed(self._files(), MAX_FILES_LISTED)}")
+                     f"files: {_listed(self._files())}")
         lines.append("  Checks: " + ("; ".join(map(one_line, self.errors)) if self.errors else
                                      "format OK · no credentials found"))
         lines.extend(f"  Warning: {one_line(warning)}" for warning in self.warnings[:MAX_WARNINGS_LISTED])

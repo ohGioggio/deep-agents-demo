@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from test_files import PDF
 
-from deep_agents_demo.features.files import validate as validate_module
+from deep_agents_demo.features.files import pdf_check as validate_module
 from deep_agents_demo.features.files.validate import validate
 
 REFUSED = "scripts, launch or remote actions"
