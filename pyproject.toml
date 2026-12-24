@@ -1,6 +1,6 @@
 [project]
 name = "deep-agents-demo"
-version = "0.10.1"
+version = "0.10.2"
 description = "A small Deep Agents example with tools, skills, memory and delegation"
 readme = "README.md"
 license = "MIT"
@@ -37,3 +37,8 @@ deep-agents-demo = "deep_agents_demo.ui.cli.main:main"
 [build-system]
 requires = ["uv_build>=0.13,<0.14"]
 build-backend = "uv_build"
+
+[tool.ruff]
+target-version = "py311"
+# Only rules that find mistakes: syntax, undefined or unused names, misused language features.
+lint.select = ["E9", "F", "PLE"]

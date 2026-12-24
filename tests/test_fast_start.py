@@ -8,7 +8,6 @@ import contextlib
 import dataclasses
 import io
 import json
-import math
 import signal
 import subprocess
 import sys

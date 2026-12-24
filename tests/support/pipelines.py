@@ -15,7 +15,7 @@ from support.models import call
 
 from deep_agents_demo.features.files.feature import deliver_file
 from deep_agents_demo.features.pipelines.folder import ChatFolder
-from deep_agents_demo.features.pipelines.ops import CATALOG, OpContext, capabilities
+from deep_agents_demo.features.pipelines.ops import CATALOG, OpContext
 from deep_agents_demo.features.pipelines.runner import PipelineRunner
 from deep_agents_demo.features.pipelines.validate import validate
 from deep_agents_demo.persistence.outputs import OutputStore

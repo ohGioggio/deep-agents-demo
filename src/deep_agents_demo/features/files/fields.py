@@ -12,7 +12,6 @@ field markers and runs left empty are removed; every other part is copied as it 
 """
 import io
 import re
-import shutil
 import zipfile
 
 from lxml import etree

@@ -13,7 +13,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from support.agents import SEEN, ToolRecordingModel as Model
 from support.models import call
 
-from deep_agents_demo.core.assembly import _assemble, build_agent, worker_factory
+from deep_agents_demo.core.assembly import build_agent, worker_factory
 from deep_agents_demo.features.agents.registry import AgentRegistry
 from deep_agents_demo.features.agents.builtins import BUILTIN_AGENTS
 from deep_agents_demo.features.pipelines.designer import INTERNAL_AGENTS

@@ -105,7 +105,7 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(lines, [])
 
     def test_files_table_shows_local_time(self):
-        from datetime import datetime, timezone
+        from datetime import datetime
         from types import SimpleNamespace
         from deep_agents_demo.ui.cli.render import format_files
         saved = "2026-11-30T23:30:00+00:00"

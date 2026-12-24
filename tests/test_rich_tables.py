@@ -111,7 +111,7 @@ class DiffViewTests(unittest.TestCase):
         RichTables(console).diff("--- plan.md v1\n+++ plan.md v2\n@@ -1 +1 @@\n-old line\n+new line")
         styled = console.export_text(styles=True)
         old = next(line for line in styled.splitlines() if "old line" in line)
-        self.assertIn("[", old)
+        self.assertIn("\x1b[", old)
 
     def test_files_diff_uses_tables_when_given(self):
         tables = MagicMock()

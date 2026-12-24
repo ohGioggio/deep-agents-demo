@@ -1,0 +1,27 @@
+name: Dependencies
+
+# Known vulnerabilities in the locked versions. Not part of CI: a new advisory is news about a
+# package, not a fault of the change being merged.
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.13"
+      - name: Look up the locked versions
+        # CVE-2026-137940 (Pillow): ImageMath can crash; the app never uses ImageMath, and no
+        # fixed version exists yet. Take it off once there is one.
+        run: |
+          uv export --locked --all-extras --no-emit-project -q -o "$RUNNER_TEMP/requirements.txt"
+          uvx pip-audit@2.10.1 -r "$RUNNER_TEMP/requirements.txt" --disable-pip --require-hashes --ignore-vuln CVE-2026-137940

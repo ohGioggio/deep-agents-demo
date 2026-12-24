@@ -181,7 +181,7 @@ def run_decisions(model, decisions) -> dict:
         try:
             op = decider.decide(decision.fact, decision.recent, candidates)
             score = score_decision(decision, op, ids)
-        except Exception as error:  # a failed call is a wrong answer; the run goes on
+        except Exception:  # a failed call is a wrong answer; the run goes on
             errors += 1
             op = None
             score = {"kind_ok": False, "target_ok": False if decision.target is not None else None}

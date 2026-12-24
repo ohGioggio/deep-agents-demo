@@ -99,7 +99,7 @@ def main(argv=None) -> int:
         print(f"{len(REQUESTS)} requests:")
         for n, request in enumerate(REQUESTS, 1):
             print(f"  {n}. {request}")
-        print(f"plus 1 decision-step case (needs a decide.* node):")
+        print("plus 1 decision-step case (needs a decide.* node):")
         print(f"  {DECISION_REQUEST}")
         return 0
     settings = settings_from_env()

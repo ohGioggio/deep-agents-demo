@@ -6,7 +6,6 @@ from unittest.mock import MagicMock
 
 import support.chat_harness as harness
 
-from deep_agents_demo.models.events import RunError
 from deep_agents_demo.persistence.chats import ChatInfo
 from deep_agents_demo.persistence.outputs import OutputFile
 from deep_agents_demo.ui.cli.pipeline_command import parse_pipeline_command

@@ -5,15 +5,26 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - name: Ruff (rules in pyproject.toml)
+        run: uvx ruff@0.17.8 check --output-format github
+
   test:
     name: Tests (${{ matrix.os }}, Python ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
@@ -43,3 +54,9 @@ jobs:
 
       - name: Run tests
         run: uv run python -m unittest discover -s tests -v
+
+      - name: The tests left nothing in the project's real folders
+        shell: bash
+        run: |
+          left="$(ls -d data demo_workspace demo_checkpoints.sqlite 2>/dev/null; git status --porcelain)"
+          if [ -n "$left" ]; then echo "$left"; exit 1; fi

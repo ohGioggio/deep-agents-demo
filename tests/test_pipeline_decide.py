@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import real_data_guard
-from fake_decision_model import ECHOED, FakeDecisionModel, choice, noul, reply, score
+from fake_decision_model import FakeDecisionModel, choice, noul, reply, score
 from langchain_core.decisions import Choice, Noul, Score
 from langchain_core.messages import AIMessage
 from support.agents import ToolRecordingModel as Model

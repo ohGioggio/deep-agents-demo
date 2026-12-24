@@ -348,7 +348,7 @@ class ValidateTest(unittest.TestCase):
         nodes, nxt = [merge("r")], {"r": ["s0"]}
         for i in range(12):
             nodes += [switch(f"s{i}", [{"when": cond, "go_to": f"x{i}"}, {"otherwise": f"y{i}"}]),
-                      merge(f"x{i}"), merge(f"y{i}"), merge(f"j{i}", {"a": {"$ref": f"nodes.r"}})]
+                      merge(f"x{i}"), merge(f"y{i}"), merge(f"j{i}", {"a": {"$ref": "nodes.r"}})]
             nxt[f"x{i}"] = [f"j{i}"]
             nxt[f"y{i}"] = [f"j{i}"]
             if i < 11:

@@ -1,5 +1,4 @@
 """A gateway outage is called one, and the next call reconnects."""
-import base64
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor

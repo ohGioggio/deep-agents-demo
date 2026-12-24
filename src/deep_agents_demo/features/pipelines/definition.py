@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}\Z")

@@ -7,7 +7,6 @@ import unittest
 from unittest.mock import patch
 
 import httpx
-import openai
 from fake_decision_model import noul
 from openai import OpenAI
 from support.decisions import decider_settings, good, questions

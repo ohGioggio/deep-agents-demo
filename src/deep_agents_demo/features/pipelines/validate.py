@@ -61,7 +61,6 @@ def _check_control(chk: _Checker) -> None:
 
 
 def _check_node(chk: _Checker, node, capabilities) -> None:
-    d = chk.d
     base = f"nodes[{chk.index[node.id]}]"
     ctx = ("node", node.id, node.id)
     if ":" in node.id or "|" in node.id or node.id in ("__start__", "__end__"):
