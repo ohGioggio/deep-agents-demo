@@ -66,7 +66,7 @@ the OpenShell sandbox. The five messages are those of inbox-triage. In the secon
   decision model's confidence is a different number, so 0.6 does not mean the same thing here. Five messages are
   far too few to tune it; treat the default as a placeholder.
 - **Eval.** On the same five messages `evals/pipeline_decisions.py` scored decide.classify 5/5 on both fields and
-  llm.classify 4/5 on each, in 1.5 s against 6.0 s per message (main README, "Decision models"). That is one run.
+  llm.classify 4/5 on each, in 1.5 s against 6.0 s per message ([decision models](../../../guides/decision-models.md)). That is one run.
 
 ### The first run
 

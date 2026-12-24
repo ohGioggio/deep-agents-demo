@@ -13,7 +13,6 @@ the OpenShell sandbox. The test chat was deleted afterwards.
 |---|---|
 | `pipeline.json` | The definition (same as `tests/fixtures/pipelines/triage.json`) |
 | `inbox/*.txt` | The five sample messages it was run on |
-| `reports/*.md` | The five reports the runs delivered (as they appeared in `/files`) |
 | `run-log.txt` | The terminal output of the import and the five runs, with each node's start and finish |
 | `traces.txt` | `/pipeline trace` of each run, and one node's input and output |
 

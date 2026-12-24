@@ -7,4 +7,4 @@ Files from a Claude Code `.claude/agents/` folder work as they are.
 
 Files here are loaded when the demo starts; type `/agents` to see them. The agent
 can read this folder but not change it. Subfolders are scanned too, and this
-README is ignored. See "Subagents" in the project README for details.
+README is ignored. See guides/agents.md in the project for details.
