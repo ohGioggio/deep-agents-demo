@@ -7,7 +7,7 @@ import string
 from typing import Any
 
 from ..conditions import evaluate
-from . import Op, register
+from . import NodeFailed, Op, register
 
 
 def _item_resolver(item: Any):
@@ -242,15 +242,36 @@ def _block(value: Any) -> str:
     return _cell_text(value)
 
 
+def _heading(value: Any) -> str:
+    """A title or heading as text on one line, escaped; a closing ``#`` would otherwise be dropped."""
+    text = _escape(" ".join(_lines(str(value))))
+    return re.sub(r"(^|[ \t])(#+[ \t]*)$", r"\1\\\2", text)
+
+
+def _by_heading(sections: list) -> dict:
+    """``{heading: value}``; a heading already taken (known only now) becomes ``name (2)``, ``(3)``..."""
+    out: dict[str, Any] = {}
+    for section in sections:
+        heading = section["heading"]
+        name = key = heading if isinstance(heading, str) else json.dumps(heading, ensure_ascii=False)
+        number = 2
+        while key in out:
+            key, number = f"{name} ({number})", number + 1
+        out[key] = section["value"]
+    return out
+
+
 def _render(ctx, args: dict) -> dict:
     fmt, title, sections = args["format"], args["title"], args["sections"]
+    for section in sections:  # a section that came from another node was not checked
+        if not isinstance(section, dict) or "heading" not in section or "value" not in section:
+            raise NodeFailed("invalid_value", "every report section needs 'heading' and 'value'")
     if fmt == "json":
-        content = json.dumps({"title": title, "sections": {s["heading"]: s["value"] for s in sections}},
-                             indent=2, ensure_ascii=False)
+        content = json.dumps({"title": title, "sections": _by_heading(sections)}, indent=2, ensure_ascii=False)
     else:
-        blocks = [f"# {title}"]
+        blocks = [f"# {_heading(title)}"]
         for s in sections:
-            blocks += [f"## {s['heading']}", _block(s["value"])]
+            blocks += [f"## {_heading(s['heading'])}", _block(s["value"])]
         content = "\n\n".join(blocks) + "\n"
     return {"content": content, "format": fmt}
 

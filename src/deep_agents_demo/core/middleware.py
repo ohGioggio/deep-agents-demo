@@ -149,8 +149,8 @@ class ToolAccess(AgentMiddleware):
 
 
 class CallCapState(AgentState):
-    # Checkpointed (unlike ModelCallLimitMiddleware's count), so approve-and-resume
-    # doesn't start it again; private, so it never leaks into the main agent's state.
+    # The calls of the current run. Checkpointed (unlike ModelCallLimitMiddleware's count), so
+    # approve-and-resume doesn't start it again; private, so it never leaks into the main agent's state.
     subagent_model_calls: Annotated[NotRequired[int], PrivateStateAttr]
 
 
@@ -173,6 +173,11 @@ class SubagentCallCap(AgentMiddleware):
     def __init__(self, limit: int):
         super().__init__()
         self.limit = limit
+
+    def before_agent(self, state, runtime):
+        # A new run starts at 0: a room participant keeps one thread for all its turns. Resuming a
+        # paused run doesn't come through here, so it keeps its count.
+        return {"subagent_model_calls": 0}
 
     @hook_config(can_jump_to=["end"])
     def before_model(self, state, runtime):

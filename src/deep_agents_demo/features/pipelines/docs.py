@@ -58,6 +58,9 @@ ERRORS: dict[str, tuple[str, str]] = {
     "invalid_input_type": (
         "an input has a `type` that does not exist",
         "use one of the input types the hint lists (for example `string`, `integer`, `enum`, `file`)"),
+    "invalid_limit": (
+        "a limit such as `max_chars` is negative",
+        "give a positive number, or leave the argument out"),
     "invalid_json": (
         "the file is not valid JSON, or it holds values JSON cannot store",
         "fix the syntax the message points at (quotes, commas, brackets)"),
@@ -72,6 +75,18 @@ ERRORS: dict[str, tuple[str, str]] = {
     "invalid_schema": (
         "the `schema` argument of `llm.extract` or `llm.write` breaks the supported schema subset",
         "fix what the message says: use only the supported types and keys, and stay within 3 levels"),
+    "invalid_section": (
+        "a `report.render` section lacks `heading` or `value`",
+        "give every section both"),
+    "duplicate_heading": (
+        "two sections of a JSON report have the same heading, and it keeps one value per heading",
+        "rename one"),
+    "reserved_name": (
+        "a node id or a `llm.classify` label field uses a name the app needs for itself",
+        "node ids have no `:` or `|` and are not `__start__` or `__end__`; label fields are not `reason`, `confidence` or start with `_`"),
+    "one_of_incomplete": (
+        "a `one_of` without `else` has a path on which none of its alternatives runs",
+        "add an alternative for every branch, or an `else` value"),
     "invalid_template": (
         "a `$template` string is malformed",
         "write `{\"$template\": \"text {nodes.a.field}\"}` with references that exist"),
@@ -155,6 +170,7 @@ _COMPUTED = {
                    "field `text`",
     "decide.classify@1": "one object per field of `labels`: `label` (always one of its labels, never null: "
                          "add an `other` label), `probabilities` (a number per label) and `confidence` (0–1)",
+    "decide.score@1": "`score` (a number) and `probabilities` (a number per level, keyed \"0\", \"1\", ...)",
     "llm.classify@1": "one field per label (one of its values, or null), plus `confidence` (0–1) and "
                       "`reason`",
 }
@@ -203,9 +219,11 @@ def _arg_notes(spec: dict, op_id: str = "", name: str = "") -> str:
 
 
 _NOTES = {
-    ("decide.classify@1", "labels"): "{field: [labels]}; every field needs a non-empty list of strings",
+    ("decide.classify@1", "labels"): "{field: [labels]}; every field needs a non-empty list of strings; a label "
+                                     "used in a `$ref` must have no space, dot or brace",
     ("decide.score@1", "levels"): "2 to 10 strings, lowest first; `probabilities` is keyed \"0\", \"1\", ...",
-    ("llm.classify@1", "labels"): "{field: [allowed values]}, for example {\"urgency\": [\"high\", \"low\"]}",
+    ("llm.classify@1", "labels"): "{field: [allowed values]}, for example {\"urgency\": [\"high\", \"low\"]}; "
+                                  "a field can't be named `reason` or `confidence`",
     ("report.render@1", "sections"): "items are {\"heading\": string, \"value\": any}; a null shows as a dash, an empty list as (none)",
     ("file.deliver@1", "name"): "ends in .md .txt .csv .html .tex .svg .json .png .jpg .jpeg .docx .xlsx .pptx or .pdf; "
                                 ".json, .csv, .svg and .html content must be valid",

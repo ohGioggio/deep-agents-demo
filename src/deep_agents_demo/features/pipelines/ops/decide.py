@@ -11,9 +11,9 @@ from langchain_core.decisions import Choice, Noul, NoulCriteria, Score
 from deep_agents_demo.providers.decisions import DecisionError
 from deep_agents_demo.providers.usage import CURRENT
 
+from ..rules import labels_problem, levels_problem, literal_strings
 from . import NodeFailed, Op, register
 
-LEVELS = (2, 10)  # LangChain enforces only the minimum
 QUESTION = "q"
 DECIMALS = 4  # outputs are rounded: long floats read badly in a report (and a 16-digit fraction can pass for a card number)
 
@@ -51,18 +51,9 @@ def _check(ctx, args: dict) -> dict:
     return {"probability": _round(_answer(response, QUESTION, "noul").noul)}
 
 
-def _labels_problem(labels) -> str | None:
-    if not isinstance(labels, dict) or not labels:
-        return "labels must be an object with at least one field"
-    for name, values in labels.items():
-        if not isinstance(values, list) or not values or not all(isinstance(v, str) and v for v in values):
-            return f"labels.{name} must be a non-empty list of strings"
-    return None
-
-
 def _classify(ctx, args: dict) -> dict:
     labels = args["labels"]
-    problem = _labels_problem(labels)
+    problem = labels_problem(labels)
     if problem:
         raise NodeFailed("invalid_value", problem)
     extra = f" {args['instructions']}" if args.get("instructions") else ""
@@ -79,16 +70,8 @@ def _classify(ctx, args: dict) -> dict:
     return out
 
 
-def _levels_problem(levels) -> str | None:
-    if not isinstance(levels, list) or not all(isinstance(v, str) and v for v in levels):
-        return "levels must be a list of non-empty strings"
-    if not LEVELS[0] <= len(levels) <= LEVELS[1]:
-        return f"levels needs {LEVELS[0]} to {LEVELS[1]} items, got {len(levels)}"
-    return None
-
-
 def _score(ctx, args: dict) -> dict:
-    problem = _levels_problem(args["levels"])
+    problem = levels_problem(args["levels"])
     if problem:
         raise NodeFailed("invalid_value", problem)
     response = _ask(ctx, args["text"], {QUESTION: Score(instructions=args["question"],
@@ -98,12 +81,31 @@ def _score(ctx, args: dict) -> dict:
             "probabilities": {str(level): _round(p) for level, p in answer.probabilities.items()}}
 
 
+def _probabilities(keys: list[str] | None) -> dict:
+    """The schema of ``probabilities``: its keys when the definition gives them, else any object."""
+    if keys is None:
+        return {"type": "object"}
+    # "any_use": a number that may also go where text is wanted (the check then sees no type)
+    return {"type": "object", "properties": {key: {"type": "number", "any_use": True} for key in keys}}
+
+
 def _classify_output(args: dict) -> dict:
     labels = args.get("labels")
-    one = {"type": "object", "properties": {"label": {"type": "string"}, "probabilities": {"type": "object"},
-                                            "confidence": {"type": "number"}}}
-    props = {name: one for name in (labels if isinstance(labels, dict) else {})}
+    props = {}
+    for name, values in (labels if isinstance(labels, dict) else {}).items():
+        props[name] = {"type": "object", "properties": {
+            "label": {"type": "string"}, "probabilities": _probabilities(values if literal_strings(values) else None),
+            "confidence": {"type": "number"}}}
     return {"type": "object", "properties": props, "required": list(props)}
+
+
+def _score_output(args: dict) -> dict:
+    levels = args.get("levels")
+    known = literal_strings(levels) and levels_problem(levels) is None
+    return {"type": "object", "properties": {
+        "score": {"type": "number"},
+        "probabilities": _probabilities([str(i) for i in range(len(levels))] if known else None)},
+        "required": ["score", "probabilities"]}
 
 
 register(Op(
@@ -136,8 +138,7 @@ register(Op(
     kind="model",
     args={"text": {"type": "string", "required": True}, "question": {"type": "string", "required": True},
           "levels": {"type": "array", "items": {"type": "string"}, "required": True}},
-    output={"type": "object", "properties": {"score": {"type": "number"}, "probabilities": {"type": "object"}},
-            "required": ["score", "probabilities"]},
+    output=_score_output,
     run=_score,
     needs=frozenset({"decider"}),
     example={"text": {"$ref": "nodes.read.text"}, "question": "How severe is the problem?",

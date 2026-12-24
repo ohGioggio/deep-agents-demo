@@ -680,7 +680,7 @@ class RoomRunner(Runner):
                              actions=summary_end.actions or ending.actions)
         outcome = {"question": question, "participants": participants, "turns": turns,
                    "format": self.room_format.name,
-                   "summary": summary, "transcript": self._save(question, participants, summary),
+                   "summary": summary, "transcript": "",
                    "ended_by": ended_by,
                    "note": "Tell the user the outcome; the transcript has every turn.",
                    "positions": dict(self.positions), "decision": ending.decision,
@@ -688,9 +688,14 @@ class RoomRunner(Runner):
                    "decision_sources": dict(self.decision_sources), **self.usage}
         if error:
             outcome["error"] = error
-        if outcome["transcript"]:  # the same outcome, as JSON, beside the transcript
-            Path(outcome["transcript"]).with_suffix(".json").write_text(
-                json.dumps(outcome, indent=2, ensure_ascii=False), encoding="utf-8")
+        try:  # the outcome is still returned if the files can't be written; only they are lost
+            outcome["transcript"] = self._save(question, participants, summary)
+            if outcome["transcript"]:  # the same outcome, as JSON, beside the transcript
+                Path(outcome["transcript"]).with_suffix(".json").write_text(
+                    json.dumps(outcome, indent=2, ensure_ascii=False), encoding="utf-8")
+        except OSError as failed:
+            outcome["report_error"] = str(failed)
+            self.say(f"{self.label} The transcript could not be saved: {failed}")
         return outcome
 
     def _step_in(self) -> str:

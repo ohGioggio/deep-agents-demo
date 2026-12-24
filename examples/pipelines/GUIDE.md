@@ -141,8 +141,8 @@ exist on one branch only.
 - The alternatives must never both run on one path, usually because they lie on different
   branches of one switch. If two of them can run on the same path, `/pipeline check` says
   `one_of_not_exclusive`. One alternative with an `else` is fine.
-- `else` is optional. It is used when none of the alternatives ran. Without `else`, a run
-  where none ran fails.
+- `else` is used when none of the alternatives ran. It can be left out only if one of them
+  runs on every path; otherwise the check refuses the `one_of` (`one_of_incomplete`).
 - Why it exists: a plain reference to a node on one branch is refused after the branches
   meet, because on another path that node never ran (`not_ready`).
 
@@ -259,6 +259,8 @@ that end there.
   source of `after_all`, and it is not a `switch`.
 - `status` is `completed` or `needs_input`.
 - Its own node's result may be referenced there.
+- When several ends run (parallel branches), the run's status is the most serious one
+  (`needs_input` outranks `completed`) and all their outputs are returned.
 
 ## 7. Node reference
 
@@ -275,6 +277,8 @@ deepest that fits, and an array of objects does not: use an array of strings, on
 Keys are snake_case (`max_items`, not `maxItems`), and any other key is rejected. Mark
 optional fields `nullable: true` or list them in `required`: an unset optional field that is
 not nullable is dropped, and a reference to it then fails when the run reaches it.
+A property name can't start with `_`, or be `model_config`, `model_dump` or `model_validate`
+(with their variants).
 
 <!-- generated:ops -->
 ### data.filter@1
@@ -423,7 +427,7 @@ Needs: `decider`.
 | Argument | Type | Required | Default | Notes |
 | --- | --- | --- | --- | --- |
 | `text` | string | yes |  |  |
-| `labels` | object | yes |  | {field: [labels]}; every field needs a non-empty list of strings |
+| `labels` | object | yes |  | {field: [labels]}; every field needs a non-empty list of strings; a label used in a `$ref` must have no space, dot or brace |
 | `instructions` | string | no |  |  |
 
 Output:
@@ -465,10 +469,7 @@ Needs: `decider`.
 
 Output:
 
-| Field | Type |
-| --- | --- |
-| `score` | number |
-| `probabilities` | object |
+`score` (a number) and `probabilities` (a number per level, keyed "0", "1", ...)
 
 Example:
 
@@ -659,7 +660,7 @@ Example:
 | Argument | Type | Required | Default | Notes |
 | --- | --- | --- | --- | --- |
 | `text` | string | yes |  |  |
-| `labels` | object | yes |  | {field: [allowed values]}, for example {"urgency": ["high", "low"]} |
+| `labels` | object | yes |  | {field: [allowed values]}, for example {"urgency": ["high", "low"]}; a field can't be named `reason` or `confidence` |
 | `instructions` | string | no |  |  |
 
 Output:
@@ -793,6 +794,7 @@ codes:
 | `capability_unavailable` | the node's op needs something this chat does not have, such as file output | enable it (for example `FILE_OUTPUT`, or `DECIDER_ENABLED` for the `decide.*` ops), or leave that op out |
 | `condition_too_deep` | a condition nests `any`, `all` and `not` more than 4 levels deep | flatten it: put several tests in one `any` or `all` list |
 | `cycle` | the control graph loops back to a node it already passed | remove the edge that goes back; pipelines have no loops |
+| `duplicate_heading` | two sections of a JSON report have the same heading, and it keeps one value per heading | rename one |
 | `duplicate_node` | two nodes have the same `id` | give every node its own id |
 | `invalid_condition` | a condition is malformed: it is not an object, an `any`/`all` list is empty, or `left`, `op` or `right` is missing, unknown or extra | write `{"left": ..., "op": ..., "right": ...}` with a known op (`is_null` and `not_null` take no `right`), or one `any`, `all` or `not` |
 | `invalid_control` | a barrier in `control.after_all` lists no `from` node | list at least one node in `from` |
@@ -800,9 +802,11 @@ codes:
 | `invalid_finish` | a `finish` entry has a bad `status` or `outputs` | use `status` `completed` or `needs_input`, and make `outputs` an object |
 | `invalid_input_type` | an input has a `type` that does not exist | use one of the input types the hint lists (for example `string`, `integer`, `enum`, `file`) |
 | `invalid_json` | the file is not valid JSON, or it holds values JSON cannot store | fix the syntax the message points at (quotes, commas, brackets) |
+| `invalid_limit` | a limit such as `max_chars` is negative | give a positive number, or leave the argument out |
 | `invalid_name` | an input name is not a valid name | use letters, digits and underscores, starting with a letter or underscore |
 | `invalid_route` | a `switch` route is malformed, `routes` is on a node that is not a `switch`, or `control.next` starts from a `switch` | write routes as `{"when": condition, "go_to": ID}` ending with `{"otherwise": ID}`, and let a switch continue only through its routes |
 | `invalid_schema` | the `schema` argument of `llm.extract` or `llm.write` breaks the supported schema subset | fix what the message says: use only the supported types and keys, and stay within 3 levels |
+| `invalid_section` | a `report.render` section lacks `heading` or `value` | give every section both |
 | `invalid_template` | a `$template` string is malformed | write `{"$template": "text {nodes.a.field}"}` with references that exist |
 | `invalid_type` | a value has the wrong JSON type, for example `nodes` is not a list | use the type the message names |
 | `invalid_value` | a value has the right type but a wrong shape, for example a `$ref` with other keys beside it | keep each special form alone: `$ref` only, `$template` only, `one_of` with a list of node references |
@@ -813,7 +817,9 @@ codes:
 | `not_ready` | a value uses a node that has not surely run by then on every path | wrap it in `one_of` with the alternatives that could have run, plus `else` if none may have, or use a node that always runs earlier |
 | `not_supported` | the definition uses something this version does not have, such as `for_each` | remove it; use `data.filter` or write the steps out |
 | `not_terminal` | a `finish` entry names a node that has outgoing edges, or a `switch` | put `finish` on a node where a path ends |
+| `one_of_incomplete` | a `one_of` without `else` has a path on which none of its alternatives runs | add an alternative for every branch, or an `else` value |
 | `one_of_not_exclusive` | a `one_of` lists nodes that can run on the same path, or lists a node twice | list only nodes that can never run together (usually different branches of a `switch`); one alternative with `else` is fine |
+| `reserved_name` | a node id or a `llm.classify` label field uses a name the app needs for itself | node ids have no `:` or `\|` and are not `__start__` or `__end__`; label fields are not `reason`, `confidence` or start with `_` |
 | `switch_without_otherwise` | the last route of a `switch` is not `{"otherwise": ID}` | end the routes with an `otherwise` route |
 | `too_complex` | the graph has too many `switch` paths (more than 10,000) to check | split the pipeline or use fewer switches in a row |
 | `too_large` | the definition is larger than 64 KB | shorten it: fewer nodes, shorter text, smaller examples |

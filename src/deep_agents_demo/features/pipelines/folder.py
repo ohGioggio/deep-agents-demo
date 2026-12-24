@@ -18,6 +18,8 @@ import shlex
 import uuid
 from pathlib import Path
 
+from deep_agents_demo.persistence.files import unportable_path
+
 EXISTS = 17  # exit code of "this path is already there"
 IS_DIR = 20  # exit code of "this path is a folder"
 FAILED = 22  # exit code of "the source could not be removed"
@@ -130,11 +132,16 @@ class ChatFolder:
                 raise OSError(f"{candidate} could not be created ({output.strip()[:200] or 'exit code ' + str(code)})")
         raise OSError("no free name")
 
-    def write_new(self, rel: str, data: bytes) -> str:
-        """Write ``data`` to ``rel``, or to ``name-2.ext``... when that exists; the path used."""
+    def write_new(self, rel: str, data: bytes, *, remember=None) -> str:
+        """Write ``data`` to ``rel``, or to ``name-2.ext``... when that exists; the path used.
+        ``remember(path)`` is called with each name before it is tried."""
         rel = self.safe(rel)
         if self.mode == "local":
-            for candidate in self._candidates(rel):
+            # The host's disk: on Windows "a: b.md" would hide the text in a stream of the file "a".
+            problem = unportable_path(rel) if os.name == "nt" else None
+            if problem:
+                raise PathError(problem)
+            for candidate in self._noting(self._candidates(rel), remember):
                 path = self._host(candidate)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 try:
@@ -149,7 +156,7 @@ class ChatFolder:
         if uploaded.error:
             raise OSError(f"{rel} could not be written ({uploaded.error})")
         try:
-            return self._link(temp, self._candidates(rel), remove_source=False)
+            return self._link(temp, self._noting(self._candidates(rel), remember), remove_source=False)
         finally:
             try:
                 self._run(f"rm -f -- {shlex.quote(temp)}")

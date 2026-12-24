@@ -29,7 +29,7 @@ An input with no `default` is required at run time.
 - a literal: string, number, boolean, null, list or object;
 - `{"$ref": "inputs.NAME"}`, `{"$ref": "nodes.ID"}` or `{"$ref": "nodes.ID.FIELD"}` (fields nest: `nodes.ID.FIELD.SUB`). Inputs have no fields. A `$ref` has no other key. A switch has no result;
 - `{"$template": "text {nodes.read.stem} {inputs.name}"}`: builds a string; only a string, number or boolean fits in `{}`, never a list, an object or a field that can be null (the run fails); write `{{` and `}}` for literal braces; no other key;
-- `{"one_of": [{"$ref": "nodes.A"}, {"$ref": "nodes.B.field"}], "else": VALUE}`: the value of the one alternative that ran. Alternatives are node `$ref`s only, and must be nodes that never both run on one path, usually different branches of a switch. One alternative with `else` is fine. `else` is optional; without it, the run fails when none ran.
+- `{"one_of": [{"$ref": "nodes.A"}, {"$ref": "nodes.B.field"}], "else": VALUE}`: the value of the one alternative that ran. Alternatives are node `$ref`s only, and must be nodes that never both run on one path, usually different branches of a switch. One alternative with `else` is fine. `else` is optional only when one alternative runs on every path; otherwise the check refuses it (`one_of_incomplete`).
 
 **`control`:**
 - `start`: the first node's id (required);
@@ -40,9 +40,9 @@ A node with several incoming edges is allowed only when no run can fire two of t
 
 **Conditions** are described in the switch block below. `eq` and `ne` also compare lists: `{"left": {"$ref": "nodes.x.items"}, "op": "eq", "right": []}` tests for an empty list. `any` and `all` take non-empty lists. `lt`, `lte`, `gt` and `gte` fail at run time on null, so test `is_null` first, as the first item of an `any` (or `not_null` first in an `all`): the rest is skipped once it decides.
 
-**`outputs`:** `{"name": VALUE}`, what the run returns. **`finish`:** `{"NODE": {"status": "completed" | "needs_input", "outputs": {...}}}` on a node where a path ends; its own result may be referenced.
+**`outputs`:** `{"name": VALUE}`, what the run returns. **`finish`:** `{"NODE": {"status": "completed" | "needs_input", "outputs": {...}}}` on a node where a path ends; its own result may be referenced. If parallel ends run, `needs_input` outranks `completed`.
 
-**Schemas** (the `schema` argument of `llm.extract` and `llm.write`) use a small subset of JSON Schema, spelled exactly like this. The top level must be `"type": "object"`. Keys per type, and no others:
+**Schemas** (the `schema` argument of `llm.extract` and `llm.write`) use a small subset of JSON Schema, spelled exactly like this. Property names can't start with `_`. The top level must be `"type": "object"`. Keys per type, and no others:
 - `object`: `type`, `properties`, `required` (names that are in `properties`), `nullable`, `description`
 - `array`: `type`, `items` (required), `max_items`, `nullable`, `description`
 - `string`: `type`, `max_length`, `enum` (non-empty list of strings), `nullable`, `description`

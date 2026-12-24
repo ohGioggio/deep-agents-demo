@@ -29,7 +29,7 @@ An input with no `default` is required at run time.
 - a literal: string, number, boolean, null, list or object;
 - `{"$ref": "inputs.NAME"}`, `{"$ref": "nodes.ID"}` or `{"$ref": "nodes.ID.FIELD"}` (fields nest: `nodes.ID.FIELD.SUB`). Inputs have no fields. A `$ref` has no other key. A switch has no result;
 - `{"$template": "text {nodes.read.stem} {inputs.name}"}`: builds a string; only a string, number or boolean fits in `{}`, never a list, an object or a field that can be null (the run fails); write `{{` and `}}` for literal braces; no other key;
-- `{"one_of": [{"$ref": "nodes.A"}, {"$ref": "nodes.B.field"}], "else": VALUE}`: the value of the one alternative that ran. Alternatives are node `$ref`s only, and must be nodes that never both run on one path, usually different branches of a switch. One alternative with `else` is fine. `else` is optional; without it, the run fails when none ran.
+- `{"one_of": [{"$ref": "nodes.A"}, {"$ref": "nodes.B.field"}], "else": VALUE}`: the value of the one alternative that ran. Alternatives are node `$ref`s only, and must be nodes that never both run on one path, usually different branches of a switch. One alternative with `else` is fine. `else` is optional only when one alternative runs on every path; otherwise the check refuses it (`one_of_incomplete`).
 
 **`control`:**
 - `start`: the first node's id (required);
@@ -40,9 +40,9 @@ A node with several incoming edges is allowed only when no run can fire two of t
 
 **Conditions** are described in the switch block below. `eq` and `ne` also compare lists: `{"left": {"$ref": "nodes.x.items"}, "op": "eq", "right": []}` tests for an empty list. `any` and `all` take non-empty lists. `lt`, `lte`, `gt` and `gte` fail at run time on null, so test `is_null` first, as the first item of an `any` (or `not_null` first in an `all`): the rest is skipped once it decides.
 
-**`outputs`:** `{"name": VALUE}`, what the run returns. **`finish`:** `{"NODE": {"status": "completed" | "needs_input", "outputs": {...}}}` on a node where a path ends; its own result may be referenced.
+**`outputs`:** `{"name": VALUE}`, what the run returns. **`finish`:** `{"NODE": {"status": "completed" | "needs_input", "outputs": {...}}}` on a node where a path ends; its own result may be referenced. If parallel ends run, `needs_input` outranks `completed`.
 
-**Schemas** (the `schema` argument of `llm.extract` and `llm.write`) use a small subset of JSON Schema, spelled exactly like this. The top level must be `"type": "object"`. Keys per type, and no others:
+**Schemas** (the `schema` argument of `llm.extract` and `llm.write`) use a small subset of JSON Schema, spelled exactly like this. Property names can't start with `_`. The top level must be `"type": "object"`. Keys per type, and no others:
 - `object`: `type`, `properties`, `required` (names that are in `properties`), `nullable`, `description`
 - `array`: `type`, `items` (required), `max_items`, `nullable`, `description`
 - `string`: `type`, `max_length`, `enum` (non-empty list of strings), `nullable`, `description`
@@ -130,7 +130,7 @@ Needs: `decider`.
 | Argument | Type | Required | Default | Notes |
 | --- | --- | --- | --- | --- |
 | `text` | string | yes |  |  |
-| `labels` | object | yes |  | {field: [labels]}; every field needs a non-empty list of strings |
+| `labels` | object | yes |  | {field: [labels]}; every field needs a non-empty list of strings; a label used in a `$ref` must have no space, dot or brace |
 | `instructions` | string | no |  |  |
 
 Output:
@@ -151,10 +151,7 @@ Needs: `decider`.
 
 Output:
 
-| Field | Type |
-| --- | --- |
-| `score` | number |
-| `probabilities` | object |
+`score` (a number) and `probabilities` (a number per level, keyed "0", "1", ...)
 
 ### file.read_text@1
 
@@ -267,7 +264,7 @@ the object described by its `schema` argument
 | Argument | Type | Required | Default | Notes |
 | --- | --- | --- | --- | --- |
 | `text` | string | yes |  |  |
-| `labels` | object | yes |  | {field: [allowed values]}, for example {"urgency": ["high", "low"]} |
+| `labels` | object | yes |  | {field: [allowed values]}, for example {"urgency": ["high", "low"]}; a field can't be named `reason` or `confidence` |
 | `instructions` | string | no |  |  |
 
 Output:
@@ -344,6 +341,7 @@ Each problem is reported as `path: message (hint) [code]`. The code is in square
 - `capability_unavailable`: enable it (for example `FILE_OUTPUT`, or `DECIDER_ENABLED` for the `decide.*` ops), or leave that op out
 - `condition_too_deep`: flatten it: put several tests in one `any` or `all` list
 - `cycle`: remove the edge that goes back; pipelines have no loops
+- `duplicate_heading`: rename one
 - `duplicate_node`: give every node its own id
 - `invalid_condition`: write `{"left": ..., "op": ..., "right": ...}` with a known op (`is_null` and `not_null` take no `right`), or one `any`, `all` or `not`
 - `invalid_control`: list at least one node in `from`
@@ -351,9 +349,11 @@ Each problem is reported as `path: message (hint) [code]`. The code is in square
 - `invalid_finish`: use `status` `completed` or `needs_input`, and make `outputs` an object
 - `invalid_input_type`: use one of the input types the hint lists (for example `string`, `integer`, `enum`, `file`)
 - `invalid_json`: fix the syntax the message points at (quotes, commas, brackets)
+- `invalid_limit`: give a positive number, or leave the argument out
 - `invalid_name`: use letters, digits and underscores, starting with a letter or underscore
 - `invalid_route`: write routes as `{"when": condition, "go_to": ID}` ending with `{"otherwise": ID}`, and let a switch continue only through its routes
 - `invalid_schema`: fix what the message says: use only the supported types and keys, and stay within 3 levels
+- `invalid_section`: give every section both
 - `invalid_template`: write `{"$template": "text {nodes.a.field}"}` with references that exist
 - `invalid_type`: use the type the message names
 - `invalid_value`: keep each special form alone: `$ref` only, `$template` only, `one_of` with a list of node references
@@ -364,7 +364,9 @@ Each problem is reported as `path: message (hint) [code]`. The code is in square
 - `not_ready`: wrap it in `one_of` with the alternatives that could have run, plus `else` if none may have, or use a node that always runs earlier
 - `not_supported`: remove it; use `data.filter` or write the steps out
 - `not_terminal`: put `finish` on a node where a path ends
+- `one_of_incomplete`: add an alternative for every branch, or an `else` value
 - `one_of_not_exclusive`: list only nodes that can never run together (usually different branches of a `switch`); one alternative with `else` is fine
+- `reserved_name`: node ids have no `:` or `|` and are not `__start__` or `__end__`; label fields are not `reason`, `confidence` or start with `_`
 - `switch_without_otherwise`: end the routes with an `otherwise` route
 - `too_complex`: split the pipeline or use fewer switches in a row
 - `too_large`: shorten it: fewer nodes, shorter text, smaller examples

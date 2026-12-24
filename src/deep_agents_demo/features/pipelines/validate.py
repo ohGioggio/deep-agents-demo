@@ -9,12 +9,14 @@ all such scenarios.
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import Any
 
 from .conditions import _BINARY, _COMPARE, _UNARY
 from .definition import (Definition, DefinitionError, Diagnostic, InputSpec,
                          parse_definition)
+from .rules import is_special, labels_problem, levels_problem, reserved_label
 from .schema import check_schema
 from .values import ValueResolutionError, ref_target, template_refs
 
@@ -25,6 +27,8 @@ _FINISH_KEYS = {"status", "outputs"}
 _LITERAL_SCHEMA_OPS = ("llm.extract@1", "llm.write@1")
 # (op id, arg name) pairs whose value is a condition rather than a plain value
 _CONDITION_ARGS = {("data.filter@1", "where")}
+_LIMIT_ARGS = {("llm.summarize@1", "max_chars"), ("llm.write@1", "max_chars")}
+_CLASSIFY_OPS = ("llm.classify@1", "decide.classify@1")
 _SCALARS = ("string", "integer", "number", "boolean", "file")
 _NUMERIC = ("integer", "number")
 
@@ -143,6 +147,7 @@ class _Scenario:
     reached: int  # bit mask of the nodes that run
     anc: list  # per node: bit mask of the nodes that surely ran before it
     multi: list  # nodes started by more than one fired edge
+    chosen: dict  # switch bit position -> the target it took
 
 
 def _count_bound(g: _Graph) -> int:
@@ -214,7 +219,7 @@ def _scenarios(d: Definition, cap: int = MAX_PATHS) -> tuple[_Graph, list[_Scena
                 pos += 1
                 chosen[i] = options[k]
         del prefix[pos:]
-        out.append(_Scenario(reached, anc, multi))
+        out.append(_Scenario(reached, anc, multi, chosen))
         if len(out) > cap:
             raise TooComplex(f"more than {cap} paths")
         while prefix and prefix[-1][0] + 1 == prefix[-1][1]:
@@ -298,13 +303,24 @@ class _Use:
     alt: bool = False
 
 
+@dataclass
+class _OneOf:
+    path: str
+    kind: str  # "node" | "end" | "finish", as in _Use
+    consumer: str | None
+    names: list[str]
+    covering: bool  # it has no else, so one alternative must have run
+    unless: tuple[str, ...]  # inside an else: read only when none of these ran
+
+
 class _Checker:
     def __init__(self, d: Definition, catalog: dict) -> None:
         self.d = d
         self.catalog = catalog
         self.diags: list[Diagnostic] = []
         self.uses: list[_Use] = []
-        self.one_ofs: list[tuple[str, str | None, list[str]]] = []  # (path, consumer node, alternatives)
+        self.one_ofs: list[_OneOf] = []
+        self.unless: tuple[str, ...] = ()  # the alternatives of the one_ofs whose else we are in
         self.index = {n: i for i, n in enumerate(d.nodes)}
 
     def add(self, code, path, message, hint="", node=None):
@@ -383,7 +399,7 @@ class _Checker:
                     return None
                 schema = props[f]
                 walked.append(f)
-        kind_ = schema.get("type") if isinstance(schema, dict) else None
+        kind_ = schema.get("type") if isinstance(schema, dict) and not schema.get("any_use") else None
         if template and kind_ in ("object", "array"):
             self.add("type_mismatch", path, f"only scalars can be interpolated into a $template, '{text}' is an {kind_}",
                      node=node)
@@ -467,9 +483,12 @@ class _Checker:
             types.append(have)
             if target[1] in self.d.nodes:
                 names.append(target[1])
-        self.one_ofs.append((path, ctx[1] if ctx[0] == "node" else None, names))
+        covering = "else" not in value and len(names) == len(alts)
+        self.one_ofs.append(_OneOf(path, ctx[0], ctx[1], names, covering, self.unless))
         if "else" in value:
+            outer, self.unless = self.unless, self.unless + tuple(names)
             types.append(self.walk(value["else"], want, f"{path}.else", ctx))
+            self.unless = outer
         return types[0] if types and all(t == types[0] for t in types) else None
 
     # -- conditions
@@ -595,6 +614,9 @@ def _check_node(chk: _Checker, node, capabilities) -> None:
     d = chk.d
     base = f"nodes[{chk.index[node.id]}]"
     ctx = ("node", node.id, node.id)
+    if ":" in node.id or "|" in node.id or node.id in ("__start__", "__end__"):
+        chk.add("reserved_name", f"{base}.id", f"'{node.id}' can't be a node id: rename it (no ':' or '|', "
+                "and not __start__ or __end__)", node=node.id)
     if node.op == "switch":
         _check_switch(chk, node, base, ctx)
         return
@@ -637,40 +659,41 @@ def _check_node(chk: _Checker, node, capabilities) -> None:
                     chk.add("invalid_schema", path, err, node=node.id)
         else:
             chk.walk(value, op.args[name], path, ctx)
-        if (node.op, name) in _DECIDE_CHECKS:
-            problem = _DECIDE_CHECKS[(node.op, name)](value)
+        if node.op in _CLASSIFY_OPS and name == "labels":
+            problem = labels_problem(value, written=True)
             if problem:
                 chk.add("invalid_value", path, problem, node=node.id)
+            elif node.op == "llm.classify@1" and reserved_label(value):
+                chk.add("reserved_name", path, reserved_label(value), node=node.id)
+        elif node.op == "decide.score@1" and name == "levels":
+            problem = levels_problem(value, written=True)
+            if problem:
+                chk.add("invalid_value", path, problem, node=node.id)
+        elif (node.op, name) in _LIMIT_ARGS and isinstance(value, int) and value < 0:
+            chk.add("invalid_limit", path, f"{name} can't be negative; give a positive number or leave it out",
+                    node=node.id)
+        elif node.op == "report.render@1" and name == "sections" and isinstance(value, list):
+            _check_sections(chk, node, value, path)
 
 
-def _is_ref(value: Any) -> bool:
-    return isinstance(value, dict) and "$ref" in value
+def _check_sections(chk: _Checker, node, sections: list, path: str) -> None:
+    """A report's written-out sections: heading and value each, and no heading twice in JSON."""
+    seen: set[str] = set()
+    for i, section in enumerate(sections):
+        if not isinstance(section, dict) or is_special(section):
+            continue  # a type mismatch already, or only known at run time
+        missing = [key for key in ("heading", "value") if key not in section]
+        if missing:
+            chk.add("invalid_section", f"{path}[{i}]", f"a report section needs 'heading' and 'value'; add "
+                    f"{' and '.join(repr(m) for m in missing)}", node=node.id)
+        heading = section.get("heading")
+        if node.args.get("format") == "json" and isinstance(heading, str):
+            if heading in seen:
+                chk.add("duplicate_heading", f"{path}[{i}].heading", f"two sections are headed '{heading}' and a "
+                        "JSON report keeps one value per heading; rename one", node=node.id)
+            seen.add(heading)
 
 
-def _labels_problem(labels: Any) -> str | None:
-    """decide.classify's labels: field -> a non-empty list of strings (a $ref can't be checked here)."""
-    if _is_ref(labels):
-        return None
-    if not isinstance(labels, dict) or not labels:
-        return "labels must be an object with at least one field, for example {\"urgency\": [\"high\", \"low\"]}"
-    for name, values in labels.items():
-        if _is_ref(values):
-            continue
-        if not isinstance(values, list) or not values or not all(isinstance(v, str) and v for v in values):
-            return f"labels.{name} must be a non-empty list of strings"
-    return None
-
-
-def _levels_problem(levels: Any) -> str | None:
-    """decide.score's levels: 2 to 10 strings (LangChain checks only the minimum)."""
-    if _is_ref(levels) or not isinstance(levels, list):
-        return None
-    if not 2 <= len(levels) <= 10:
-        return f"levels needs 2 to 10 items, got {len(levels)}"
-    return None
-
-
-_DECIDE_CHECKS = {("decide.classify@1", "labels"): _labels_problem, ("decide.score@1", "levels"): _levels_problem}
 # How a capability is named in the "needs" message, where "which is not available here" is not enough.
 _CAPABILITY_PHRASES = {"decider": "a decision model (set DECIDER_ENABLED=true)"}
 
@@ -799,9 +822,32 @@ def _check_joins(chk: _Checker, g: _Graph, scenarios: list[_Scenario]) -> None:
                 hint="join parallel branches with control.after_all, not several next edges", node=tgt)
 
 
+def _possible(d: Definition, g: _Graph, scenarios: list[_Scenario]) -> list[_Scenario]:
+    """The scenarios that can happen: switches with the same conditions take the same route."""
+    same: dict[str, dict] = {}  # conditions -> {switch: {target: the routes that lead to it}}
+    for node in d.nodes.values():
+        whens = json.dumps([r["when"] for r in node.routes if "when" in r], sort_keys=True)
+        if node.op != "switch" or "one_of" in whens:  # a one_of can read differently later in a run
+            continue
+        routes = same.setdefault(whens, {}).setdefault(g.idx[node.id], {})
+        for i, route in enumerate(node.routes):
+            target = route.get("go_to", route.get("otherwise"))
+            if isinstance(target, str) and target in g.idx:
+                routes.setdefault(g.idx[target], set()).add(i)
+
+    def agree(s: _Scenario, group: dict) -> bool:
+        taken = [routes.get(s.chosen[i], set()) for i, routes in group.items() if i in s.chosen]
+        return not taken or bool(set.intersection(*taken))
+
+    return [s for s in scenarios if all(agree(s, group) for group in same.values())]
+
+
 def _check_one_ofs(chk: _Checker, g: _Graph, scenarios: list[_Scenario]) -> None:
+    possible = {s.reached for s in _possible(chk.d, g, scenarios)}
     reached_sets = {s.reached for s in scenarios}  # scenarios often share a node set
-    for path, consumer, names in chk.one_ofs:
+    for one in chk.one_ofs:
+        path, names = one.path, one.names
+        consumer = one.consumer if one.kind == "node" else None
         mask = 0
         for nm in names:
             mask |= 1 << g.idx[nm]
@@ -813,6 +859,14 @@ def _check_one_ofs(chk: _Checker, g: _Graph, scenarios: list[_Scenario]) -> None
                     hint="one_of is for alternatives on different branches of one switch", node=consumer)
         elif len(set(names)) < len(names) and any(r & mask for r in reached_sets):
             chk.add("one_of_not_exclusive", path, "the same node is listed twice", node=consumer)
+        elif one.covering:
+            unless = 0
+            for nm in one.unless:
+                unless |= 1 << g.idx[nm]
+            reader = 0 if one.consumer is None else 1 << g.idx[one.consumer]
+            if any(not r & mask and not r & unless and r & reader == reader for r in possible):
+                chk.add("one_of_incomplete", path, "on some paths none of the alternatives runs; add an "
+                        "alternative for every branch, or an 'else' value", node=consumer)
 
 
 def _check_ready(chk: _Checker, g: _Graph, scenarios: list[_Scenario]) -> None:

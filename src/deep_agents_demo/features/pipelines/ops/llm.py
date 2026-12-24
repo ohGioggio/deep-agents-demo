@@ -5,10 +5,13 @@ import json
 import secrets
 from typing import Any
 
+from langchain_core.exceptions import ModelRefusalError
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from openai import ContentFilterFinishReasonError, LengthFinishReasonError
 from pydantic import BaseModel
 
-from ..schema import check_schema, check_value, to_model
+from ..rules import labels_problem, reserved_label
+from ..schema import check_schema, check_value, stated_limits, to_model
 from . import NodeFailed, Op, register
 
 SYSTEM = (
@@ -20,6 +23,8 @@ SYSTEM = (
 )
 DEFAULT_MAX_CHARS = 800
 ERROR_TEXT = 500  # the most of a parser/schema error fed back into the retry prompt
+# What a bad reply raises (parser and pydantic errors are ValueErrors); anything else is the provider's.
+_BAD_REPLY = (ValueError, ModelRefusalError, LengthFinishReasonError, ContentFilterFinishReasonError)
 _TEXT = {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}
 
 
@@ -89,8 +94,11 @@ def _ask(ctx, schema: dict, task: str, text: str | None = None, label: str = "Th
         reply = ""
         try:
             raw = runner.invoke(messages)
-        except Exception as e:  # noqa: BLE001 - a parser/provider refusal counts as an invalid reply
+        except _BAD_REPLY as e:
             errors = [f"the reply could not be parsed ({type(e).__name__}: {e})"]
+        except Exception as e:  # noqa: BLE001 - asking again would not fix a provider error
+            raise NodeFailed("model_error", f"the model request failed ({type(e).__name__}: {e})"[:ERROR_TEXT]) \
+                from None
         else:
             value = raw.model_dump() if isinstance(raw, BaseModel) else raw
             value = _prune(clean, value)
@@ -120,13 +128,18 @@ def _summarize(ctx, args: dict) -> dict:
     return _ask(ctx, schema, task, args["text"])
 
 
+def _with_limits(task: str, schema: dict) -> str:
+    lines = stated_limits(schema)
+    return task + "\nLimits:\n" + "\n".join(f"- {line}" for line in lines) if lines else task
+
+
 def _extract(ctx, args: dict) -> dict:
     schema = args["schema"]
     errors = check_schema(schema)
     if errors:
         raise NodeFailed("invalid_schema", "; ".join(errors))
     task = f"Extract the requested fields from the document.\n{args['instructions']}"
-    return _ask(ctx, schema, task, args["text"])
+    return _ask(ctx, schema, _with_limits(task, schema), args["text"])
 
 
 def _classify_schema(labels: Any) -> dict:
@@ -142,6 +155,9 @@ def _classify_schema(labels: Any) -> dict:
 
 
 def _classify(ctx, args: dict) -> dict:
+    problem = labels_problem(args["labels"]) or reserved_label(args["labels"])
+    if problem:
+        raise NodeFailed("invalid_value", problem)
     schema = dict(_classify_schema(args["labels"]), _confidence=True)
     lines = [f"- {name}: one of {values}, or null if the document doesn't support any"
              for name, values in args["labels"].items()]
@@ -164,7 +180,7 @@ def _write(ctx, args: dict) -> dict:
         if errors:
             raise NodeFailed("invalid_schema", "; ".join(errors))
     context = json.dumps(args.get("context") or {}, ensure_ascii=False, indent=2, default=str)
-    return _ask(ctx, schema, args["instructions"], context, "Context (data):")
+    return _ask(ctx, schema, _with_limits(args["instructions"], schema), context, "Context (data):")
 
 
 def _schema_or_text(args: dict) -> dict:

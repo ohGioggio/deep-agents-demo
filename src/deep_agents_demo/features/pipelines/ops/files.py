@@ -66,12 +66,26 @@ def _read_text(ctx, args: dict) -> dict:
             "text": text, "chars": len(text)}
 
 
+def _write_once(ctx, rel: str, data: bytes) -> str:
+    """``write_new``, once per node: a node run again after a stop or a crash returns the file the
+    first run wrote. Each name is noted before it is tried, so it counts only with the same content."""
+    digest = hashlib.sha256(data).hexdigest()
+    memo = ctx.recalled() or {}
+    if memo.get("sha256") == digest:
+        try:
+            if hashlib.sha256(ctx.folder.read(memo["target"])).hexdigest() == digest:
+                return memo["target"]
+        except (PathError, OSError):
+            pass  # not there: it was never written
+    return ctx.folder.write_new(rel, data, remember=lambda path: ctx.remember({"target": path, "sha256": digest}))
+
+
 def _write(ctx, args: dict) -> dict:
     content = args["content"]
     text = content if isinstance(content, str) else json.dumps(content, indent=2, ensure_ascii=False)
     data = text.encode("utf-8")
     try:
-        path = ctx.folder.write_new(args["path"], data)
+        path = _write_once(ctx, args["path"], data)
     except PathError as error:
         raise _path(error) from None
     except OSError as error:
@@ -85,7 +99,7 @@ def _move(ctx, args: dict) -> dict:
         record = _record(ctx, file)
         if record is not None:  # an attachment is copied, so its record stays valid
             target = f"{ctx.folder.safe(to_folder)}/{record['stored_name']}"
-            path = ctx.folder.write_new(target, ctx.attachments.read_bytes(record, ctx.chat))
+            path = _write_once(ctx, target, ctx.attachments.read_bytes(record, ctx.chat))
             return {"path": path, "copied": True}
         # The name chosen is noted before each try, so a re-run after a crash finds where the file went.
         return {"path": ctx.folder.move(file, to_folder, remember=lambda path: ctx.remember({"target": path}),

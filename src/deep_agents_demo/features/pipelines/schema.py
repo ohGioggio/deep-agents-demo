@@ -17,6 +17,12 @@ _KEYS = {
 }
 
 
+def unusable_name(name: str) -> bool:
+    """True for a property name a Pydantic model can't hold as a field."""
+    return name.startswith("_") or name == "model_config" or \
+        (name.startswith(("model_dump", "model_validate")) and hasattr(BaseModel, name))
+
+
 def check_schema(schema: Any) -> list[str]:
     errors: list[str] = []
     _check_schema(schema, "$", 1, errors)
@@ -52,6 +58,8 @@ def _check_schema(schema: Any, path: str, depth: int, errors: list[str]) -> None
                 if r not in props:
                     errors.append(f"{path}: required field '{r}' is not in properties")
         for name, sub in props.items():
+            if unusable_name(name):
+                errors.append(f"{path}.{name}: '{name}' is a reserved property name; rename it (no leading '_')")
             _check_schema(sub, f"{path}.{name}", depth + 1, errors)
     elif kind == "array":
         if "items" not in schema:
@@ -122,6 +130,29 @@ def _check_value(schema: dict, value: Any, path: str, errors: list[str]) -> None
             errors.append(f"{path}: must be a boolean, got {value!r}")
 
 
+def _limit(schema: dict) -> str:
+    """The length limits of one value, in words ("" when it has none). An object's fields have their own."""
+    if schema["type"] == "string" and schema.get("max_length") is not None:
+        return f"at most {schema['max_length']} characters"
+    if schema["type"] == "array":
+        parts = [f"at most {schema['max_items']} items"] if schema.get("max_items") is not None else []
+        each = _limit(schema["items"])
+        return "; ".join(parts + ([f"each item {each}"] if each else []))
+    return ""
+
+
+def stated_limits(schema: dict, prefix: str = "") -> list[str]:
+    """``field: at most ...`` for every limited field, to tell the model before it answers."""
+    if schema["type"] == "array":
+        return stated_limits(schema["items"], f"{prefix.rstrip('.')}[].")
+    lines = []
+    for prop, sub in (schema.get("properties", {}) if schema["type"] == "object" else {}).items():
+        if _limit(sub):
+            lines.append(f"{prefix}{prop}: {_limit(sub)}")
+        lines += stated_limits(sub, f"{prefix}{prop}.")
+    return lines
+
+
 def to_model(schema: dict, name: str) -> type[BaseModel]:
     """A pydantic model for an object schema. Raises ValueError for a schema that fails check_schema."""
     errors = check_schema(schema)
@@ -137,7 +168,10 @@ def _model(schema: dict, name: str) -> type[BaseModel]:
     fields: dict[str, Any] = {}
     for prop, sub in schema.get("properties", {}).items():
         annotation = _annotation(sub, f"{name}_{prop}")
-        extra = {"description": sub["description"]} if "description" in sub else {}
+        # Told in the description, not enforced by pydantic: check_value reports a value over its limit.
+        stated = _limit(sub)
+        description = " ".join(filter(None, (sub.get("description"), f"({stated})" if stated else "")))
+        extra = {"description": description} if description else {}
         if prop in required:
             fields[prop] = (annotation, Field(..., **extra))
         else:

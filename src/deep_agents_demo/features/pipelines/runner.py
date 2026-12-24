@@ -338,15 +338,15 @@ class PipelineRunner:
     def _final(self, definition: Definition, inputs: dict, results: dict) -> tuple[str, dict]:
         outputs = resolve(definition.outputs, inputs, results)
         joined = {src for sources, _ in definition.after_all for src in sources}
-        status = "completed"
-        for node_id, node in definition.nodes.items():
-            terminal = node.op != "switch" and node_id not in definition.next and node_id not in joined
-            if terminal and node_id in results and node_id in definition.finish:
-                entry = definition.finish[node_id]
-                status = entry.get("status", "completed")
-                outputs = {**outputs, **resolve(entry.get("outputs") or {}, inputs, results)}
-                break
-        return status, outputs
+        ended = [definition.finish[node_id] for node_id, node in definition.nodes.items()
+                 if node.op != "switch" and node_id not in definition.next and node_id not in joined
+                 and node_id in results and node_id in definition.finish]
+        # Parallel ends: the most serious one (needs_input) gives the status, and on an output both name
+        # it wins over a completed one; between equals the node defined first wins.
+        ended.sort(key=lambda entry: entry.get("status", "completed") != "needs_input")
+        for entry in reversed(ended):
+            outputs = {**outputs, **resolve(entry.get("outputs") or {}, inputs, results)}
+        return (ended[0].get("status", "completed") if ended else "completed"), outputs
 
     def _step_events(self, stopped: bool = False) -> None:
         with self._lock:
