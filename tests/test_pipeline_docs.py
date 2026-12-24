@@ -4,8 +4,8 @@ import unittest
 from pathlib import Path
 
 from deep_agents_demo.features.pipelines import docs
-from deep_agents_demo.features.pipelines import definition, validate
-from deep_agents_demo.features.pipelines.ops import CATALOG
+from deep_agents_demo.features.pipelines import checker, definition, validate
+from deep_agents_demo.features.pipelines.ops import CATALOG, data, decide, llm
 
 PIPELINES = Path(docs.__file__).parent
 COMMAND = "uv run python -m deep_agents_demo.features.pipelines.docs"
@@ -14,7 +14,7 @@ _CODE = re.compile(r"""(?:\.add\(|Diagnostic\()\s*["']([a-z_]+)["']|\bcode\s*=\s
 
 def emitted_codes() -> set[str]:
     found: set[str] = set()
-    for module in (definition, validate):
+    for module in (definition, checker, validate, data, decide, llm):
         for a, b in _CODE.findall(Path(module.__file__).read_text(encoding="utf-8")):
             found.add(a or b)
     return found

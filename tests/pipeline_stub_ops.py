@@ -4,6 +4,8 @@ Lets the validator and compiler tests run before the file and llm ops exist.
 """
 from __future__ import annotations
 
+from dataclasses import replace
+
 from deep_agents_demo.features.pipelines.ops import CATALOG, Op
 
 
@@ -65,5 +67,10 @@ _STUBS = [
 ]
 
 STUB_CATALOG: dict[str, Op] = {op.id: op for op in _STUBS}
+# the validator reads an op's own rules from the op: the stubs of the model ops carry the real ones
+for _id in ("llm.summarize@1", "llm.extract@1", "llm.classify@1", "llm.write@1"):
+    STUB_CATALOG[_id] = replace(STUB_CATALOG[_id], check=CATALOG[_id].check)
+for _id in ("llm.extract@1", "llm.write@1"):
+    STUB_CATALOG[_id] = replace(STUB_CATALOG[_id], output=CATALOG[_id].output)
 for _id in ("data.filter@1", "data.merge@1", "report.render@1"):
     STUB_CATALOG[_id] = CATALOG[_id]

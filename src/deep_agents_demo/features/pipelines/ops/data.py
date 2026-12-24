@@ -7,6 +7,7 @@ import string
 from typing import Any
 
 from ..conditions import evaluate
+from ..rules import is_special
 from . import NodeFailed, Op, register
 
 
@@ -276,6 +277,37 @@ def _render(ctx, args: dict) -> dict:
     return {"content": content, "format": fmt}
 
 
+def _check_where(chk, node, name: str, value: Any, path: str) -> None:
+    if name == "where":  # a condition rather than a plain value
+        chk.condition(value, path, ("node", node.id, node.id), allow_item=True)
+    else:
+        chk.walk_arg(node, name, value, path)
+
+
+def _check_report(chk, node, name: str, value: Any, path: str) -> None:
+    chk.walk_arg(node, name, value, path)
+    if name == "sections" and isinstance(value, list):
+        _check_sections(chk, node, value, path)
+
+
+def _check_sections(chk, node, sections: list, path: str) -> None:
+    """A report's written-out sections: heading and value each, and no heading twice in JSON."""
+    seen: set[str] = set()
+    for i, section in enumerate(sections):
+        if not isinstance(section, dict) or is_special(section):
+            continue  # a type mismatch already, or only known at run time
+        missing = [key for key in ("heading", "value") if key not in section]
+        if missing:
+            chk.add("invalid_section", f"{path}[{i}]", f"a report section needs 'heading' and 'value'; add "
+                    f"{' and '.join(repr(m) for m in missing)}", node=node.id)
+        heading = section.get("heading")
+        if node.args.get("format") == "json" and isinstance(heading, str):
+            if heading in seen:
+                chk.add("duplicate_heading", f"{path}[{i}].heading", f"two sections are headed '{heading}' and a "
+                        "JSON report keeps one value per heading; rename one", node=node.id)
+            seen.add(heading)
+
+
 register(Op(
     id="data.filter@1",
     description="Keep the items of a list that match a condition; operands {\"$ref\": \"item.FIELD\"} read the item.",
@@ -284,6 +316,7 @@ register(Op(
           "where": {"type": "object", "required": True}},
     output={"type": "object", "properties": {"items": {"type": "array"}, "count": {"type": "integer"}}},
     run=_filter,
+    check=_check_where,
     example={"items": {"$ref": "nodes.extract.items"},
              "where": {"left": {"$ref": "item.urgency"}, "op": "eq", "right": "high"}},
 ))
@@ -306,5 +339,6 @@ register(Op(
                        "items": {"type": "object", "properties": {"heading": {"type": "string"}, "value": {}}}}},
     output={"type": "object", "properties": {"content": {"type": "string"}, "format": {"type": "string"}}},
     run=_render,
+    check=_check_report,
     example={"format": "markdown", "title": "Report", "sections": [{"heading": "Summary", "value": {"$ref": "nodes.sum.text"}}]},
 ))

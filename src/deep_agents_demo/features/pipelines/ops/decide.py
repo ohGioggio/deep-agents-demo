@@ -108,6 +108,22 @@ def _score_output(args: dict) -> dict:
         "required": ["score", "probabilities"]}
 
 
+def _check_labels(chk, node, name: str, value, path: str) -> None:
+    chk.walk_arg(node, name, value, path)
+    if name == "labels":
+        problem = labels_problem(value, written=True)
+        if problem:
+            chk.add("invalid_value", path, problem, node=node.id)
+
+
+def _check_levels(chk, node, name: str, value, path: str) -> None:
+    chk.walk_arg(node, name, value, path)
+    if name == "levels":
+        problem = levels_problem(value, written=True)
+        if problem:
+            chk.add("invalid_value", path, problem, node=node.id)
+
+
 register(Op(
     id="decide.check@1",
     description="Ask the decision model a yes/no question about text; returns the probability of yes (0..1, 4 decimals).",
@@ -128,6 +144,7 @@ register(Op(
           "instructions": {"type": "string"}},
     output=_classify_output,
     run=_classify,
+    check=_check_labels,
     needs=frozenset({"decider"}),
     example={"text": {"$ref": "nodes.read.text"}, "labels": {"urgency": ["high", "normal", "low"]}},
 ))
@@ -140,6 +157,7 @@ register(Op(
           "levels": {"type": "array", "items": {"type": "string"}, "required": True}},
     output=_score_output,
     run=_score,
+    check=_check_levels,
     needs=frozenset({"decider"}),
     example={"text": {"$ref": "nodes.read.text"}, "question": "How severe is the problem?",
              "levels": ["cosmetic", "annoying", "blocking"]},

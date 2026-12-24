@@ -5,7 +5,8 @@ import unittest
 from pathlib import Path
 
 from deep_agents_demo.features.pipelines.definition import parse_definition
-from deep_agents_demo.features.pipelines.validate import _Graph, _count_bound, paths, validate
+from deep_agents_demo.features.pipelines.graph import _Graph, _count_bound, paths
+from deep_agents_demo.features.pipelines.validate import validate
 from pipeline_stub_ops import STUB_CATALOG as CATALOG
 
 TRIAGE = json.loads((Path(__file__).parent / "fixtures" / "pipelines" / "triage.json").read_text(encoding="utf-8"))

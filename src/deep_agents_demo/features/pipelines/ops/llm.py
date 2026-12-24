@@ -183,13 +183,48 @@ def _write(ctx, args: dict) -> dict:
     return _ask(ctx, schema, _with_limits(args["instructions"], schema), context, "Context (data):")
 
 
-def _schema_or_text(args: dict) -> dict:
+def _schema_or_text(args: dict) -> dict | None:
     schema = args.get("schema")
+    if isinstance(schema, dict) and check_schema(schema):
+        return None  # a written schema that is wrong says nothing about the output
     return schema if isinstance(schema, dict) and schema.get("type") else _TEXT
 
 
 def _classify_output(args: dict) -> dict:
     return _classify_schema(args.get("labels"))
+
+
+def _check_limit(chk, node, name: str, value: Any, path: str) -> None:
+    chk.walk_arg(node, name, value, path)
+    if name == "max_chars" and isinstance(value, int) and value < 0:
+        chk.add("invalid_limit", path, f"{name} can't be negative; give a positive number or leave it out",
+                node=node.id)
+
+
+def _check_literal_schema(chk, node, name: str, value: Any, path: str) -> None:
+    if name != "schema":
+        chk.walk_arg(node, name, value, path)
+    elif not isinstance(value, dict):
+        chk.add("type_mismatch", path, "the schema must be written out in the definition, not referenced",
+                node=node.id)
+    else:
+        for err in check_schema(value):
+            chk.add("invalid_schema", path, err, node=node.id)
+
+
+def _check_labels(chk, node, name: str, value: Any, path: str) -> None:
+    chk.walk_arg(node, name, value, path)
+    if name == "labels":
+        problem = labels_problem(value, written=True)
+        if problem:
+            chk.add("invalid_value", path, problem, node=node.id)
+        elif reserved_label(value):
+            chk.add("reserved_name", path, reserved_label(value), node=node.id)
+
+
+def _check_write(chk, node, name: str, value: Any, path: str) -> None:
+    check = _check_literal_schema if name == "schema" else _check_limit
+    check(chk, node, name, value, path)
 
 
 register(Op(
@@ -200,6 +235,7 @@ register(Op(
           "instructions": {"type": "string"}},
     output={"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
     run=_summarize,
+    check=_check_limit,
     example={"text": {"$ref": "nodes.read.text"}, "max_chars": 600},
 ))
 register(Op(
@@ -210,6 +246,7 @@ register(Op(
           "instructions": {"type": "string", "required": True}},
     output=_schema_or_text,
     run=_extract,
+    check=_check_literal_schema,
     example={"text": {"$ref": "nodes.read.text"}, "instructions": "The 10 most important keywords.",
              "schema": {"type": "object", "properties": {"keywords": {"type": "array", "items": {"type": "string"}}},
                         "required": ["keywords"]}},
@@ -222,6 +259,7 @@ register(Op(
           "instructions": {"type": "string"}},
     output=_classify_output,
     run=_classify,
+    check=_check_labels,
     example={"text": {"$ref": "nodes.read.text"}, "labels": {"urgency": ["high", "normal", "low"]}},
 ))
 register(Op(
@@ -232,5 +270,6 @@ register(Op(
           "schema": {"type": "object"}, "max_chars": {"type": "integer"}},
     output=_schema_or_text,
     run=_write,
+    check=_check_write,
     example={"instructions": "Draft a reply.", "context": {"message": {"$ref": "nodes.read.text"}}},
 ))

@@ -19,10 +19,16 @@ class Op:
     description: str
     kind: str  # "local" | "model" | "effect"
     args: dict[str, dict]
-    output: dict | Callable[[dict], dict]
+    output: dict | Callable[[dict], dict | None]  # None: what the args say about it is wrong
     run: Callable[["OpContext", dict], dict]
     needs: frozenset[str] = frozenset()
     example: dict | None = None
+    # A rule about this op's arguments. It is called for each argument of a node, in place of the
+    # validator's usual check, as check(checker, node, name, value, path): most call
+    # checker.walk_arg(node, name, value, path), which checks types and references, and then add
+    # their own diagnostics with checker.add (checker.condition for a condition). Without walk_arg
+    # the argument's references go unchecked. A new diagnostic code goes in docs.ERRORS too.
+    check: Callable[..., None] | None = None
 
 
 @dataclass

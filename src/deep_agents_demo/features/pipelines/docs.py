@@ -23,7 +23,7 @@ REQUIRED = {"GUIDE.md": ("ops", "switch", "errors"),
             "PIPELINE-LLM.md": ("ops-compact", "switch-compact", "errors-compact")}
 COMMAND = "uv run python -m deep_agents_demo.features.pipelines.docs"
 
-# code -> (what it means, how to fix it): every code definition.py and validate.py can emit.
+# code -> (what it means, how to fix it): every code definition.py, checker.py, validate.py and the ops' checks can emit.
 ERRORS: dict[str, tuple[str, str]] = {
     "barrier_across_branches": (
         "an `after_all` barrier waits for nodes that never all run on one path (they sit on different "
