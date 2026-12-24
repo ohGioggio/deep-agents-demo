@@ -7,17 +7,12 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+from support.orchestration import InterruptingGraph as Stopping
+
 from deep_agents_demo.config import ChatSettings, Paths, Settings
 from deep_agents_demo.core.approvals import Approvals
 from deep_agents_demo.ui.cli.interrupts import ctrl_c_controls
 from deep_agents_demo.ui.cli.runners import runners_for
-
-
-class Stopping:
-    """A graph whose run is cut short (a second Ctrl+C), so no prompt follows."""
-
-    def stream(self, *args, **kwargs):
-        raise KeyboardInterrupt
 
 
 class Target:

@@ -8,15 +8,16 @@ from unittest.mock import patch
 
 import httpx
 import openai
+from fake_decision_model import noul
 from openai import OpenAI
+from support.decisions import decider_settings, good, questions
+from support.pipelines import CHECK, DeciderHarness as Harness, pipeline
 
 from deep_agents_demo.config import Settings
 from deep_agents_demo.providers.chat import BEFORE_ATTEMPT, _client
 from deep_agents_demo.providers.decisions import HttpDecisionModel
 from deep_agents_demo.providers.embeddings import CompatibleEmbeddings
 from deep_agents_demo.startup.resources import embeddings
-from test_decisions_provider import decider_settings, good, questions
-from test_pipeline_decide import CHECK, Harness, pipeline, reply, noul
 
 URL = "https://integrate.api.nvidia.com/v1"
 

@@ -5,13 +5,12 @@ Every database here is made up, in a temporary folder."""
 import os
 import sqlite3
 import stat
-import tempfile
 import threading
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 import real_data_guard
+from support.folders import TempDirCase as Temp
 
 from deep_agents_demo.persistence.decisions import DecisionLog
 from deep_agents_demo.persistence.pipeline_runs import PipelineRunStore
@@ -114,13 +113,6 @@ def script(path, sql):
     db.executescript(sql)
     db.commit()
     db.close()
-
-
-class Temp(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
 
 
 class VersionTests(Temp):

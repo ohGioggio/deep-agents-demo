@@ -3,6 +3,7 @@ import unittest
 
 from rich.cells import cell_len
 from rich.console import Console, Group
+from support.terminal import console
 
 from deep_agents_demo.models.events import (
     ApprovalRequested, FileEvent, RunFinished, RunStarted, StateSnapshot, StepFinished, StepStarted,
@@ -10,12 +11,8 @@ from deep_agents_demo.models.events import (
     format_footer,
 )
 from deep_agents_demo.ui.cli.richui.renderer import RichRenderer
-from deep_agents_demo.ui.cli.richui.theme import THEME, make_console
+from deep_agents_demo.ui.cli.richui.theme import THEME
 from deep_agents_demo.ui.cli.richui.timeline import Timeline
-
-
-def console(width=100, force_terminal=False):
-    return make_console(file=io.StringIO(), width=width, force_terminal=force_terminal, record=True)
 
 
 def draw(lines, force_terminal=False):

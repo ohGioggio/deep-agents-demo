@@ -4,18 +4,11 @@ from unittest.mock import patch
 
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
-from test_agents import Model, call
-from test_orchestration import RunnerBase, reply
-from test_rooms import RoomBase
+from support.agents import ToolRecordingModel as Model
+from support.models import call, reply
+from support.orchestration import InterruptingGraph as Interrupting, RoomBase, RunnerBase
 
 from deep_agents_demo.ui.cli.repl import stream_turn
-
-
-class Interrupting:
-    """A graph whose run is stopped by a second Ctrl+C."""
-
-    def stream(self, *args, **kwargs):
-        raise KeyboardInterrupt
 
 
 class RoomPolishTests(RoomBase):

@@ -2,8 +2,7 @@
 import unittest
 from unittest.mock import MagicMock
 
-import test_reply_stop as harness
-import test_review_fixes_terminal as fixes
+import support.chat_harness as harness
 
 
 class RoomFollowUpTests(harness.Guarded):
@@ -13,7 +12,7 @@ class RoomFollowUpTests(harness.Guarded):
         runners = MagicMock(return_value={"start_room": lambda _request: outcome})
         for command in ("/room", "/Room"):  # commands are matched whatever the case
             with self.subTest(command=command):
-                screen = fixes.OneErrorLineTests.rich_chat(
+                screen = harness.rich_chat(
                     self, [harness.Say(fail=RuntimeError("provider down"))],
                     [f"{command} general-purpose researcher -- q?"], runners_for=runners)
                 self.assertEqual(screen.count("provider down"), 1, ascii(screen))

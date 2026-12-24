@@ -14,7 +14,7 @@ from unittest.mock import MagicMock, Mock, patch
 from deepagents.backends.protocol import ExecuteResponse
 from langchain_core.messages import AIMessage, SystemMessage
 from openshell import ExecResult
-from test_agents import Model
+from support.agents import ToolRecordingModel as Model
 
 from deep_agents_demo.config import (
     ChatSettings,

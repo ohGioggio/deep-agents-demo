@@ -1,15 +1,15 @@
 """Images: attaching PNG/JPG files, the agent reading images, and keeping context small."""
 import shutil
-import tempfile
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 from deepagents.backends import FilesystemBackend
-from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from PIL import Image
+from support.folders import TempRootCase as Workspace
+from support.images import images_in, picture
+from support.models import message_recording_model
 
 from deep_agents_demo.core.assembly import build_agent
 from deep_agents_demo.core.turns import printable
@@ -29,29 +29,7 @@ from deep_agents_demo.ui.cli.session import ChatSession
 SEEN = []  # the messages of every model call
 
 
-class Model(FakeMessagesListChatModel):
-    def bind_tools(self, tools, **kwargs):
-        return self
-
-    def _generate(self, messages, *args, **kwargs):
-        SEEN.append(list(messages))
-        return super()._generate(messages, *args, **kwargs)
-
-
-def picture(path, size=(40, 30), fmt="PNG", color=(30, 60, 220)):
-    Image.new("RGB", size, color).save(path, fmt)
-    return path
-
-
-def images_in(message):
-    return [b for b in message.content if isinstance(b, dict) and b.get("type") == "image"] \
-        if isinstance(message.content, list) else []
-
-
-class Workspace(unittest.TestCase):
-    def setUp(self):
-        self.root = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+Model = message_recording_model(SEEN)
 
 
 class LoadTests(Workspace):

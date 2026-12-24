@@ -8,11 +8,13 @@ from unittest.mock import patch
 
 from langchain.agents import create_agent
 from langchain.agents.middleware import HumanInTheLoopMiddleware
-from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
+from support.agents import AgentRuntimeBase
+from support.folders import TempRootCase
+from support.models import ToolFreeModel as Model
 
 from deep_agents_demo.core.approvals import Approvals
 from deep_agents_demo.core.delegation import NewAgentDelegation
@@ -21,16 +23,11 @@ from deep_agents_demo.features.skills.format import render_skill_md
 from deep_agents_demo.features.skills.manager import GATED_TOOLS, SkillManager
 from deep_agents_demo.models.approvals import Decision
 from deep_agents_demo.persistence.versioned_store import AGENT_TABLES, VersionedStore
+from deep_agents_demo.startup import runtime as app
 
-import test_agent_manager as app_tests
 CHANGED = "changed after you approved it"
 UNRECORDED = "there is no approval on record for this change"
 CONFIG = {"configurable": {"thread_id": "t"}}
-
-
-class Model(FakeMessagesListChatModel):
-    def bind_tools(self, tools, **kwargs):
-        return self
 
 
 def calls(*items):
@@ -317,17 +314,17 @@ class NotUtf8(Workspace):
         self.assertTrue(json.loads(result)["saved"], result)
 
 
-class AppWiring(app_tests.Workspace):
+class AppWiring(TempRootCase):
     """Through build_runtime: the app's managers need the approval its preview records."""
 
-    runtime, settings = app_tests.RuntimeTests.runtime, app_tests.RuntimeTests.settings
+    runtime, settings = AgentRuntimeBase.runtime, AgentRuntimeBase.settings
 
     def results(self, approvals):
         calls_ = [("create_skill", {"name": "demo", "description": "d", "instructions": "i"}),
                   ("create_agent", {"name": "helper", "description": "d", "prompt": "p"})]
-        model = app_tests.Model(responses=[calls(*calls_), AIMessage(content="ok")])
+        model = Model(responses=[calls(*calls_), AIMessage(content="ok")])
         runtime, _ = self.runtime(model)
-        with patch.object(app_tests.app, "chat_model", return_value=model):
+        with patch.object(app, "chat_model", return_value=model):
             config = {"configurable": {"thread_id": "t"}}
             result = runtime.agent.invoke({"messages": [HumanMessage(content="go")]}, config)
             while pending := result.get("__interrupt__"):

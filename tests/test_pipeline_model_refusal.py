@@ -3,7 +3,7 @@ import unittest
 
 import httpx2
 from langchain_openai import ChatOpenAI
-from test_pipeline_llm import run
+from support.pipelines import run
 
 from deep_agents_demo.features.pipelines.ops import NodeFailed
 

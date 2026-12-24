@@ -1,5 +1,4 @@
 """Pipelines: the chat folder (confined paths), the file ops, and the shared delivery."""
-import hashlib
 import json
 import os
 import shlex
@@ -7,70 +6,19 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 from deepagents.backends import FilesystemBackend
-from deepagents.backends.protocol import ExecuteResponse, FileDownloadResponse, FileUploadResponse
-from test_word_fields import complex_field, docx
+from deepagents.backends.protocol import FileDownloadResponse, FileUploadResponse
+from support.backends import FileOpsBackend as FakeBackend, shell_reply as reply
+from support.documents import complex_field, docx
+from support.pipelines import OpBase
 
 from deep_agents_demo.features.files.feature import DeliveryRefused, deliver_file
 from deep_agents_demo.features.pipelines.folder import ChatFolder, PathError, folder_for
-from deep_agents_demo.features.pipelines.ops import CATALOG, NodeFailed, OpContext
-from deep_agents_demo.persistence.outputs import OutputStore
-
-
-def reply(code=0, output=""):
-    return ExecuteResponse(output=output, exit_code=code, truncated=False)
-
-
-class FakeBackend:
-    """A sandbox: files in a dict keyed by absolute path, commands recorded and emulated
-    (``[ -e P ]``, ``ln -- A B``, ``rm -f -- P``, ``mkdir``); ``before_ln`` can race a writer."""
-
-    def __init__(self, base="/b"):
-        self.base, self.files, self.commands, self.fail_code, self.before_ln = base, {}, [], None, None
-        self.dirs = set()
-
-    def download_files(self, paths):
-        return [FileDownloadResponse(path=p, content=self.files.get(p),
-                                     error=None if p in self.files else "file_not_found") for p in paths]
-
-    def upload_files(self, items):
-        for path, data in items:
-            self.files[path] = data
-        return [FileUploadResponse(path=p, error=None) for p, _ in items]
-
-    def _abs(self, rel):
-        return f"{self.base}/{rel}"
-
-    def execute(self, command, timeout=None):
-        self.commands.append(command)
-        if self.fail_code is not None:
-            return reply(self.fail_code, "sandbox down\nmore")
-        words = shlex.split(command)
-        if "ln" in words:
-            i = words.index("ln")
-            source, target = self._abs(words[i + 3]), self._abs(words[i + 4])
-            if self.before_ln:
-                self.before_ln(target)
-            if target in self.files:
-                return reply(17)
-            self.files[target] = self.files[source]
-            if "rm" in words:  # a move: the source goes
-                del self.files[source]
-            return reply(0)
-        if "[" in words and "-d" in words:
-            return reply(20 if self._abs(words[words.index("-d") + 1]) in self.dirs else 0)
-        if "[" in words and "-ef" in words:
-            return reply(1)
-        if "[" in words:
-            return reply(17 if self._abs(words[words.index("-e") + 1]) in self.files else 0)
-        if "rm" in words:
-            self.files.pop(self._abs(words[-1]), None)
-        return reply()
+from deep_agents_demo.features.pipelines.ops import CATALOG, NodeFailed
 
 
 class LocalFolderTests(unittest.TestCase):
@@ -456,34 +404,7 @@ class RemoteFolderTests(unittest.TestCase):
         self.assertEqual(backend.files["/w/c1/a.txt"], b"x")
 
 
-class OpTests(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.backend = FakeBackend()
-        self.folder = ChatFolder(self.backend, "/b", "sandbox")
-        self.records = {}
-        self.attachments = SimpleNamespace(
-            user="u", store=SimpleNamespace(get=lambda user, chat, id: self.records.get((user, chat, id))),
-            read_bytes=lambda record, chat=None: self.backend.files["/b/" + record["path"]])
-        self.outputs = OutputStore(Path(tmp.name) / "out")
-        self.ctx = OpContext(run_id="r1", node_id="n1", model=None, folder=self.folder,
-                             deliver=partial(deliver_file, self.outputs, "u", "chat"),
-                             attachments=self.attachments, chat="chat")
-
-    def attach(self, id="a1", data=b"hello", markdown=None, sha=None):
-        self.backend.files["/b/uploads/f.txt"] = data
-        record = {"id": id, "name": "f.txt", "stored_name": "f.txt", "path": "uploads/f.txt", "kind": "txt",
-                  "sha256": sha or hashlib.sha256(data).hexdigest(), "markdown": None}
-        if markdown is not None:
-            self.backend.files["/b/uploads/f.txt.md"] = markdown
-            record["markdown"] = {"path": "uploads/f.txt.md", "sha256": hashlib.sha256(markdown).hexdigest()}
-        self.records[("u", "chat", id)] = record
-        return record
-
-    def run_op(self, op, **args):
-        return CATALOG[op].run(self.ctx, args)
-
+class OpTests(OpBase):
     def test_read_text_attachment_uses_markdown_copy_and_checks_sha(self):
         self.attach(markdown=b"# md text")
         out = self.run_op("file.read_text@1", file="a1")
@@ -517,12 +438,6 @@ class OpTests(unittest.TestCase):
         self.assertEqual(out, {"path": "review/f.txt", "copied": True})
         self.assertEqual(self.attachments.read_bytes(record), b"hello")
         self.assertEqual(self.backend.files["/b/review/f.txt"], b"hello")
-
-    def memo_ctx(self):
-        memo = {}
-        self.ctx.memo_set = lambda value: memo.update(value) or True
-        self.ctx.memo_get = lambda: dict(memo) or None
-        return memo
 
     def test_a_rerun_move_returns_the_target_the_first_run_chose(self):
         memo = self.memo_ctx()

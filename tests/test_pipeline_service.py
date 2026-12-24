@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.base import empty_checkpoint
-from test_agents import Model
+from support.agents import ToolRecordingModel as Model
 
 from deep_agents_demo.config import ChatSettings, MemorySettings, Paths, Settings
 from deep_agents_demo.features.pipelines.runner import PipelineRunner

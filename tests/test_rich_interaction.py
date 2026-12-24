@@ -1,20 +1,16 @@
-import io
 import threading
 import unittest
 from unittest.mock import patch
+
+from support.terminal import console
 
 from deep_agents_demo.models.approvals import ApprovalRequest
 from deep_agents_demo.models.events import RunFinished, RunStarted
 from deep_agents_demo.ui.cli.prompts import CliInteraction
 from deep_agents_demo.ui.cli.richui.interaction import RichInteraction
 from deep_agents_demo.ui.cli.richui.renderer import RichRenderer
-from deep_agents_demo.ui.cli.richui.theme import make_console
 
 REQUEST = ApprovalRequest("Edit notes.md", "Replace 1 line", "-old line\n+new line\n context", "full text here", ())
-
-
-def console(force_terminal=False):
-    return make_console(file=io.StringIO(), width=100, force_terminal=force_terminal, record=True)
 
 
 def scripted(answers, log=None):

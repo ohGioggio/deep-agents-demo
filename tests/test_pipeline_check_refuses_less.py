@@ -1,12 +1,20 @@
 """Checks that must not refuse what runs: switches on the same condition, and a probability used as text."""
 import unittest
+from functools import partial
 
-import test_pipeline_engine as engine
-from test_pipeline_decide import ALL, CLASSIFY, SCORE, pipeline
-from test_pipeline_engine import StubModel, start
-from test_pipeline_validate import graph, merge, switch
-
-from deep_agents_demo.features.pipelines.validate import validate
+from support.pipelines import (
+    ALL,
+    CLASSIFY,
+    SCORE,
+    EngineBase,
+    StubModel,
+    definition_codes,
+    graph,
+    merge,
+    pipeline,
+    start,
+    switch,
+)
 
 
 def is_a(value="a", op="eq"):
@@ -21,12 +29,11 @@ def twice(second, alternatives=("A",)):
     return graph(nodes, {"A": ["j"], "n": ["j"], "j": ["t"]}, inputs={"x": {"type": "string"}})
 
 
-def codes(definition):
-    return [d.code for d in validate(definition, capabilities=ALL)]
+codes = partial(definition_codes, capabilities=ALL)
 
 
 class SameConditionTests(unittest.TestCase):
-    setUp, runner = engine.EngineTests.setUp, engine.EngineTests.runner
+    setUp, runner = EngineBase.setUp, EngineBase.runner
 
     def test_a_second_switch_on_the_same_condition_is_the_same_choice(self):
         d = twice(is_a())
@@ -37,7 +44,7 @@ class SameConditionTests(unittest.TestCase):
             statuses = self.statuses(result.run_id)
             self.assertEqual((statuses[ran], statuses[skipped]), ("ok", "skipped"), x)
 
-    statuses = engine.EngineTests.statuses
+    statuses = EngineBase.statuses
 
     def test_a_different_condition_still_leaves_a_gap(self):
         for second in (is_a("b"), is_a(op="ne"), {"left": {"$ref": "inputs.x"}, "op": "not_null"}):

@@ -2,35 +2,11 @@
 import re
 import unittest
 
-from langchain_core.runnables import RunnableLambda
 from pydantic import BaseModel
+from support.pipelines import ScriptedModel, run, text_of
 
-from deep_agents_demo.features.pipelines.ops import CATALOG, NodeFailed, OpContext
+from deep_agents_demo.features.pipelines.ops import CATALOG, NodeFailed
 from deep_agents_demo.features.pipelines.ops import llm
-
-
-class ScriptedModel:
-    def __init__(self, replies):
-        self.replies = list(replies)
-        self.calls = []
-
-    def with_structured_output(self, schema):
-        def respond(messages):
-            self.calls.append((schema, messages))
-            reply = self.replies.pop(0)
-            if isinstance(reply, Exception):
-                raise reply
-            return reply
-        return RunnableLambda(respond)
-
-
-def run(op_id, args, model):
-    ctx = OpContext(run_id="r", node_id="n", model=model, folder=None, deliver=None, attachments=None, chat="c")
-    return CATALOG[op_id].run(ctx, args)
-
-
-def text_of(messages):
-    return "\n".join(str(m.content) for m in messages)
 
 
 KEYWORDS = {"type": "object", "properties": {"keywords": {"type": "array", "items": {"type": "string"}}},

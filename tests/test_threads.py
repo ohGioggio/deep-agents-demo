@@ -5,20 +5,15 @@ from datetime import datetime
 from pathlib import Path
 
 from deepagents.backends import FilesystemBackend
-from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.sqlite import SqliteSaver
+from support.models import ToolFreeModel as ToolFreeFakeModel
 
 from deep_agents_demo.core.assembly import build_agent
 from deep_agents_demo.core.turns import turn_input
 from deep_agents_demo.persistence.chats import Chats, new_name, thread_id, valid_name
 from deep_agents_demo.ui.cli.render import format_table
 from deep_agents_demo.ui.cli.session import ChatSession
-
-
-class ToolFreeFakeModel(FakeMessagesListChatModel):
-    def bind_tools(self, tools, **kwargs):
-        return self
 
 
 class ChatsTestCase(unittest.TestCase):

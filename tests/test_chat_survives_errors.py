@@ -7,7 +7,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-import test_reply_stop as harness
+import support.chat_harness as harness
 
 from deep_agents_demo.config import Settings
 from deep_agents_demo.ui.cli import repl as chat, session as chat_session

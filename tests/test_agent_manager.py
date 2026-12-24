@@ -1,35 +1,26 @@
 """Agents written through the chat: versioned store, planning and approval, marketplace."""
 import json
-import shutil
-import tempfile
 import threading
 import time
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from deepagents.backends import FilesystemBackend
-from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from recording_ui import Approver
+from support.agents import KNOWN, AgentRuntimeBase
+from support.folders import TempRootCase as Workspace
+from support.models import call, message_recording_model
 
-from deep_agents_demo.config import ChatSettings, MemorySettings, Paths, Settings
 from deep_agents_demo.core.assembly import build_agent
 from deep_agents_demo.features.agents.files import parse_agent_md
 from deep_agents_demo.features.agents.manager import AGENT_FILE, AgentManager
 from deep_agents_demo.features.agents.registry import AgentRegistry
 from deep_agents_demo.persistence.versioned_store import AGENT_TABLES, VersionedStore
 from deep_agents_demo.startup import runtime as app
-from deep_agents_demo.startup.workspace import prepare_workspace
 from deep_agents_demo.ui.cli.repl import stream_turn
-
-
-class Workspace(unittest.TestCase):
-    def setUp(self):
-        self.root = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
 
 
 class StoreTests(Workspace):
@@ -45,10 +36,6 @@ class StoreTests(Workspace):
         self.assertEqual(agents.get("user", "alice", "x").files, {"agent.md": "agent v2"})
         self.assertEqual(len(skills.history("user", "alice", "x")), 1)
         self.assertEqual(len(agents.history("user", "alice", "x")), 2)
-
-
-KNOWN = frozenset({"ls", "read_file", "write_file", "edit_file", "glob", "grep", "execute",
-                   "write_todos", "task", "search_assets"})
 
 
 class ManagerTests(Workspace):
@@ -307,17 +294,7 @@ class MarketplaceTests(Workspace):
 SEEN = []  # the messages of every model call
 
 
-class Model(FakeMessagesListChatModel):
-    def bind_tools(self, tools, **kwargs):
-        return self
-
-    def _generate(self, messages, *args, **kwargs):
-        SEEN.append(list(messages))
-        return super()._generate(messages, *args, **kwargs)
-
-
-def call(name, args, call_id):
-    return AIMessage(content="", tool_calls=[{"name": name, "id": call_id, "args": args}])
+Model = message_recording_model(SEEN)
 
 
 CREATE_HELPER = call("create_agent", {"name": "helper", "description": "Helps with files.",
@@ -368,22 +345,7 @@ class ToolTests(Workspace):
         self.assertEqual(row["overrides"], str(folder / "critic.md"))
 
 
-class RuntimeTests(Workspace):
-    def settings(self):
-        return Settings(chat=ChatSettings(api_key="unused", model="unused", base_url=None),
-                        memory=MemorySettings(enabled=False), rag_enabled=False,
-                        paths=Paths(data=self.root / "data", workspace=self.root / "ws",
-                                    checkpoints=self.root / "data" / "checkpoints.sqlite"))
-
-    def runtime(self, model):
-        from contextlib import ExitStack
-        stack = ExitStack()
-        self.addCleanup(stack.close)
-        settings = self.settings()
-        prepare_workspace(settings)
-        with patch.object(app, "chat_model", return_value=model):
-            return app.build_runtime(stack.enter_context(app.Resources.open(settings)), "alice"), settings
-
+class RuntimeTests(AgentRuntimeBase):
     def turn(self, runtime, answer="a"):
         with patch("builtins.print"), patch.object(app, "chat_model", return_value=self.model):
             stream_turn(runtime.agent, "go", {"configurable": {"thread_id": "t"}},

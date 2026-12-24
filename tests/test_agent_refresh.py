@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from langchain_core.tools import StructuredTool
-from test_delegation import Factory, same_reply
+from support.delegation import Factory, same_reply
 
 from deep_agents_demo.core import delegation
 from deep_agents_demo.core.delegation import NewAgentDelegation

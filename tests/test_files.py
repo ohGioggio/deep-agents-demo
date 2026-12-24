@@ -1,32 +1,20 @@
 """Files the agent delivers: validation, the send_file tool, events and chat commands."""
 import io
 import json
-import tempfile
 import unittest
 import zipfile
-from pathlib import Path
 
-from deepagents.backends import FilesystemBackend
-from deepagents.backends.protocol import FileDownloadResponse
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
-from langgraph.config import get_config
-from test_agents import SEEN, Model, call, delegate
+from support.agents import SEEN, ToolRecordingModel as Model, delegate
+from support.backends import DownloadOnlyBackend as FakeBackend
+from support.documents import PDF, FilesBase, thread_chat
+from support.models import call
 
 from deep_agents_demo.core.assembly import build_agent, worker_factory
 from deep_agents_demo.features.files.feature import files_feature
 from deep_agents_demo.features.files.validate import clean_name, describe, validate
 from deep_agents_demo.persistence.chats import thread_id
-from deep_agents_demo.persistence.outputs import OutputStore
-
-def thread_chat(user):
-    """A chat_of reading the chat from the run's thread id (the second item of the JSON pair)."""
-    def chat_of():
-        try:
-            return json.loads(get_config()["configurable"]["thread_id"])[1]
-        except (RuntimeError, KeyError, TypeError, ValueError, IndexError):
-            return None
-    return chat_of
 
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
@@ -102,8 +90,6 @@ XLSX = zipped("[Content_Types].xml", ("xl/workbook.xml", '<workbook><sheets><she
                                                           '<sheet name="B &amp; C" sheetId="2"/></sheets></workbook>'))
 PPTX = zipped("[Content_Types].xml", "ppt/presentation.xml", "ppt/slides/slide1.xml", "ppt/slides/slide2.xml",
               "ppt/slides/slide3.xml", "ppt/slides/_rels/slide1.xml.rels")
-PDF = (b"%PDF-1.4\n1 0 obj<</Type /Catalog>>endobj\n2 0 obj<</Type /Pages /Count 1>>endobj\n"
-       b"3 0 obj<</Type /Page>>endobj\n%%EOF")
 
 
 class BinaryFileTests(unittest.TestCase):
@@ -417,36 +403,6 @@ class BinaryFileTests(unittest.TestCase):
         self.assertEqual(describe("a.xlsx", big), "workbook")
 
 
-class FakeBackend:
-    """A sandbox: files exist only behind download_files, not on the local disk."""
-
-    def __init__(self, files):
-        self.files, self.asked = files, []
-
-    def download_files(self, paths):
-        self.asked += list(paths)
-        return [FileDownloadResponse(path=p, content=self.files.get(p),
-                                     error=None if p in self.files else "file_not_found") for p in paths]
-
-
-class FilesBase(unittest.TestCase):
-    def setUp(self):
-        self.root = Path(tempfile.mkdtemp())
-        self.workspace = self.root / "ws"
-        self.workspace.mkdir()
-        self.store = OutputStore(self.root / "outputs")
-        self.backend = FilesystemBackend(root_dir=str(self.workspace), virtual_mode=True)
-        SEEN.clear()
-
-    def run_turn(self, *responses, backend=None, user="alice", thread=None, chat_of=None):
-        features = [files_feature(backend or self.backend, self.store, user, chat_of=chat_of or thread_chat(user))]
-        model = Model(responses=[*responses, AIMessage(content="done")])
-        agent = build_agent(model, InMemorySaver(), self.backend, features)
-        config = {"configurable": {"thread_id": thread or thread_id("alice", "parks")}}
-        result = agent.invoke({"messages": [{"role": "user", "content": "go"}]}, config)
-        return [m for m in result["messages"] if m.type == "tool" and m.name == "send_file"]
-
-
 class SendFileTests(FilesBase):
 
     def test_valid_markdown_is_saved_as_v1(self):
@@ -632,7 +588,6 @@ class SendFileTests(FilesBase):
             [message] = self.run_turn(call("send_file", {"path": "/ok.md"}, "s1"))
         self.assertIn("Access is denied", message.content)
         self.assertEqual(self.store.list("alice", "parks"), [])
-
 
 
 class FileEventTests(FilesBase):

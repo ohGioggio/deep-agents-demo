@@ -5,36 +5,29 @@ import re
 import shlex
 import tempfile
 import unittest
-from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import real_data_guard
-from deepagents.backends import FilesystemBackend
 from fake_decision_model import ECHOED, FakeDecisionModel, choice, noul, reply, score
 from langchain_core.decisions import Choice, Noul, Score
 from langchain_core.messages import AIMessage
-from langgraph.checkpoint.memory import InMemorySaver
-from test_agents import Model
+from support.agents import ToolRecordingModel as Model
+from support.pipelines import ALL, CHECK, CLASSIFY, SCORE, DeciderHarness as Harness, pipeline
 
 from deep_agents_demo.config import ChatSettings, MemorySettings, Paths, Settings
 from deep_agents_demo.core.decisions import LoggedDecisionModel
 from deep_agents_demo.core.secrets import redact
-from deep_agents_demo.features.files.feature import deliver_file
 from deep_agents_demo.features.pipelines import docs
 from deep_agents_demo.features.pipelines.designer import designer_prompt
-from deep_agents_demo.features.pipelines.folder import ChatFolder
 from deep_agents_demo.features.pipelines.ops import CATALOG, NodeFailed, OpContext, capabilities
-from deep_agents_demo.features.pipelines.runner import PipelineRunner
 from deep_agents_demo.features.pipelines.schema import check_value
 from deep_agents_demo.features.pipelines.service import PipelineService
 from deep_agents_demo.features.pipelines.validate import validate
 from deep_agents_demo.models.approvals import Decision
 from deep_agents_demo.models.events import StepFinished
 from deep_agents_demo.persistence.decisions import DecisionLog
-from deep_agents_demo.persistence.outputs import OutputStore
-from deep_agents_demo.persistence.pipeline_runs import PipelineRunStore
 from deep_agents_demo.persistence.versioned_store import PIPELINE_TABLES, VersionedStore
 from deep_agents_demo.providers.decisions import DecisionError
 from deep_agents_demo.providers.usage import CURRENT, Tally
@@ -46,7 +39,6 @@ from deep_agents_demo.ui.cli.pipeline_command import PipelineCommands, parse_pip
 
 NEEDS = "needs a decision model (set DECIDER_ENABLED=true)"
 WARNING = "this pipeline needs a decision model (set DECIDER_ENABLED=true) before it can run"
-ALL = frozenset({"model", "file_output", "decider"})
 NO_DECIDER = frozenset({"model", "file_output"})
 IDS = ("decide.check@1", "decide.classify@1", "decide.score@1")
 
@@ -67,29 +59,6 @@ def run_op(op_id, args, decider, **kwargs):
 def matches_schema(test, op_id, args, value):
     schema = CATALOG[op_id].output(args) if callable(CATALOG[op_id].output) else CATALOG[op_id].output
     test.assertEqual(check_value(schema, value), [], value)
-
-
-def pipeline(node, switch_on=None):
-    """One decide node `c`; with `switch_on` (a field of c) a switch to `hi` (>= 0.5) or `lo`."""
-    nodes = [{"id": "c", **node}]
-    control = {"start": "c", "next": {}}
-    outputs = {"p": {"$ref": "nodes.c"}}
-    if switch_on:
-        nodes += [{"id": "route", "op": "switch", "routes": [
-            {"when": {"left": {"$ref": switch_on}, "op": "gte", "right": 0.7}, "go_to": "hi"},
-            {"otherwise": "lo"}]},
-            {"id": "hi", "op": "data.merge@1", "args": {"values": {"r": "hi"}}},
-            {"id": "lo", "op": "data.merge@1", "args": {"values": {"r": "lo"}}}]
-        control["next"] = {"c": ["route"]}
-    return {"schema_version": 1, "description": "d", "inputs": {"text": {"type": "string", "default": "t"}},
-            "nodes": nodes, "control": control, "outputs": outputs}
-
-
-CHECK = {"op": "decide.check@1", "args": {"text": {"$ref": "inputs.text"}, "question": "Is it urgent?"}}
-CLASSIFY = {"op": "decide.classify@1", "args": {"text": {"$ref": "inputs.text"},
-                                                "labels": {"team": ["billing", "tech"]}}}
-SCORE = {"op": "decide.score@1", "args": {"text": {"$ref": "inputs.text"}, "question": "How bad?",
-                                          "levels": ["low", "mid", "high"]}}
 
 
 class RegistryTests(unittest.TestCase):
@@ -252,34 +221,6 @@ class ValidateTests(unittest.TestCase):
         raw = pipeline(CLASSIFY, switch_on="nodes.c.team.confidence")
         raw["outputs"] = {"p": {"$ref": "nodes.c.team.label"}}
         self.assertEqual(validate(raw, capabilities=ALL), [])
-
-
-class Harness(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        files = self.root / "files"
-        files.mkdir()
-        self.folder = ChatFolder(FilesystemBackend(root_dir=files, virtual_mode=True), "", "local", files)
-        self.outputs = OutputStore(self.root / "out")
-        self.store = PipelineRunStore(self.root / "runs.db")
-        self.addCleanup(self.store.close)
-        self.events = []
-
-    def runner(self, decider, capabilities=ALL, user="alice", name="p"):
-        def context(run_id, node_id):
-            return OpContext(run_id=run_id, node_id=node_id, model=None, folder=self.folder,
-                             deliver=partial(deliver_file, self.outputs, user, "c"), attachments=None, chat="c",
-                             decider=decider)
-        sink = SimpleNamespace(emit=self.events.append)
-        return PipelineRunner(store=self.store, catalog=CATALOG, checkpointer=InMemorySaver(), context=context,
-                              chat_thread=f"{user}:c", user=user, chat="c", sink=sink,
-                              capabilities=capabilities, pid=1, host="h")
-
-    @staticmethod
-    def start(definition, name="p"):
-        return {"action": "start", "pipeline": name, "revision": 1, "definition": definition, "inputs": {}}
 
 
 class RunTests(Harness):

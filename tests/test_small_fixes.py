@@ -15,7 +15,6 @@ from deep_agents_demo.config import Settings
 from deep_agents_demo.core.turns import run_turn
 from deep_agents_demo.models.events import FinalAnswerEvent, RunError
 from deep_agents_demo.providers.chat import _client
-from test_agents import Model, call
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "evals"))
 
@@ -24,6 +23,8 @@ import orchestration  # noqa: E402
 import pipeline_decisions  # noqa: E402
 from orchestration_scoring import UsageCounter  # noqa: E402
 from orchestration_tasks import TASKS  # noqa: E402
+from support.agents import ToolRecordingModel as Model
+from support.models import call
 
 CONFIG = {"configurable": {"thread_id": "t"}}
 

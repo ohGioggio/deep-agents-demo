@@ -15,6 +15,7 @@ from prompt_toolkit.application import create_app_session
 from prompt_toolkit.data_structures import Size
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output.vt100 import Vt100_Output
+from support.terminal import escape
 
 from deep_agents_demo.models import events as E
 from deep_agents_demo.models.approvals import ApprovalRequest
@@ -40,11 +41,6 @@ FLAG = "\U0001F3F4\U000E0067\U000E0062\U000E0073\U000E0063\U000E0074\U000E007F" 
 KEPT = ("می\u200cروم 👨\u200d👩\u200d👧 ✔\ufe0f " + FLAG + " città Ångström 公園の地図 "
         "עברית العربية")
 ALL = "x".join(UNSEEN)
-
-
-def escape(char):
-    code = ord(char)
-    return f"\\x{code:02x}" if code < 256 else f"\\u{code:04x}" if code < 0x10000 else f"\\U{code:08x}"
 
 
 def strict(text):

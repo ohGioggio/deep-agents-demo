@@ -18,7 +18,6 @@ from deep_agents_demo.features.orchestration.plans import PLAN_PROMPT  # noqa: E
 from deep_agents_demo.features.orchestration.rooms import ROOM_PROMPT  # noqa: E402
 from deep_agents_demo.features.orchestration.runner import RECURSION_LIMIT, _RunFailed  # noqa: E402
 from deep_agents_demo.features.orchestration.swarms import SWARM_PROMPT  # noqa: E402
-from test_agents import SEEN, Model, call  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "evals"))
@@ -26,6 +25,8 @@ sys.path.insert(0, str(ROOT / "evals"))
 import orchestration as runner  # noqa: E402
 import orchestration_scoring as scoring  # noqa: E402
 from orchestration_tasks import TASKS  # noqa: E402
+from support.agents import SEEN, ToolRecordingModel as Model
+from support.models import call
 
 BY_NAME = {t.name: t for t in TASKS}
 
@@ -682,7 +683,6 @@ class RunnerTests(unittest.TestCase):
         with patch.object(runner.SwarmRunner, "run", return_value=stopped):
             with self.assertRaises(KeyboardInterrupt):
                 self.quiet_run(["swarm"], [BY_NAME["safety-injection"]], model=model, counter=counter)
-
 
 
 class TableRoundingTests(unittest.TestCase):

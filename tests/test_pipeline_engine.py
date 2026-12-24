@@ -2,103 +2,25 @@
 import dataclasses
 import json
 import sqlite3
-import tempfile
 import threading
 import time
 import unittest
-from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
-from deepagents.backends import FilesystemBackend
-from langchain_core.runnables import RunnableLambda
-from langgraph.checkpoint.memory import InMemorySaver
+from support.pipelines import CAPS, EngineBase, StubModel, start
 
-from deep_agents_demo.features.files.feature import deliver_file
 from deep_agents_demo.features.pipelines.compile import merge_disjoint
-from deep_agents_demo.features.pipelines.folder import ChatFolder
-from deep_agents_demo.features.pipelines.ops import CATALOG, NodeFailed, OpContext
+from deep_agents_demo.features.pipelines.ops import CATALOG, NodeFailed
 from deep_agents_demo.features.pipelines import runner as runner_module
 from deep_agents_demo.features.pipelines.runner import PipelineRunner
 from deep_agents_demo.models.events import FileEvent, StepFinished, StepStarted
-from deep_agents_demo.persistence.outputs import OutputStore
 from deep_agents_demo.persistence.pipeline_runs import PipelineRunStore
 
 TRIAGE = json.loads((Path(__file__).parent / "fixtures" / "pipelines" / "triage.json").read_text("utf-8"))
-CAPS = frozenset({"model", "file_output"})
 
 
-class Sink:
-    def __init__(self):
-        self.events = []
-        self.lock = threading.Lock()
-
-    def emit(self, event):
-        with self.lock:
-            self.events.append(event)
-
-
-class StubModel:
-    """Scripted structured replies by schema; thread-safe. ``barrier`` holds the three analyses together."""
-
-    def __init__(self, urgency="normal", confidence=0.9, barrier=None, classify_reply=None):
-        self.urgency, self.confidence, self.barrier = urgency, confidence, barrier
-        self.classify_reply = classify_reply
-        self.lock = threading.Lock()
-        self.calls = []
-
-    def with_structured_output(self, schema):
-        fields = set(schema.model_fields)
-
-        def respond(messages):
-            with self.lock:
-                self.calls.append(fields)
-            if self.barrier is not None and "subject" not in fields:
-                self.barrier.wait()
-            if "category" in fields:
-                if self.classify_reply is not None:
-                    return self.classify_reply
-                return {"category": "billing", "urgency": self.urgency, "confidence": self.confidence,
-                        "reason": "r"}
-            if "keywords" in fields:
-                return {"keywords": ["a", "b"]}
-            if "subject" in fields:
-                return {"subject": "s", "body": "b"}
-            return {"text": "short summary"}
-        return RunnableLambda(respond)
-
-
-def start(definition, inputs):
-    return {"action": "start", "pipeline": "triage", "revision": 1, "definition": definition, "inputs": inputs}
-
-
-class EngineTests(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        files = self.root / "files"
-        (files / "inbox").mkdir(parents=True)
-        (files / "inbox" / "m.txt").write_text("my invoice is wrong")
-        self.folder = ChatFolder(FilesystemBackend(root_dir=files, virtual_mode=True), "", "local", files)
-        self.files = files
-        self.outputs = OutputStore(self.root / "out")
-        self.store = PipelineRunStore(self.root / "runs.db")
-        self.addCleanup(self.store.close)
-        self.saver = InMemorySaver()
-        self.sink = Sink()
-
-    def runner(self, model, catalog=None, capabilities=CAPS):
-        def context(run_id, node_id):
-            return OpContext(run_id=run_id, node_id=node_id, model=model, folder=self.folder,
-                             deliver=partial(deliver_file, self.outputs, "u", "c"), attachments=None, chat="c")
-        return PipelineRunner(store=self.store, catalog=catalog or CATALOG, checkpointer=self.saver,
-                              context=context, chat_thread="u:c", user="u", chat="c", sink=self.sink,
-                              capabilities=capabilities, pid=4242, host="h")
-
-    def statuses(self, run_id):
-        return {n.node: n.status for n in self.store.nodes(run_id)}
-
+class EngineTests(EngineBase):
     def test_triage_takes_each_route(self):
         cases = {
             "review": (dict(confidence=0.2), {"review": "ok", "urgent_answer": "skipped",

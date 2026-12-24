@@ -6,12 +6,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from deepagents.backends import CompositeBackend, FilesystemBackend
-from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from recording_ui import Approver
-from test_guardrails import FakeSandbox
-from test_memory import FakeMemory
+from support.backends import RecordingSandbox as FakeSandbox
+from support.memory import FakeMemory
+from support.models import call, prompt_recording_model
 
 from deep_agents_demo.config import Settings
 from deep_agents_demo.core.assembly import build_agent
@@ -31,18 +31,7 @@ from deep_agents_demo.ui.cli.repl import stream_turn
 SEEN = []  # (tool names bound, system prompt) for every model call
 
 
-class Model(FakeMessagesListChatModel):
-    def bind_tools(self, tools, **kwargs):
-        SEEN.append([tool_name(t) for t in tools])
-        return self
-
-    def _generate(self, messages, *args, **kwargs):
-        SEEN.append(str(messages[0].content) if messages and messages[0].type == "system" else "")
-        return super()._generate(messages, *args, **kwargs)
-
-
-def call(name, args, call_id):
-    return AIMessage(content="", tool_calls=[{"name": name, "id": call_id, "args": args}])
+Model = prompt_recording_model(SEEN)
 
 
 def notes(name):

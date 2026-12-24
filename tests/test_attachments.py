@@ -3,11 +3,9 @@
 Offline: a fake backend records uploads and commands, and a fake converter stands in for
 MarkItDown locally. Nothing here runs MarkItDown or touches a sandbox.
 """
-import base64
 import hashlib
 import io
 import json
-import re
 import shlex
 import subprocess
 import tempfile
@@ -17,7 +15,8 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-from deepagents.backends.protocol import ExecuteResponse, FileDownloadResponse, FileUploadResponse
+from deepagents.backends.protocol import ExecuteResponse, FileUploadResponse
+from support.backends import ROOT, ConvertingBackend as FakeBackend
 
 from deep_agents_demo.config import AttachSettings
 from deep_agents_demo.features.attachments import service as service_module
@@ -32,7 +31,6 @@ from deep_agents_demo.features.attachments.service import (
 from deep_agents_demo.features.sandbox.scope import ChatScope, user_folder
 from deep_agents_demo.persistence.attachments import AttachmentStore
 
-ROOT = "/sandbox/alice/parks"
 MB = 1024 * 1024
 MARKITDOWN = "0.1.9"
 
@@ -48,67 +46,6 @@ def zipped(*names) -> bytes:
         for name in names:
             z.writestr(name, "x")
     return out.getvalue()
-
-
-class FakeBackend:
-    """Remembers uploads and commands; ``markdown`` is what a conversion writes (None: nothing).
-
-    ``root`` is the folder relative paths in commands are in. ``scope`` is the ChatScope copy the
-    factory handed over; ``calls`` records which chat every call was made for."""
-
-    def __init__(self, scope=None, root=ROOT):
-        self.files, self.commands, self.uploads, self.downloads, self.calls = {}, [], [], [], []
-        self.exit_code, self.output, self.markdown = 0, "", b"# Title\n\ntext\n"
-        self.scope, self.root, self.stat_size, self.agent_made = scope, root, None, set()
-        self.live, self.move_to, self.find_exit = None, None, 0
-
-    def _note(self, what):
-        self.calls.append((what, self.scope.chat if self.scope else None))
-
-    def upload_files(self, files):
-        self._note("upload")
-        self.uploads.append([path for path, _ in files])
-        for path, content in files:
-            self.files[path] = content
-        if self.move_to is not None:  # the live chat changes while the upload runs
-            self.live.chat = self.move_to
-        return [FileUploadResponse(path=path, error=None) for path, _ in files]
-
-    def download_files(self, paths):
-        self._note("download")
-        self.downloads.extend(paths)
-        return [FileDownloadResponse(path=p, content=self.files.get(p), error=None if p in self.files else "file_not_found")
-                for p in paths]
-
-    def execute(self, command, *, timeout=None):
-        self._note("execute")
-        self.commands.append((command, timeout))
-        if command.startswith("uv run"):
-            words = shlex.split(command)
-            source = words[words.index("markitdown") + 1]
-            if self.exit_code == 0 and self.markdown is not None:
-                self.files[f"{self.root}/{source}.md"] = self.markdown
-            return ExecuteResponse(output=self.output, exit_code=self.exit_code, truncated=False)
-        if command.startswith("stat -c %s -- "):
-            relative = shlex.split(command)[-1]
-            if self.stat_size is None and f"{self.root}/{relative}" not in self.files:
-                return ExecuteResponse(output="stat: cannot statx: No such file", exit_code=1, truncated=False)
-            size = self.stat_size if self.stat_size is not None else len(self.files[f"{self.root}/{relative}"])
-            return ExecuteResponse(output=f"{size}\n", exit_code=0, truncated=False)
-        match = re.fullmatch(r"head -c (\d+) -- (.+) \| base64 -w0", command)
-        if match:
-            data = self.files.get(f"{self.root}/{shlex.split(match.group(2))[0]}", b"")[:int(match.group(1))]
-            return ExecuteResponse(output=base64.b64encode(data).decode(), exit_code=0, truncated=False)
-        if command.startswith("find "):
-            return ExecuteResponse(output="", exit_code=self.find_exit, truncated=False)
-        if command.startswith("rm -f -- "):
-            self.files.pop(f"{self.root}/{shlex.split(command)[-1]}", None)
-            return ExecuteResponse(output="", exit_code=0, truncated=False)
-        if command.startswith("[ -e "):
-            relative = shlex.split(command)[2]
-            exists = relative in self.agent_made or f"{self.root}/{relative}" in self.files
-            return ExecuteResponse(output="", exit_code=17 if exists else 0, truncated=False)
-        raise AssertionError(f"unexpected command {command!r}")
 
 
 class AttachmentsTests(unittest.TestCase):

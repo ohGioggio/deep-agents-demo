@@ -7,16 +7,13 @@ from unittest.mock import patch
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langgraph.checkpoint.memory import InMemorySaver
-from recording_ui import Approver, RecordingUI
-from test_agents import ALL_AGENT, SEEN, Model, agent_from, call
-from test_orchestration import Boom, Workspace, reply
+from recording_ui import Approver
+from support.agents import ALL_AGENT, SEEN, ToolRecordingModel as Model, agent_from
+from support.models import call, reply
+from support.orchestration import Boom, RoomBase, SeededWorkspace as Workspace
 
-from deep_agents_demo.core.assembly import worker_factory
-from deep_agents_demo.features.agents.builtins import BUILTIN_AGENTS
 from deep_agents_demo.models.events import StepFinished, StepStarted
 from deep_agents_demo.ui.cli.repl import stream_turn
-
-BUILTINS = tuple(BUILTIN_AGENTS.values())  # what the composition root passes
 
 
 def chat_threads(root, chat_suffix):
@@ -130,41 +127,9 @@ class StartRoomToolTests(Workspace):
         self.assertTrue(any("isn't available to this agent" in str(x.content) for x in sub[-1] if x.type == "tool"))
 
 
-CRITIC = "---\nname: critic\ndescription: Finds weaknesses.\ntools: Read, Grep, Glob\n---\nYou are a critic.\n"
-
-
-class RoomBase(Workspace):
-    def runner(self, *responses, answers=(), approvals=(), interactive=True, max_turns=12,
-               features=(), transcripts=None, recent_turns=3, opening_round=False, room_format="moderated",
-               extra_agents=(), model=None, max_parallel=1):
-        from deep_agents_demo.features.orchestration.rooms import RoomRunner
-        if model is None:
-            model = Model(responses=[*responses, reply("UNEXPECTED EXTRA CALL")])
-        make = worker_factory(model, InMemorySaver(), self.backend(), features, builtins=BUILTINS,
-                              agents=[agent_from(CRITIC), agent_from(ALL_AGENT),
-                                      *(agent_from(text) for text in extra_agents)])
-        approve = iter(approvals)
-        ui = RecordingUI(answers)
-        self.said, self.asked = ui.lines, ui.asked
-        return RoomRunner(make, Approver(ask=lambda _: next(approve), say=lambda *_: None), ui, ui,
-                          thread="t", max_turns=max_turns, interactive=interactive, transcripts=transcripts,
-                          recent_turns=recent_turns, opening_round=opening_round, format=room_format,
-                          describe=lambda name: {"critic": "Finds weaknesses.", "helper": "Helps."}.get(name, ""),
-                          max_parallel=max_parallel)
-
-    def room(self, runner, question="Ship it?", participants=("critic", "helper")):
-        return runner.run({"type": "start_room", "question": question,
-                           "participants": list(participants)})
-
-    def inputs(self):
-        """The newest human message of each model call (a participant's thread keeps its history)."""
-        return [next(str(m.content) for m in reversed(msgs) if m.type == "human")
-                for kind, msgs in SEEN if kind == "messages"]
-
-
 class RoomTests(RoomBase):
     def test_parse_moderator(self):
-        from deep_agents_demo.features.orchestration.rooms import parse_moderator
+        from deep_agents_demo.features.orchestration.room_decisions import parse_moderator
         people = ["critic", "helper"]
         self.assertEqual(parse_moderator("NEXT: critic\nWhat breaks?", people), ("next", "critic", "What breaks?"))
         self.assertEqual(parse_moderator("**END**\nAgreed: ship.", people), ("end", "", "Agreed: ship."))
@@ -413,7 +378,7 @@ class ReviewFixTests(RoomBase):
         self.assertEqual((outcome["ended_by"], outcome["summary"]), ("moderator", "The summary."))
 
     def test_moderator_words_are_matched_whole(self):
-        from deep_agents_demo.features.orchestration.rooms import parse_moderator
+        from deep_agents_demo.features.orchestration.room_decisions import parse_moderator
         people = ["critic", "helper"]
         self.assertEqual(parse_moderator("Endpoint caching is the issue", people)[0], "unclear")
         self.assertEqual(parse_moderator("NEXT: critic.\nGo", people)[:2], ("next", "critic"))
@@ -502,7 +467,7 @@ class CommandTests(Workspace):
         self.assertTrue(ROOM_USAGE.startswith("Usage: " + usage), usage)
 
     def test_room_command_checks_agents_first(self):
-        from test_agents import KNOWN
+        from support.agents import KNOWN
 
         from deep_agents_demo.features.agents.registry import AgentRegistry
         from deep_agents_demo.ui.cli.session import ChatSession

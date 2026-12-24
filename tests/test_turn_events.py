@@ -9,9 +9,8 @@ from deepagents.backends import FilesystemBackend
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from streaming_model import StreamingModel
-from test_agents import call
-from test_orchestration import RunnerBase
-from test_rooms import RoomBase
+from support.models import call
+from support.orchestration import RoomBase, RunnerBase
 
 from deep_agents_demo.core.assembly import build_agent
 from deep_agents_demo.core.progress import _Progress
@@ -227,18 +226,18 @@ class DelegatedApprovalEventTests(unittest.TestCase):
     """A pause of an agent made in the same message, delegated by a task call."""
 
     def setUp(self):
-        from test_delegation import REMOVED
+        from support.delegation import REMOVED
         REMOVED.clear()
         self.removed = REMOVED
 
     def run_with(self, responses, decide):
-        from test_delegation import parent_for
+        from support.delegation import parent_for
         sink = RecordingSink()
         run_turn(parent_for(responses), "go", {"configurable": {"thread_id": "t"}}, sink, decide)
         return sink
 
     def test_a_delegated_pause_is_shown_on_the_task_call_with_the_agent_name(self):
-        from test_delegation import APPROVE, ONE_PAUSE
+        from support.delegation import APPROVE, ONE_PAUSE
         sink = self.run_with(ONE_PAUSE, lambda request: APPROVE)
         asked = sink.of(ApprovalRequested)
         self.assertEqual([(a.tool_call_id, a.name) for a in asked],
@@ -246,7 +245,7 @@ class DelegatedApprovalEventTests(unittest.TestCase):
         self.assertEqual(asked[0].run_id, sink.of(RunStarted)[0].run_id)
 
     def test_a_rejected_delegated_request_is_a_rejected_event(self):
-        from test_delegation import ONE_PAUSE
+        from support.delegation import ONE_PAUSE
         decisions = [{"type": "approve"}, {"type": "reject", "message": "no"}]
         sink = self.run_with(ONE_PAUSE, lambda request: {"decisions": decisions})
         self.assertEqual(self.removed, ["/d1"])
@@ -262,7 +261,7 @@ class DelegatedApprovalEventTests(unittest.TestCase):
         import threading
 
         from deep_agents_demo.features.orchestration.runner import _StepRun, _Tally
-        from test_delegation import ONE_PAUSE, parent_for
+        from support.delegation import ONE_PAUSE, parent_for
         step = _StepRun("plan", 1, 1, "helper")
         decisions = [{"type": "approve"}, {"type": "reject", "message": "no"}]
         tally = _Tally(RecordingSink(), step, {"model_calls": 0, "input_tokens": 0, "output_tokens": 0},
@@ -273,7 +272,7 @@ class DelegatedApprovalEventTests(unittest.TestCase):
         self.assertEqual(step.tools_used(), ["task"], "the task call still counts as a tool the step used")
 
     def test_a_task_that_pauses_twice_gets_distinct_ids_per_request(self):
-        from test_delegation import APPROVE, TWO_PAUSES, reject
+        from support.delegation import APPROVE, TWO_PAUSES, reject
         answers = iter([APPROVE, reject()])
         sink = self.run_with(TWO_PAUSES, lambda request: next(answers))
         asked = sink.of(ApprovalRequested)
@@ -290,7 +289,8 @@ class DelegatedApprovalEventTests(unittest.TestCase):
         from langchain_core.tools import tool
         from langgraph.checkpoint.memory import InMemorySaver
 
-        from test_delegation import Scripted, calls, reject, remove_file, task
+        from support.models import ToolFreeModel as Scripted
+        from support.delegation import calls, reject, remove_file, task
 
         from deep_agents_demo.core.delegation import NewAgentDelegation
 
@@ -339,7 +339,7 @@ class DelegatedApprovalEventTests(unittest.TestCase):
         self.assertEqual(ask("t1", "d"), ["t1:2"])
 
     def test_an_approved_delegated_request_is_not_rejected(self):
-        from test_delegation import APPROVE, ONE_PAUSE
+        from support.delegation import APPROVE, ONE_PAUSE
         sink = self.run_with(ONE_PAUSE, lambda request: APPROVE)
         self.assertFalse([e for e in sink.of(ToolCallEnd) if e.status == "rejected"])
 
@@ -414,7 +414,7 @@ class RoomTurnEventTests(RoomBase):
         self.assertEqual(done.run_id, first.run_id)
 
     def test_a_failed_turn_is_failed(self):
-        from test_orchestration import Boom
+        from support.orchestration import Boom
         runner = self.runner(used("NEXT: helper\nGo."), used("END\nDone."))
         real = runner.make
         runner.make = lambda name, extra=(): Boom() if name == "helper" else real(name, extra)

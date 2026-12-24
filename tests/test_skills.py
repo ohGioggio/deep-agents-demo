@@ -5,10 +5,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from deepagents.backends import FilesystemBackend
-from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from recording_ui import Approver
+from support.models import ToolFreeModel as Model, call
 
 from deep_agents_demo.core.assembly import build_agent
 from deep_agents_demo.features.skills.format import (
@@ -286,15 +286,6 @@ class MarketplaceTests(Workspace):
         self.store.save("user", "alice", "ok-skill",
                         {"SKILL.md": render_skill_md("ok-skill", "Fine.", f"Use {KEY}.")}, "update")
         self.assertTrue(any("credential" in e for e in self.manager.plan_publish("ok-skill").errors))
-
-
-class Model(FakeMessagesListChatModel):
-    def bind_tools(self, tools, **kwargs):
-        return self
-
-
-def call(name, args):
-    return AIMessage(content="", tool_calls=[{"name": name, "id": f"call-{name}", "args": args}])
 
 
 class EndToEndTests(Workspace):

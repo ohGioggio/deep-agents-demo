@@ -2,38 +2,22 @@
 and the outcome is reported. Workers never ask the user; the merge runs on the main thread."""
 import _thread
 import json
-import shutil
-import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from deepagents.backends import FilesystemBackend
 from langchain_core.messages import AIMessage
-from langgraph.checkpoint.memory import InMemorySaver
-from recording_ui import Approver, RecordingUI
 from streaming_model import SEEN, StreamingModel
-from test_agents import ALL_AGENT, agent_from, call
-from test_orchestration import Boom
+from support.models import call
+from support.orchestration import CONCURRENCY, Boom, InterruptingGraph as Interrupted, SwarmBase, request
+from support.terminal import Collect
 
-from deep_agents_demo.core.assembly import worker_factory
 from deep_agents_demo.core.feature import Feature
-from deep_agents_demo.features.agents.builtins import BUILTIN_AGENTS
-from deep_agents_demo.features.orchestration.swarms import SwarmRunner, _Slot
-from deep_agents_demo.startup.workspace import SEED_DIR
+from deep_agents_demo.features.orchestration.swarms import _Slot
 
-BUILTINS = tuple(BUILTIN_AGENTS.values())  # what the composition root passes
-CONCURRENCY = {"running": 0, "peak": 0}
 CONCURRENCY_LOCK = threading.Lock()
-
-
-def request(*tasks, goal="g", merge_with=None):
-    body = {"type": "run_swarm", "goal": goal, "tasks": [t if isinstance(t, dict) else {"task": t} for t in tasks]}
-    if merge_with:
-        body["merge_with"] = merge_with
-    return body
 
 
 def model_calls():
@@ -90,40 +74,9 @@ class Careful:
         self.inside -= 1
 
 
-class Collect:
-    def __init__(self):
-        self.events = []
-
-    def emit(self, event):
-        self.events.append(event)
-
-
 def ship_it(note: str) -> str:
     """Ship the note (an approval-gated tool)."""
     return "shipped"
-
-
-class SwarmBase(unittest.TestCase):
-    def setUp(self):
-        SEEN.clear()
-        CONCURRENCY.update(running=0, peak=0)
-        self.root = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
-        shutil.copytree(SEED_DIR / "skills", self.root / "skills")
-
-    def backend(self):
-        return FilesystemBackend(root_dir=str(self.root), virtual_mode=True)
-
-    def make(self, *responses, model=None, features=(), agents=(ALL_AGENT,)):
-        model = model or StreamingModel(responses=list(responses) or [AIMessage(content="done")])
-        return worker_factory(model, InMemorySaver(), self.backend(), features, builtins=BUILTINS,
-                              agents=[agent_from(text) for text in agents])
-
-    def swarm(self, make, *, answers=(), sink=None, **options):
-        ui = RecordingUI(answers)
-        options.setdefault("thread", "t")
-        runner = SwarmRunner(make, Approver(), ui, sink or ui, **options)
-        return runner, ui
 
 
 class Validation(SwarmBase):
@@ -419,13 +372,6 @@ class Held(StreamingModel):
             with RUNNING_CHANGED:
                 CONCURRENCY["running"] -= 1
                 RUNNING_CHANGED.notify_all()
-
-
-class Interrupted:
-    """A graph whose run is cut by a second Ctrl+C."""
-
-    def stream(self, *args, **kwargs):
-        raise KeyboardInterrupt
 
 
 class CtrlC(SwarmBase):

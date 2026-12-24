@@ -4,21 +4,14 @@ import unittest
 from pathlib import Path
 
 from deepagents.backends import FilesystemBackend
-from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
+from support.models import ToolFreeModel as ToolFreeFakeModel
 
 from deep_agents_demo.core.assembly import build_agent
 from deep_agents_demo.core.turns import turn_input
 
 SKILL = "---\nname: {name}\ndescription: The {name} skill.\n---\nBody.\n"
-
-
-class ToolFreeFakeModel(FakeMessagesListChatModel):
-    """Answers without calling tools; accepts the tools Deep Agents binds."""
-
-    def bind_tools(self, tools, **kwargs):
-        return self
 
 
 def add_skill(root: Path, name: str) -> None:

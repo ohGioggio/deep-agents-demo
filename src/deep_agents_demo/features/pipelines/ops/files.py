@@ -9,7 +9,7 @@ import re
 from deep_agents_demo.core.delivery import DeliveryRefused
 
 from ..folder import PathError
-from . import NodeFailed, Op, register
+from .base import NodeFailed, Op, register
 
 PIPELINE_TEXT_MAX = 200_000  # characters a node may read as text
 ATTACHMENT_ID = re.compile(r"^a\d+\Z")

@@ -7,8 +7,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from langchain_core.messages import AIMessage
-from test_agents import SEEN, Model, call
+from support.agents import SEEN, ToolRecordingModel as Model
+from support.models import reply as say
+from support.pipelines import submit
 
 from deep_agents_demo.config import ChatSettings, MemorySettings, Paths, Settings
 from deep_agents_demo.features.pipelines.design_loop import REFUSED_REPLACED
@@ -20,14 +21,6 @@ from deep_agents_demo.ui.cli import repl
 TRIAGE = json.loads((Path(__file__).parent / "fixtures" / "pipelines" / "triage.json").read_text("utf-8"))
 BAD = json.loads(json.dumps(TRIAGE))
 BAD["control"]["start"] = "nope"
-
-
-def submit(definition, call_id):
-    return call("pipeline_submit", {"definition": definition}, call_id)
-
-
-def say(text):
-    return AIMessage(content=text)
 
 
 class DesignCliTests(unittest.TestCase):

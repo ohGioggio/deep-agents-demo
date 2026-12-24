@@ -1,9 +1,19 @@
 """`/pipeline check` refuses what would fail or lose data in a run, and keeps accepting what works."""
 import unittest
 
-from test_pipeline_decide import ALL, CHECK, CLASSIFY, SCORE, pipeline
-from test_pipeline_llm import ScriptedModel, run
-from test_pipeline_validate import graph, merge, switch
+from support.pipelines import (
+    ALL,
+    CHECK,
+    CLASSIFY,
+    SCORE,
+    ScriptedModel,
+    definition_codes as codes,
+    graph,
+    merge,
+    pipeline,
+    run,
+    switch,
+)
 
 from deep_agents_demo.features.pipelines import docs
 from deep_agents_demo.features.pipelines.ops import CATALOG, NodeFailed
@@ -14,10 +24,6 @@ C = {"left": 1, "op": "eq", "right": 1}
 
 def node(op, args, inputs=None):
     return graph([{"id": "n", "op": op, "args": args}], {}, inputs=inputs or {})
-
-
-def codes(definition, **kw):
-    return [d.code for d in validate(definition, **kw)]
 
 
 def classify(labels, op="llm.classify@1", **kw):

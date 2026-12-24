@@ -6,9 +6,9 @@ import unittest
 import zlib
 from unittest.mock import patch
 
-from test_files import PDF
+from support.documents import PDF
 
-from deep_agents_demo.features.files import pdf_check as validate_module
+from deep_agents_demo.features.files import pdf_check
 from deep_agents_demo.features.files.validate import validate
 
 REFUSED = "scripts, launch or remote actions"
@@ -56,7 +56,7 @@ OLD_PLAIN_FLATE = (rb"/Filter" + OLD_WS + rb"*+(?:/FlateDecode" + OLD_NAME_END +
 
 
 def old_action(percent: bytes) -> bytes:
-    return (rb"/S" + OLD_WS + rb"*+(?:/(?:" + b"|".join(sorted(validate_module.PDF_ACTIONS)) + rb")" + OLD_NAME_END
+    return (rb"/S" + OLD_WS + rb"*+(?:/(?:" + b"|".join(sorted(pdf_check.PDF_ACTIONS)) + rb")" + OLD_NAME_END
             + percent + rb"|" + OLD_REFERENCE + rb")"
             rb"|/JS" + OLD_WS + rb"*+(?:[(<]|" + OLD_REFERENCE + rb")|/XFA" + OLD_NAME_END)
 
@@ -75,16 +75,16 @@ class NothingRefusedBeforeIsAcceptedTests(unittest.TestCase):
         """The check as it was, without its "%" branch: the old patterns, and nothing added."""
         never = re.compile(rb"(?!)")
         return patch.multiple(
-            validate_module, _PDF_TOKEN=re.compile(OLD_TOKEN), _PDF_OBJECT_STREAM=re.compile(OLD_OBJECT_STREAM),
+            pdf_check, _PDF_TOKEN=re.compile(OLD_TOKEN), _PDF_OBJECT_STREAM=re.compile(OLD_OBJECT_STREAM),
             _PDF_PLAIN_FLATE=re.compile(OLD_PLAIN_FLATE), _PDF_ACTION_RAW=re.compile(old_action(b"")),
             _PDF_ACTION_LOOSE=never, _action_after_comment=lambda data: None)
 
     def test_the_old_patterns_are_unchanged(self):
         for name, expected in [("_WS", OLD_WS), ("_NAME_END", OLD_NAME_END), ("_REFERENCE", OLD_REFERENCE)]:
-            self.assertEqual(getattr(validate_module, name), expected, name)
+            self.assertEqual(getattr(pdf_check, name), expected, name)
         for name, expected in [("_PDF_TOKEN", OLD_TOKEN), ("_PDF_OBJECT_STREAM", OLD_OBJECT_STREAM),
                                ("_PDF_PLAIN_FLATE", OLD_PLAIN_FLATE), ("_PDF_ACTION_RAW", old_action(b""))]:
-            self.assertEqual(getattr(validate_module, name).pattern, expected, name)
+            self.assertEqual(getattr(pdf_check, name).pattern, expected, name)
 
     def test_random_token_soups(self):
         r = random.Random(1)
@@ -167,10 +167,10 @@ class DisguiseTests(unittest.TestCase):
                      b"/S%\n" + b"9" * 500_000 + b"%\n" + b"/S%\n" + b"1 " * 200_000,
                      b"/S " + b"% \n" * 300_000):
             with self.subTest(data=data[:12]):
-                started = time.monotonic()
+                started = time.thread_time()  # CPU time: a busy machine doesn't count
                 validate("a.pdf", b"%PDF-1.4\n%" + data)
                 validate("a.pdf", b"%PDF-1.4\n1 0 obj<</Length 9>>stream\n" + data + b"\nendstream")
-                self.assertLess(time.monotonic() - started, 5)
+                self.assertLess(time.thread_time() - started, 10)  # a quadratic search takes minutes
 
 
 if __name__ == "__main__":

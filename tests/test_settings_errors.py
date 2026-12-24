@@ -6,7 +6,7 @@ import unittest
 from contextlib import ExitStack
 from pathlib import Path
 
-from test_joins_start_errors import index_docs, prompt, settings
+from support.start_errors import index_docs, prompt, settings
 
 from deep_agents_demo.config import Settings
 

@@ -1,39 +1,23 @@
 """Subagent-driven execution: the parallel cap, workers, run_plan and the plan runner."""
 import json
-import shutil
-import tempfile
 import threading
 import time
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 from deepagents.backends import FilesystemBackend
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
-from recording_ui import Approver, RecordingUI
-from test_agents import ALL_AGENT, SEEN, Model, agent_from, call
+from recording_ui import Approver
+from support.agents import ALL_AGENT, SEEN, ToolRecordingModel as Model, agent_from
+from support.models import call, reply
+from support.orchestration import CRITIC_FILE, Boom, RunnerBase, SeededWorkspace as Workspace, WorkerBase
 
 from deep_agents_demo.core.assembly import build_agent, worker_factory
 from deep_agents_demo.core.feature import Feature
-from deep_agents_demo.features.agents.builtins import BUILTIN_AGENTS
 from deep_agents_demo.features.guardrails.feature import Guardrails
-from deep_agents_demo.startup.workspace import SEED_DIR
 from deep_agents_demo.ui.cli.repl import stream_turn
-
-BUILTINS = tuple(BUILTIN_AGENTS.values())  # what the composition root passes
-
-
-class Workspace(unittest.TestCase):
-    def setUp(self):
-        SEEN.clear()
-        self.root = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
-        shutil.copytree(SEED_DIR / "skills", self.root / "skills")
-
-    def backend(self):
-        return FilesystemBackend(root_dir=str(self.root), virtual_mode=True)
 
 
 CONCURRENCY = {"running": 0, "peak": 0}
@@ -92,19 +76,7 @@ class ParallelTests(Workspace):
         self.assertTrue(any("isn't available to this agent" in r for r in tool_results), tool_results)
 
 
-CRITIC_FILE = "---\nname: critic\ndescription: Finds weaknesses.\ntools: Read, Grep, Glob\n---\nYou are a critic.\n"
-
-
-class WorkerTests(Workspace):
-    def make(self, *responses, features=(), agents=(), **options):
-        model = Model(responses=[*responses, AIMessage(content="worker done")])
-        return worker_factory(model, InMemorySaver(), self.backend(), features, builtins=BUILTINS, agents=agents, **options)
-
-    def run_worker(self, graph, approver=None):
-        with patch("builtins.print"):
-            stream_turn(graph, "do the job", {"configurable": {"thread_id": "w"}},
-                        approver=approver or Approver(interactive=False))
-
+class WorkerTests(WorkerBase):
     def bound(self):
         return [names for kind, names in SEEN if kind == "tools"]
 
@@ -261,34 +233,6 @@ class RunSwarmToolTests(Workspace):
         self.assertIn("can't run here", results[0])
 
 
-def reply(text):
-    return AIMessage(content=text)
-
-
-class RunnerBase(Workspace):
-    def runner(self, *responses, features=(), answers=(), approvals=(), interactive=True, agents=()):
-        from deep_agents_demo.features.orchestration.plans import PlanRunner
-        model = Model(responses=[*responses, reply("UNEXPECTED EXTRA CALL")])
-        make = worker_factory(model, InMemorySaver(), self.backend(), features, builtins=BUILTINS, agents=agents)
-        approve = iter(approvals)
-        ui = RecordingUI(answers)
-        self.said = ui.lines
-        approver = Approver(ask=lambda _: next(approve), say=lambda *_: None)
-        return PlanRunner(make, approver, ui, ui, thread="t", max_attempts=2, interactive=interactive)
-
-    def plan(self, runner, *tasks, goal="g"):
-        return runner.run({"type": "run_plan", "goal": goal,
-                           "steps": [{"task": t, "agent": a} for t, a in tasks]})
-
-    def statuses(self, outcome):
-        return [s["status"] for s in outcome["steps"]]
-
-    def inputs(self):
-        """The human message each model call started from (worker or reviewer)."""
-        return [next(str(m.content) for m in msgs if m.type == "human")
-                for kind, msgs in SEEN if kind == "messages"]
-
-
 class RunnerTests(RunnerBase):
     def test_parse_verdict(self):
         from deep_agents_demo.features.orchestration.plans import parse_verdict
@@ -398,13 +342,6 @@ class BudgetPauseTests(RunnerBase):
         outcome = self.plan(runner, ("one", "general-purpose"), ("two", "general-purpose"))
         self.assertEqual(self.statuses(outcome), ["stopped", "stopped"])
         self.assertEqual([k for k, _ in SEEN if k == "messages"], [])
-
-
-class Boom:
-    """A graph whose run fails, like a provider error."""
-
-    def stream(self, *args, **kwargs):
-        raise RuntimeError("provider down")
 
 
 class ReviewFixTests(RunnerBase):

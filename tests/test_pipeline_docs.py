@@ -4,18 +4,20 @@ import unittest
 from pathlib import Path
 
 from deep_agents_demo.features.pipelines import docs
-from deep_agents_demo.features.pipelines import checker, definition, validate
-from deep_agents_demo.features.pipelines.ops import CATALOG, data, decide, llm
+from deep_agents_demo.features.pipelines import checker, definition, ops, validate
+from deep_agents_demo.features.pipelines.ops import CATALOG
 
 PIPELINES = Path(docs.__file__).parent
 COMMAND = "uv run python -m deep_agents_demo.features.pipelines.docs"
-_CODE = re.compile(r"""(?:\.add\(|Diagnostic\()\s*["']([a-z_]+)["']|\bcode\s*=\s*["']([a-z_]+)["']""")
+# a diagnostic's code is followed by its message; a set's .add("x") is not one
+_CODE = re.compile(r"""(?:\.add\(|Diagnostic\()\s*["']([a-z_]+)["']\s*,|\bcode\s*=\s*["']([a-z_]+)["']""")
 
 
 def emitted_codes() -> set[str]:
     found: set[str] = set()
-    for module in (definition, checker, validate, data, decide, llm):
-        for a, b in _CODE.findall(Path(module.__file__).read_text(encoding="utf-8")):
+    paths = [Path(module.__file__) for module in (definition, checker, validate)]
+    for path in paths + sorted(Path(ops.__file__).parent.rglob("*.py")):  # every op module, new ones too
+        for a, b in _CODE.findall(path.read_text(encoding="utf-8")):
             found.add(a or b)
     return found
 

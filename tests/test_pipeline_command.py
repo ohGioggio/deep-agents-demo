@@ -29,7 +29,7 @@ from deep_agents_demo.ui.cli.runners import pipeline_executor
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, LLMResult
 from langchain_core.runnables import RunnableLambda
-from test_pipeline_engine import StubModel
+from support.pipelines import StubModel
 
 from deep_agents_demo.features.pipelines.service import PipelineService
 from deep_agents_demo.models.approvals import Decision

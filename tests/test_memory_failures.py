@@ -10,6 +10,8 @@ from deepagents.backends import FilesystemBackend
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
+from support.memory import HEADER, FakeMemory, KeywordEmbeddings as FakeEmbeddings, tools_for
+from support.models import call
 
 from deep_agents_demo.config import Paths, Settings
 from deep_agents_demo.core.assembly import build_agent
@@ -20,8 +22,6 @@ from deep_agents_demo.features.memory.recall import AutoRecallMiddleware
 from deep_agents_demo.features.memory.service import MemoryService
 from deep_agents_demo.features.memory.updates import Operation
 from deep_agents_demo.startup import resources as resources_module
-from test_memory import HEADER, FakeMemory, tools_for
-from test_rag import FakeEmbeddings
 
 KEY = "sk-proj-abcDEF1234567890ghijKLMNOP"
 
@@ -30,13 +30,9 @@ def down():
     return ConnectionError(f"embeddings down (key {KEY})")
 
 
-def call(name, args, call_id):
-    return AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": call_id}])
-
-
 class AgentCase(unittest.TestCase):
     def build(self, service, *replies, mode="auto"):
-        from test_memory import RecordingModel
+        from support.memory import SystemPromptRecordingModel as RecordingModel
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.model = RecordingModel(responses=list(replies))

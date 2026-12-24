@@ -13,12 +13,6 @@ def _run(ctx, args):
     return {}
 
 
-def _schema_or_text(args: dict) -> dict:
-    schema = args.get("schema")
-    return schema if isinstance(schema, dict) and schema.get("type") else \
-        {"type": "object", "properties": {"text": {"type": "string"}}}
-
-
 def _classify_output(args: dict) -> dict:
     labels = args.get("labels")
     props: dict = {name: {"type": "string", "nullable": True}
@@ -44,7 +38,7 @@ _STUBS = [
     Op("llm.extract@1", "Extract an object.", "model",
        {"text": {"type": "string", "required": True}, "schema": {"type": "object", "required": True},
         "instructions": {"type": "string", "required": True}},
-       _schema_or_text, _run),
+       CATALOG["llm.extract@1"].output, _run),
     Op("llm.classify@1", "Classify text.", "model",
        {"text": {"type": "string", "required": True}, "labels": {"type": "object", "required": True},
         "instructions": {"type": "string"}},
@@ -52,7 +46,7 @@ _STUBS = [
     Op("llm.write@1", "Write text or an object.", "model",
        {"instructions": {"type": "string", "required": True}, "context": {"type": "object", "required": True},
         "schema": {"type": "object"}, "max_chars": {"type": "integer"}},
-       _schema_or_text, _run),
+       CATALOG["llm.write@1"].output, _run),
     Op("file.write@1", "Write a chat file.", "effect",
        {"path": {"type": "string", "required": True}, "content": {"required": True}},
        _obj(path=_S, bytes={"type": "integer"}), _run),
@@ -70,7 +64,5 @@ STUB_CATALOG: dict[str, Op] = {op.id: op for op in _STUBS}
 # the validator reads an op's own rules from the op: the stubs of the model ops carry the real ones
 for _id in ("llm.summarize@1", "llm.extract@1", "llm.classify@1", "llm.write@1"):
     STUB_CATALOG[_id] = replace(STUB_CATALOG[_id], check=CATALOG[_id].check)
-for _id in ("llm.extract@1", "llm.write@1"):
-    STUB_CATALOG[_id] = replace(STUB_CATALOG[_id], output=CATALOG[_id].output)
 for _id in ("data.filter@1", "data.merge@1", "report.render@1"):
     STUB_CATALOG[_id] = CATALOG[_id]

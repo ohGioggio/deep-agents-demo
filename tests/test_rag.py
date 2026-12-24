@@ -5,17 +5,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from langchain_core.embeddings import Embeddings
+from support.memory import KeywordEmbeddings as FakeEmbeddings
 
 from deep_agents_demo.features.documents.index import DocumentIndex
-
-
-class FakeEmbeddings(Embeddings):
-    def embed_documents(self, texts):
-        return [self.embed_query(t) for t in texts]
-
-    def embed_query(self, text):
-        return [1.0, 0.0] if "uv" in text.lower() else [0.0, 1.0]
 
 
 def close(idx):

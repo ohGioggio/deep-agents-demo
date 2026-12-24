@@ -4,38 +4,14 @@ import json
 import unittest
 import zipfile
 
+from support.documents import HEAD, TAIL, complex_field, docx
+
 from deep_agents_demo.features.files.fields import strip_outside_fields
 from deep_agents_demo.features.files.validate import validate
-
-W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
-HEAD = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-        f'<w:document xmlns:w="{W}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
-        f'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" mc:Ignorable="w14"><w:body>')
-TAIL = "</w:body></w:document>"
 
 
 def run(text):
     return f"<w:r><w:t>{text}</w:t></w:r>"
-
-
-def complex_field(*instructions, result="RESULT"):
-    """A field as Word writes it: begin, the instruction (maybe split over runs), separate,
-    the result, end."""
-    parts = ['<w:r><w:fldChar w:fldCharType="begin"/></w:r>']
-    parts += [f'<w:r><w:instrText xml:space="preserve">{i}</w:instrText></w:r>' for i in instructions]
-    parts += ['<w:r><w:fldChar w:fldCharType="separate"/></w:r>', result, '<w:r><w:fldChar w:fldCharType="end"/></w:r>']
-    return "".join(parts)
-
-
-def docx(body, **parts):
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("[Content_Types].xml", '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>')
-        archive.writestr("word/document.xml", HEAD + body + TAIL)
-        archive.writestr("word/media/image1.png", b"\x89PNG not really")
-        for name, text in parts.items():
-            archive.writestr(name, text)
-    return buffer.getvalue()
 
 
 def document(data, part="word/document.xml"):
@@ -191,7 +167,8 @@ def document_any(data):
 
 class SendFileRemovesFieldsTests(unittest.TestCase):
     def test_send_file_delivers_the_cleaned_file_and_says_so(self):
-        from test_files import FilesBase, call  # the send_file fixtures
+        from support.documents import FilesBase
+        from support.models import call
         base = FilesBase("run_turn")
         base.setUp()
         data = docx("<w:p>" + complex_field(" INCLUDEPICTURE \"\\\\\\\\h\\\\s\\\\a.png\" ", result=run("PIC")) + "</w:p>")

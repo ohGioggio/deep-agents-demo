@@ -5,9 +5,7 @@ import os
 import time
 import unittest
 
-import test_pipeline_engine as engine
-import test_pipeline_files as files
-from test_pipeline_engine import StubModel, start
+from support.pipelines import EngineBase, OpBase, StubModel, start
 
 from deep_agents_demo.features.pipelines.folder import ChatFolder, PathError
 from deep_agents_demo.features.pipelines.ops import CATALOG, NodeFailed
@@ -17,7 +15,7 @@ WRITE = {"schema_version": 1, "nodes": [{"id": "w", "op": "file.write@1", "args"
 
 
 class ResumeTests(unittest.TestCase):
-    setUp, runner = engine.EngineTests.setUp, engine.EngineTests.runner
+    setUp, runner = EngineBase.setUp, EngineBase.runner
 
     def test_a_write_stopped_and_resumed_makes_one_file(self):
         holder = {}
@@ -45,8 +43,8 @@ class ResumeTests(unittest.TestCase):
 
 
 class MemoTests(unittest.TestCase):
-    setUp, run_op, attach, memo_ctx = (files.OpTests.setUp, files.OpTests.run_op, files.OpTests.attach,
-                                       files.OpTests.memo_ctx)
+    setUp, run_op, attach, memo_ctx = (OpBase.setUp, OpBase.run_op, OpBase.attach,
+                                       OpBase.memo_ctx)
 
     def test_a_rerun_returns_the_name_it_chose(self):
         self.backend.files["/b/out/r.md"] = b"someone else's"
@@ -73,7 +71,7 @@ class MemoTests(unittest.TestCase):
 
 
 class NameTests(unittest.TestCase):
-    setUp, runner = engine.EngineTests.setUp, engine.EngineTests.runner
+    setUp, runner = EngineBase.setUp, EngineBase.runner
 
     @unittest.skipUnless(os.name == "nt", "NTFS names")
     def test_names_windows_cannot_hold_are_refused(self):

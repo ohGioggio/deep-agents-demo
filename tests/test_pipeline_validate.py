@@ -1,6 +1,6 @@
 import copy
 import json
-import time
+import sys
 import unittest
 from pathlib import Path
 
@@ -8,6 +8,28 @@ from deep_agents_demo.features.pipelines.definition import parse_definition
 from deep_agents_demo.features.pipelines.graph import _Graph, _count_bound, paths
 from deep_agents_demo.features.pipelines.validate import validate
 from pipeline_stub_ops import STUB_CATALOG as CATALOG
+from support.pipelines import diagnostic_codes as codes, graph, merge, switch
+
+# The check takes about 40,000 calls or fewer on the definitions below; following every path, as it
+# once did, took millions. Calls and not seconds, so a slow or busy machine doesn't matter.
+MAX_CALLS = 500_000
+
+
+def counted(run):
+    """What ``run`` returns, and how many calls of Python functions it took."""
+    calls = 0
+
+    def count(frame, event, arg):
+        nonlocal calls
+        calls += event == "call"
+
+    before = sys.getprofile()
+    sys.setprofile(count)
+    try:
+        result = run()
+    finally:
+        sys.setprofile(before)
+    return result, calls
 
 TRIAGE = json.loads((Path(__file__).parent / "fixtures" / "pipelines" / "triage.json").read_text(encoding="utf-8"))
 
@@ -19,25 +41,6 @@ def triage_with(**kw):
     if "report_section" in kw:
         report["args"]["sections"][4]["value"] = kw["report_section"]
     return d
-
-
-def merge(node_id, values=None):
-    return {"id": node_id, "op": "data.merge@1", "args": {"values": values or {}}}
-
-
-def graph(nodes, nxt, start=None, after_all=(), **extra):
-    d = {"schema_version": 1, "nodes": nodes,
-         "control": {"start": start or nodes[0]["id"], "next": nxt, "after_all": list(after_all)}}
-    d.update(extra)
-    return d
-
-
-def switch(node_id, routes):
-    return {"id": node_id, "op": "switch", "routes": routes}
-
-
-def codes(diags):
-    return [d.code for d in diags]
 
 
 def only(testcase, diags):
@@ -351,11 +354,9 @@ class ValidateTest(unittest.TestCase):
             if i < 11:
                 nxt[f"j{i}"] = [f"s{i + 1}"]
         self.assertEqual(len(nodes), 49)
-        started = time.monotonic()
-        diags = check(graph(nodes, nxt))
-        elapsed = time.monotonic() - started
+        diags, calls = counted(lambda: check(graph(nodes, nxt)))
         self.assertEqual(diags, [])
-        self.assertLess(elapsed, 1.0)
+        self.assertLess(calls, MAX_CALLS)
 
     def test_a_valid_pipeline_over_the_cheap_bound_is_counted_exactly(self):
         """The cheap bound counts a barrier's target twice (16,386 > 10,000); the real count is 8,194."""
@@ -374,11 +375,9 @@ class ValidateTest(unittest.TestCase):
         g = _Graph(parse_definition(d))
         self.assertGreater(_count_bound(g), 10_000)
         self.assertEqual(len(nodes), 8 + 39)
-        started = time.monotonic()
-        diags = check(d)
-        elapsed = time.monotonic() - started
+        diags, calls = counted(lambda: check(d))
         self.assertEqual(diags, [])
-        self.assertLess(elapsed, 2.0)  # the exact fallback enumerates up to 10,001 scenarios
+        self.assertLess(calls, MAX_CALLS)  # the exact fallback enumerates up to 10,001 scenarios
 
     def test_too_complex_is_refused_quickly(self):
         cond = {"left": 1, "op": "eq", "right": 1}
@@ -389,11 +388,9 @@ class ValidateTest(unittest.TestCase):
             if i < 13:
                 nxt[f"x{i}"] = [f"s{i + 1}"]
                 nxt[f"y{i}"] = [f"s{i + 1}"]
-        started = time.monotonic()
-        diags = check(graph(nodes, nxt))
-        elapsed = time.monotonic() - started
+        diags, calls = counted(lambda: check(graph(nodes, nxt)))
         self.assertEqual(codes(diags), ["too_complex"])
-        self.assertLess(elapsed, 0.5)
+        self.assertLess(calls, MAX_CALLS)
 
 
 class CatalogExampleTests(unittest.TestCase):

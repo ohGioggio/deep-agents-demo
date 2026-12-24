@@ -3,7 +3,8 @@
 Layers, lowest first: ``config``/``models`` → ``persistence``/``providers`` →
 ``core`` → ``features`` → ``startup`` → ``ui``. A module imports only from its own
 layer or lower; a feature never imports another feature; only ``ui/`` talks to the
-terminal (``print``, ``input``, ``signal``).
+terminal (``print``, ``input``, ``signal``, ``sys``'s streams); no modules import each
+other in a circle; a source file has at most ``MAX_LINES`` lines.
 """
 import ast
 import subprocess
@@ -16,16 +17,18 @@ PACKAGE = Path(__file__).resolve().parents[1] / "src" / "deep_agents_demo"
 LAYERS = {"config": 0, "models": 0, "persistence": 1, "providers": 1, "core": 2,
           "features": 3, "startup": 4, "ui": 5}
 
-# Flat modules not moved into a layer yet (by file stem). Each task that moves one
-# removes it; the last move empties the set. A legacy module isn't checked as an
-# importer, and a moved module may still import it until it moves.
-LEGACY: set[str] = set()
-
-# Moved modules (dotted, under the package) that still print, read input or use
-# signal; emptied once the UI seam is in place.
-IO_PENDING: set[str] = set()
-
 ENTRY = {"__init__", "__main__"}
+
+# Modules outside ui/ that may talk to the terminal, each with why.
+TERMINAL_ALLOWED = {
+    "features.pipelines.docs": "`python -m` on it rewrites the pipeline guides for a developer and says what changed",
+}
+STREAMS = {"stdin", "stdout", "stderr", "__stdin__", "__stdout__", "__stderr__"}
+
+CIRCLES_ALLOWED: dict[tuple[str, ...], str] = {}  # the modules of the circle -> why it may stay
+
+MAX_LINES = 600
+TOO_LONG: dict[str, str] = {}  # module -> why it may be longer than MAX_LINES
 
 
 def module_name(path: Path) -> str:
@@ -37,11 +40,19 @@ def module_name(path: Path) -> str:
 
 
 def layer_of(module: str) -> int | None:
-    """The layer of a module under the package, or None (legacy, entry, unknown)."""
+    """The layer of a module under the package, or None (entry, unknown)."""
     top = module.split(".")[0]
-    if top in LEGACY or top in ENTRY:
+    if top in ENTRY:
         return None
     return LAYERS.get(top)
+
+
+def from_module(node: ast.ImportFrom, package: list[str]) -> str:
+    """The full name a ``from ... import`` reads from, in a module of ``package`` (relative parts)."""
+    if not node.level:
+        return node.module or ""
+    base = package[:len(package) - node.level + 1]
+    return ".".join(["deep_agents_demo", *base, *(node.module or "").split(".")]).rstrip(".")
 
 
 def imports_of(path: Path) -> list[str]:
@@ -56,11 +67,7 @@ def imports_of(path: Path) -> list[str]:
         if isinstance(node, ast.Import):
             found += [a.name for a in node.names]
         elif isinstance(node, ast.ImportFrom):
-            if node.level:
-                base = here[:len(here) - node.level + 1]
-                mod = ".".join(["deep_agents_demo", *base, *(node.module or "").split(".")]).rstrip(".")
-            else:
-                mod = node.module or ""
+            mod = from_module(node, here)
             if mod == "deep_agents_demo":
                 found += [f"deep_agents_demo.{a.name}" for a in node.names]
             else:
@@ -81,9 +88,65 @@ def feature_of(module: str) -> str | None:
     return parts[1] if parts[0] == "features" and len(parts) > 1 else None
 
 
+def load_time_imports(nodes):
+    """The import statements that run when a module is loaded: not those inside a function,
+    nor those under ``if TYPE_CHECKING:``."""
+    for node in nodes:
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            yield node
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        elif isinstance(node, ast.If) and ast.unparse(node.test) in ("TYPE_CHECKING", "typing.TYPE_CHECKING"):
+            yield from load_time_imports(node.orelse)
+        else:
+            yield from load_time_imports(ast.iter_child_nodes(node))
+
+
+def import_graph(sources: dict[str, tuple[str, bool]]) -> dict[str, set[str]]:
+    """Who imports whom at load time, from ``{module: (source, is a package)}``."""
+    graph = {}
+    for module, (source, is_package) in sources.items():
+        package = module.split(".") if is_package else module.split(".")[:-1]
+        found = []
+        for node in load_time_imports(ast.parse(source).body):
+            if isinstance(node, ast.Import):
+                found += [a.name for a in node.names]
+                continue
+            base = from_module(node, package)
+            for a in node.names:  # ``from x import y``: y is a module of x, or a name in x
+                inner = f"{base}.{a.name}"
+                found.append(inner if inner.removeprefix("deep_agents_demo.") in sources else base)
+        graph[module] = {m.removeprefix("deep_agents_demo.") for m in found
+                         if m.startswith("deep_agents_demo.")} & sources.keys()
+    return graph
+
+
+def cycles(graph: dict[str, set[str]]) -> list[list[str]]:
+    """The groups of modules that reach each other (a module importing itself included)."""
+    def reached(start):
+        seen, todo = set(), list(graph[start])
+        while todo:
+            module = todo.pop()
+            if module not in seen:
+                seen.add(module)
+                todo += graph[module]
+        return seen
+
+    reach = {module: reached(module) for module in graph}
+    return sorted({tuple(sorted(m for m in reach[module] if module in reach[m]))
+                   for module in graph if module in reach[module]})
+
+
+def too_long(sources: dict[str, str], allowed=()) -> list[str]:
+    """The modules over ``MAX_LINES`` lines that aren't allowed to be."""
+    return [f"{module}: {len(text.splitlines())} lines" for module, text in sources.items()
+            if len(text.splitlines()) > MAX_LINES and module not in allowed]
+
+
 def terminal_io_uses(tree) -> list[tuple[int, str]]:
     """Where a parsed module reaches the terminal: ``print`` (called or passed on, e.g. ``say=print``),
-    a call of ``input()``, or ``signal.<x>``. A field, attribute or keyword named ``input`` is data."""
+    a call of ``input()``, ``signal.<x>``, or ``sys``'s standard streams. A field, attribute or keyword
+    named ``input`` is data."""
     found = []
     called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
     for node in ast.walk(tree):
@@ -92,6 +155,11 @@ def terminal_io_uses(tree) -> list[tuple[int, str]]:
         elif (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
                 and node.value.id == "signal"):
             found.append((node.lineno, f"signal.{node.attr}"))
+        elif (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                and node.value.id == "sys" and node.attr in STREAMS):
+            found.append((node.lineno, f"sys.{node.attr}"))
+        elif isinstance(node, ast.ImportFrom) and node.module == "sys" and not node.level:
+            found += [(node.lineno, f"sys.{a.name}") for a in node.names if a.name in STREAMS]
     return found
 
 
@@ -132,18 +200,52 @@ class LayerTests(unittest.TestCase):
         wrong = []
         for path, module in modules():
             top = module.split(".")[0]
-            if layer_of(module) is None or top == "ui" or module in IO_PENDING:
+            if layer_of(module) is None or top == "ui" or module in TERMINAL_ALLOWED:
                 continue
             wrong += [f"{module}:{line} uses {what}"
                       for line, what in terminal_io_uses(ast.parse(path.read_text(encoding="utf-8")))]
         self.assertEqual(wrong, [])
 
+    def test_stream_check_flags_the_streams_of_sys(self):
+        source = "import sys\nfrom sys import stderr\ndef f():\n    sys.stdout.write('x')\n    sys.exit(sys.argv)\n"
+        self.assertEqual(sorted(terminal_io_uses(ast.parse(source))), [(2, "sys.stderr"), (4, "sys.stdout")])
+
+    def test_allowed_terminal_modules_still_need_it(self):
+        uses = {module: terminal_io_uses(ast.parse(path.read_text(encoding="utf-8")))
+                for path, module in modules() if module in TERMINAL_ALLOWED}
+        self.assertEqual({m for m in TERMINAL_ALLOWED if not uses.get(m)}, set(), "take it off the list")
+
+    def test_no_modules_import_each_other_in_a_circle(self):
+        sources = {module: (path.read_text(encoding="utf-8"), path.name == "__init__.py")
+                   for path, module in modules()}
+        found = cycles(import_graph(sources))
+        self.assertEqual([c for c in found if c not in CIRCLES_ALLOWED], [])
+        self.assertEqual([c for c in CIRCLES_ALLOWED if c not in found], [], "take it off the list")
+
+    def test_circle_check_finds_load_time_circles_only(self):
+        sources = {"core": ("", True),
+                   "core.a": ("from deep_agents_demo.core import b\n", False),
+                   "core.b": ("try:\n    from .c import thing\nexcept ImportError:\n    pass\n", False),
+                   "core.c": ("import deep_agents_demo.core.a\n", False),
+                   "core.d": ("from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from .e import E\n", False),
+                   "core.e": ("from .d import D\ndef f():\n    from .f import g\n", False),
+                   "core.f": ("from .e import E\n", False)}
+        self.assertEqual(cycles(import_graph(sources)), [("core.a", "core.b", "core.c")])
+
+    def test_no_source_file_is_too_long(self):
+        sources = {module: path.read_text(encoding="utf-8") for path, module in modules()}
+        self.assertEqual(too_long(sources, TOO_LONG), [])
+        self.assertEqual({m for m in TOO_LONG if len(sources.get(m, "").splitlines()) <= MAX_LINES}, set(),
+                         "short enough now, or gone: take it off the list")
+
+    def test_length_check_flags_a_long_file(self):
+        sources = {"a": "x = 1\n" * MAX_LINES, "b": "x = 1\n" * (MAX_LINES + 1)}
+        self.assertEqual(too_long(sources), [f"b: {MAX_LINES + 1} lines"])
+        self.assertEqual(too_long(sources, {"b": "why"}), [])
+
     def test_every_flat_module_is_accounted_for(self):
         flat = {p.stem for p in PACKAGE.glob("*.py")} - ENTRY - {"config"}
-        self.assertEqual(flat - LEGACY, set(), "a new flat module: put it in a layer")
-        self.assertEqual(LEGACY - flat, set(), "moved: take it out of LEGACY")
-        self.assertEqual({m for m in IO_PENDING if not (PACKAGE / (m.replace(".", "/") + ".py")).exists()},
-                         set(), "IO_PENDING names a module that doesn't exist")
+        self.assertEqual(flat, set(), "a new flat module: put it in a layer")
 
     def test_entry_point(self):
         import importlib
@@ -155,7 +257,6 @@ class LayerTests(unittest.TestCase):
         self.assertTrue(callable(getattr(importlib.import_module(module), name)))
         self.assertIn("from deep_agents_demo.ui.cli.main import main",
                       (PACKAGE / "__main__.py").read_text(encoding="utf-8"))
-        self.assertEqual(LEGACY, set(), "every module is in a layer")
 
     def test_removed_modules_are_not_imported(self):
         import re

@@ -10,7 +10,8 @@ from pathlib import Path
 from deepagents.backends import FilesystemBackend
 from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
-from test_agents import SEEN, Model, call
+from support.agents import SEEN, ToolRecordingModel as Model
+from support.models import call
 
 from deep_agents_demo.core.assembly import _assemble, build_agent, worker_factory
 from deep_agents_demo.features.agents.registry import AgentRegistry

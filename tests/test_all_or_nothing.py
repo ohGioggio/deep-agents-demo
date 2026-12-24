@@ -1,11 +1,10 @@
 """A failed rename or commit changes nothing; no new chat takes a Windows device name."""
 import sqlite3
-import tempfile
 import unittest
-from pathlib import Path
 
 from langgraph.checkpoint.base import empty_checkpoint
 from langgraph.checkpoint.sqlite import SqliteSaver
+from support.folders import TempDirCase as Temp
 
 from deep_agents_demo.persistence.attachments import AttachmentStore
 from deep_agents_demo.persistence.chats import Chats, thread_id, valid_name, valid_new_name
@@ -14,13 +13,6 @@ from deep_agents_demo.persistence.pipeline_runs import PipelineRunStore
 from deep_agents_demo.persistence.versioned_store import VersionedStore
 
 FILES = {"SKILL.md": "x"}
-
-
-class Temp(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
 
 
 class Rename(Temp):

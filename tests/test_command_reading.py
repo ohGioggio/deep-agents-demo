@@ -6,7 +6,7 @@ import time
 import unittest
 from pathlib import Path
 
-from test_guardrails import RISKY, SAFE
+from support.guard_commands import RISKY, SAFE
 
 from deep_agents_demo.core.approval_text import one_line
 from deep_agents_demo.core.shell import programs

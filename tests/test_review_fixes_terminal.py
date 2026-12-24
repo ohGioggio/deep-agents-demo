@@ -1,17 +1,14 @@
 """Small fixes from the review of lane A."""
-import dataclasses
 import io
 import unittest
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
-import test_reply_stop as harness
+import support.chat_harness as harness
 
-from deep_agents_demo.config import Settings
 from deep_agents_demo.models.events import RunError
 from deep_agents_demo.persistence.chats import ChatInfo
 from deep_agents_demo.persistence.outputs import OutputFile
-from deep_agents_demo.ui.cli import repl as chat
 from deep_agents_demo.ui.cli.pipeline_command import parse_pipeline_command
 from deep_agents_demo.ui.cli.render import (
     format_decisions, format_files, format_run, format_runs, format_table, format_transcript)
@@ -20,27 +17,7 @@ from deep_agents_demo.ui.cli.richui.theme import make_console
 
 
 class OneErrorLineTests(harness.Guarded):
-    def rich_chat(self, script, lines, **patches):
-        buffer = io.StringIO()
-        renderer = RichRenderer(make_console(file=buffer, width=100, force_terminal=False))
-        session = harness.Chat(self, harness.graph(harness.Talker(script=list(script))), [])
-        box = MagicMock()
-        box.read.side_effect = [*lines, EOFError]
-        resources = MagicMock()
-        resources.runs = session.store
-        opened = MagicMock()
-        opened.__enter__.return_value = resources
-        opened.__exit__.return_value = False
-        from deep_agents_demo.ui.cli.richui import input_box, mode
-        base = Settings.from_env({})
-        with self.raising(), patch.object(chat, "build_runtime", return_value=session.runtime), \
-                patch.object(chat.Resources, "open", return_value=opened), \
-                patch.object(chat, "prepare_workspace"), patch.object(mode, "use_rich", return_value=True), \
-                patch.object(chat, "_rich_parts", return_value=(renderer, MagicMock(), None)), \
-                patch.object(input_box, "InputBox", return_value=box), patch("builtins.print", session._print), \
-                patch.multiple(chat, **patches) if patches else patch.object(chat, "QUIT", chat.QUIT):
-            chat.run_chat(dataclasses.replace(base, chat=dataclasses.replace(base.chat, model="m")), "alice", "c1")
-        return buffer.getvalue() + session.text()
+    rich_chat = harness.rich_chat
 
     def test_rich_shows_a_failed_reply_once_on_one_line(self):
         screen = self.rich_chat([harness.Say(fail=RuntimeError("provider down\nsecond line of detail"))], ["hi"])

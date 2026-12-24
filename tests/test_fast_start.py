@@ -608,7 +608,7 @@ class ThreadTests(unittest.TestCase):
         self.assertIsNot(start.threads["build"], threading.main_thread(), "the agent is built by the loader")
 
     def test_sqlite_from_the_loader_thread_is_used_and_closed_on_the_main_thread_with_tokens(self):
-        from test_reply_stop import Say, Talker, graph
+        from support.chat_harness import Say, Talker, graph
 
         from deep_agents_demo.persistence.runs import RunStore
         from deep_agents_demo.providers.chat import usage_counter

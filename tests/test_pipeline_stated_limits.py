@@ -2,7 +2,7 @@
 import json
 import unittest
 
-from test_pipeline_llm import ScriptedModel, run, text_of
+from support.pipelines import ScriptedModel, run, text_of
 
 
 def first_request(op, args, reply):

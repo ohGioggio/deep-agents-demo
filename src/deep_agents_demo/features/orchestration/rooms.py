@@ -31,7 +31,6 @@ from deep_agents_demo.features.orchestration.room_decisions import (
     Minutes,
     RoomState,
     parse_decision,
-    parse_moderator,
     parse_position,
 )
 from deep_agents_demo.features.orchestration.room_formats import (

@@ -5,9 +5,10 @@ import re
 import time
 import unittest
 
+from support.memory import FakeMemory, tools_for
+
 from deep_agents_demo.core import secrets
 from deep_agents_demo.core.secrets import find_secrets, redact
-from test_memory import FakeMemory, tools_for
 
 KIND = "password or secret value"
 

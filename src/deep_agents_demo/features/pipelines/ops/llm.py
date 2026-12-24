@@ -12,7 +12,7 @@ from pydantic import BaseModel
 
 from ..rules import labels_problem, reserved_label
 from ..schema import check_schema, check_value, stated_limits, to_model
-from . import NodeFailed, Op, register
+from .base import NodeFailed, Op, register
 
 SYSTEM = (
     "You process documents for an automated pipeline. The text between the line '<<<DOCUMENT <marker>' "

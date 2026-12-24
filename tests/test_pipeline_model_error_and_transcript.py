@@ -6,9 +6,9 @@ from unittest.mock import patch
 import httpx
 import openai
 from langchain_core.exceptions import OutputParserException
-from test_orchestration import reply
-from test_pipeline_llm import ScriptedModel, run
-from test_rooms import RoomBase
+from support.models import reply
+from support.orchestration import RoomBase
+from support.pipelines import ScriptedModel, run
 
 from deep_agents_demo.features.pipelines.ops import NodeFailed
 

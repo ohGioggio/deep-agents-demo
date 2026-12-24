@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 
 import grpc
 from openshell import ExecResult
+from support.backends import FakeRpcError
 
 from deep_agents_demo.features.sandbox import openshell as openshell_backend
 from deep_agents_demo.features.sandbox.feature import sandbox_feature
@@ -22,14 +23,6 @@ from deep_agents_demo.features.sandbox.providers import (
 )
 
 POLICY = Path(__file__).resolve().parents[1] / "policy.yaml"
-
-
-class FakeRpcError(grpc.RpcError):
-    def __init__(self, code):
-        self._code = code
-
-    def code(self):
-        return self._code
 
 
 def session_returning(*results):

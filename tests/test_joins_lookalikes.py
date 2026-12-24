@@ -3,6 +3,8 @@ import io
 import unittest
 from pathlib import Path
 
+from support.terminal import escape
+
 from deep_agents_demo.models.approvals import ApprovalRequest
 from deep_agents_demo.persistence.outputs import OutputFile
 from deep_agents_demo.ui.cli.prompts import CliInteraction
@@ -28,11 +30,6 @@ KEPT = (
     "\u2764" + VS + ZWJ + "\U0001F525",                     # heart on fire
     SCOTLAND, "✔" + VS, "葛" + IVS, "公園の地図　二", "città Ångström", "עברית العربية",
 )
-
-
-def escape(char):
-    code = ord(char)
-    return f"\\x{code:02x}" if code < 256 else f"\\u{code:04x}" if code < 0x10000 else f"\\U{code:08x}"
 
 
 def spelled(text, hidden):

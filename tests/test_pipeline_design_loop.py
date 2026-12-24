@@ -9,9 +9,10 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from deepagents.backends import FilesystemBackend
-from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
-from test_agents import SEEN, Model, call
+from support.agents import SEEN, ToolRecordingModel as Model
+from support.models import reply as say
+from support.pipelines import submit
 
 from deep_agents_demo.core.assembly import worker_factory
 from deep_agents_demo.core.turns import run_turn
@@ -28,14 +29,6 @@ from deep_agents_demo.startup.workspace import SEED_DIR
 TRIAGE = json.loads((Path(__file__).parent / "fixtures" / "pipelines" / "triage.json").read_text("utf-8"))
 BAD = copy.deepcopy(TRIAGE)
 BAD["control"]["start"] = "nope"
-
-
-def submit(definition, call_id):
-    return call("pipeline_submit", {"definition": definition}, call_id)
-
-
-def say(text):
-    return AIMessage(content=text)
 
 
 class DesignLoopTests(unittest.TestCase):

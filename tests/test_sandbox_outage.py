@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 import grpc
 from openshell import ExecResult, SandboxError
-from test_openshell import FakeRpcError
+from support.backends import FakeRpcError
 
 from deep_agents_demo.features.files.feature import make_send_file
 from deep_agents_demo.features.sandbox import openshell as openshell_backend

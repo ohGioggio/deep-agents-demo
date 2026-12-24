@@ -15,7 +15,8 @@ from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from recording_ui import Approver, RecordingUI
 from streaming_model import SEEN, StreamingModel
-from test_agents import ALL_AGENT, agent_from, call
+from support.agents import ALL_AGENT, agent_from
+from support.models import call
 
 from deep_agents_demo.core.assembly import worker_factory
 from deep_agents_demo.features.agents.builtins import BUILTIN_AGENTS

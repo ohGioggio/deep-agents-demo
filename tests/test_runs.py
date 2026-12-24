@@ -11,6 +11,7 @@ from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult, LLMResult
 from langgraph.checkpoint.base import empty_checkpoint
 from langgraph.checkpoint.sqlite import SqliteSaver
+from support.terminal import Collect
 
 from deep_agents_demo.config import ChatSettings, Settings
 from deep_agents_demo.core.runs import RunRecorder
@@ -31,14 +32,6 @@ from deep_agents_demo.persistence.outputs import OutputStore
 from deep_agents_demo.persistence.runs import Run, RunPart, RunStore
 from deep_agents_demo.providers.chat import UsageCounter, chat_model, usage_counter
 from deep_agents_demo.ui.cli.session import ChatSession
-
-
-class Collect:
-    def __init__(self):
-        self.events = []
-
-    def emit(self, event):
-        self.events.append(event)
 
 
 class FakeCounter:

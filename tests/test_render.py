@@ -9,7 +9,8 @@ from deepagents.backends import FilesystemBackend
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from recording_ui import RecordingUI
-from test_agents import Model, call
+from support.agents import ToolRecordingModel as Model
+from support.models import call
 
 from deep_agents_demo.core.assembly import build_agent
 from deep_agents_demo.core.turns import message_event, run_turn

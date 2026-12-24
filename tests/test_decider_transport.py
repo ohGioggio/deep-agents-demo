@@ -2,9 +2,9 @@
 import unittest
 
 import httpx
+from support.decisions import KEY, DeciderCase, good
 
 from deep_agents_demo.providers.decisions import DecisionError
-from test_decisions_provider import KEY, DeciderCase, good
 
 
 class DroppedConnectionTests(DeciderCase):

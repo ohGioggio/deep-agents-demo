@@ -2,20 +2,12 @@
 behaviour (``Runner``), driven through the ports the way any front end drives them."""
 import unittest
 
-from test_agents import SEEN, call
-from test_orchestration import RunnerBase, reply
-from test_rooms import RoomBase
-from test_swarms import SwarmBase, request
+from support.agents import SEEN
+from support.models import call, reply
+from support.orchestration import InterruptingGraph as Interrupting, RoomBase, RunnerBase, SwarmBase, request
 
 from deep_agents_demo.core.ports import Interruptible
 from deep_agents_demo.features.orchestration.runner import Runner
-
-
-class Interrupting:
-    """A graph whose run is cut by a second Ctrl+C."""
-
-    def stream(self, *args, **kwargs):
-        raise KeyboardInterrupt
 
 
 class RunnerContract:

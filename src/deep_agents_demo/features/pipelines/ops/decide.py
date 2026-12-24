@@ -12,7 +12,7 @@ from deep_agents_demo.providers.decisions import DecisionError
 from deep_agents_demo.providers.usage import CURRENT
 
 from ..rules import labels_problem, levels_problem, literal_strings
-from . import NodeFailed, Op, register
+from .base import NodeFailed, Op, register
 
 QUESTION = "q"
 DECIMALS = 4  # outputs are rounded: long floats read badly in a report (and a 16-digit fraction can pass for a card number)

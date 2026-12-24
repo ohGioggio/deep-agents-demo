@@ -2,9 +2,9 @@
 import unittest
 
 from recording_ui import Approver
-from test_agents import ALL_AGENT, SEEN, agent_from, call
-from test_orchestration import Workspace, WorkerTests, reply
-from test_rooms import RoomBase
+from support.agents import ALL_AGENT, SEEN, agent_from
+from support.models import call, reply
+from support.orchestration import RoomBase, SeededWorkspace as Workspace, WorkerBase
 
 from deep_agents_demo.features.guardrails.feature import Guardrails
 
@@ -23,7 +23,7 @@ class RoomCapTests(RoomBase):
 
 
 class ResumeCapTests(Workspace):
-    make, run_worker = WorkerTests.make, WorkerTests.run_worker
+    make, run_worker = WorkerBase.make, WorkerBase.run_worker
 
     def test_the_cap_holds_across_an_approval_and_restarts_with_the_next_run(self):
         (self.root / "notes.md").write_text("x")
@@ -39,8 +39,6 @@ class ResumeCapTests(Workspace):
         self.run_worker(graph)  # a new message: the count starts again
         self.assertEqual(len([k for k, _ in SEEN if k == "messages"]), 4)
 
-
-del WorkerTests  # its own tests run in test_orchestration
 
 if __name__ == "__main__":
     unittest.main()

@@ -6,15 +6,15 @@ from pathlib import Path
 from unittest.mock import patch
 
 from deepagents.backends import FilesystemBackend
-from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from recording_ui import Approver
+from support.agents import ALL_AGENT, KNOWN, SEEN, ToolRecordingModel as Model, agent_from, delegate
+from support.models import call
 
 from deep_agents_demo.core import assembly as agent_module
 from deep_agents_demo.core.assembly import build_agent
 from deep_agents_demo.core.middleware import SubagentCallCap
-from deep_agents_demo.core.tools import BUILTIN, tool_name
 from deep_agents_demo.features.agents.files import (
     parse_agent_md,
     render_agent_md,
@@ -26,8 +26,6 @@ from deep_agents_demo.features.guardrails.feature import Guardrails
 from deep_agents_demo.startup.workspace import SEED_DIR
 from deep_agents_demo.ui.cli.repl import stream_turn
 
-KNOWN = frozenset({"ls", "read_file", "write_file", "edit_file", "glob", "grep", "execute",
-                   "write_todos", "task", "search_assets"})
 CRITIC = ("---\nname: critic\ndescription: Finds weaknesses.\ntools: Read, Grep, Glob\nmodel: sonnet\n"
           "color: red\nmemory: project\n---\nYou are a critic.\n")
 
@@ -204,34 +202,6 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(notes, [])
 
 
-SEEN = []  # every model call: ("tools", [names]) then ("messages", [...])
-
-
-class Model(FakeMessagesListChatModel):
-    def bind_tools(self, tools, **kwargs):
-        SEEN.append(("tools", [tool_name(t) for t in tools]))
-        return self
-
-    def _generate(self, messages, *args, **kwargs):
-        SEEN.append(("messages", list(messages)))
-        return super()._generate(messages, *args, **kwargs)
-
-
-def call(name, args, call_id):
-    return AIMessage(content="", tool_calls=[{"name": name, "id": call_id, "args": args}])
-
-
-def delegate(agent, call_id="t1"):
-    return call("task", {"description": "do the job", "subagent_type": agent}, call_id)
-
-
-def agent_from(text):
-    agent, notes = parse_agent_md(text, "test", frozenset(BUILTIN) | {"search_assets", "triangle_budget"})
-    assert agent is not None, notes
-    return agent
-
-
-ALL_AGENT = "---\nname: helper\ndescription: Helps.\n---\nHelp."
 READ_ONLY_AGENT = "---\nname: planner\ndescription: Plans.\npermissionMode: plan\n---\nPlan."
 
 

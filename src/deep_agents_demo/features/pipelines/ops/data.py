@@ -8,7 +8,7 @@ from typing import Any
 
 from ..conditions import evaluate
 from ..rules import is_special
-from . import NodeFailed, Op, register
+from .base import NodeFailed, Op, register
 
 
 def _item_resolver(item: Any):

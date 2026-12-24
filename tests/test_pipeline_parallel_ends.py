@@ -1,8 +1,7 @@
 """Several `finish` nodes running: the most serious status wins, and every end's outputs are kept."""
 import unittest
 
-import test_pipeline_engine as engine
-from test_pipeline_engine import StubModel, start
+from support.pipelines import EngineBase, StubModel, start
 
 
 def end(node_id):
@@ -15,7 +14,7 @@ def definition(order, finish):
 
 
 class ParallelEndTests(unittest.TestCase):
-    setUp, runner = engine.EngineTests.setUp, engine.EngineTests.runner
+    setUp, runner = EngineBase.setUp, EngineBase.runner
 
     def run_it(self, order, finish):
         result = self.runner(StubModel()).run(start(definition(order, finish), {}))

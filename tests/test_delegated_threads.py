@@ -9,8 +9,8 @@ from pathlib import Path
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
-from test_delegation import REMOVED, Scripted, calls, parent_on
-
+from support.delegation import REMOVED, calls, parent_on
+from support.models import ToolFreeModel as Scripted
 
 from deep_agents_demo.core import delegation
 from deep_agents_demo.persistence.chats import Chats, thread_id

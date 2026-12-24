@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from rich.console import Console
+from support.terminal import console
 
 from deep_agents_demo.models.events import (
     FileEvent, MessageEvent, NoticeEvent, RunError, RunFinished, RunStarted, StepFinished, StepStarted, SubagentStarted,
@@ -20,10 +21,6 @@ def shown(r, height=40, width=60):
                 record=True)
     c.print(r)
     return c.export_text()
-
-
-def console(width=100):
-    return make_console(file=io.StringIO(), width=width, force_terminal=False, record=True)
 
 
 def answer(r, run_id, text, label="main", deltas=None):

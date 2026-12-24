@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableLambda
-from test_agents import Model
+from support.agents import ToolRecordingModel as Model
 
 from deep_agents_demo.config import ChatSettings, MemorySettings, Paths, Settings
 from deep_agents_demo.features.sandbox.chat_files import local_chat_folder

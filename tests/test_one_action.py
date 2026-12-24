@@ -5,6 +5,8 @@ import itertools
 import unittest
 from unittest.mock import MagicMock, patch
 
+from support.start_errors import settings
+
 from deep_agents_demo.config import Settings
 from deep_agents_demo.ui.cli import commands
 from deep_agents_demo.ui.cli import main as cli
@@ -13,10 +15,6 @@ ACTIONS = (["--clear-sandbox"], ["--tidy-sandbox"], ["--check-decider"], ["--lis
            ["--list-files", "c"], ["--show-thread", "c"], ["--delete-thread", "c"],
            ["--rename-thread", "a", "b"], ["--runs"], ["--list-decisions"], ["--show-run", "r1"],
            ["--index-docs", "docs"], ["--prompt", "hi"])
-
-
-def settings():
-    return Settings.from_env({"OPENAI_API_KEY": "k", "AGENT_MODEL": "m"})
 
 
 def dispatch(*argv):

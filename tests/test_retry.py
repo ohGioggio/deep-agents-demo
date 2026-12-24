@@ -2,6 +2,7 @@
 import unittest
 
 import httpx
+from support.models import Limiter
 
 from deep_agents_demo.providers.retry import retry_after, with_retries
 
@@ -10,14 +11,6 @@ class Failure(Exception):
     def __init__(self, headers=None):
         super().__init__("boom")
         self.response = httpx.Response(429, headers=headers or {})
-
-
-class Limiter:
-    def __init__(self):
-        self.acquired = 0
-
-    def acquire(self, blocking=True):
-        self.acquired += 1
 
 
 class RetryAfterTests(unittest.TestCase):
