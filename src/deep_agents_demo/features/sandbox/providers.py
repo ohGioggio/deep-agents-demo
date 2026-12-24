@@ -223,14 +223,14 @@ def make_backend(settings, workspace, data, stack, say=None, scope=None, *, user
     from deepagents.backends import CompositeBackend, FilesystemBackend
     from deep_agents_demo.features.sandbox.chat_files import CHAT_FILES, ChatFilesBackend
     from deep_agents_demo.features.sandbox.local_filter import UserScopedBackend
-    from deep_agents_demo.persistence.files import safe_folder_name
+    from deep_agents_demo.persistence.files import user_folder
 
     def chat_files(scope):
         return {f"{CHAT_FILES}/": ChatFilesBackend(workspace, scope)} if scope is not None else {}
 
     def local(name, scope=scope):
         files = FilesystemBackend(root_dir=str(workspace), virtual_mode=True)
-        files = files if name is None else UserScopedBackend(files, safe_folder_name(name))
+        files = files if name is None else UserScopedBackend(files, user_folder(name))
         if scope is None:
             return files
         return CompositeBackend(default=files, routes=chat_files(scope), artifacts_root=CHAT_FILES)

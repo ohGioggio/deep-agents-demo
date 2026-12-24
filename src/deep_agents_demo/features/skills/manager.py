@@ -19,7 +19,7 @@ from deep_agents_demo.features.skills.format import (
     validate,
     warnings,
 )
-from deep_agents_demo.persistence.files import safe_folder_name
+from deep_agents_demo.persistence.files import user_folder
 from deep_agents_demo.persistence.versioned_store import VersionedStore
 
 GATED_TOOLS = ("create_skill", "update_skill", "remove_skill", "import_skill", "restore_skill",
@@ -50,7 +50,7 @@ class SkillManager(ItemManager):
 
     def __init__(self, store: VersionedStore, owner: str, workspace: Path):
         super().__init__(store, owner)
-        folder = safe_folder_name(owner)
+        folder = user_folder(owner)
         self.folder_rel = f"user-skills/{folder}/"
         self.installed_rel = f"installed-skills/{folder}/"
         self.folder = Path(workspace) / self.folder_rel

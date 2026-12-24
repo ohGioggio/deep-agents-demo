@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from deep_agents_demo.core.media import SIGNATURES, sniff  # noqa: F401  (part of this module's API)
-from deep_agents_demo.persistence.files import safe_folder_name
+from deep_agents_demo.persistence.files import user_folder
 
 MAX_BYTES = 20 * 1024 * 1024   # larger files are refused
 MAX_SIDE = 1568                # longer sides are scaled down to this (pixels)
@@ -92,7 +92,7 @@ class Uploads:
     """Saves attached images to ``<workspace>/uploads/<user>/``, readable by the agent."""
 
     def __init__(self, workspace: Path, user: str, prefix: str = ""):
-        folder = safe_folder_name(user)
+        folder = user_folder(user)
         self.folder = Path(workspace) / "uploads" / folder
         self.virtual = f"{prefix}/uploads/{folder}/"
 

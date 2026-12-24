@@ -1,33 +1,8 @@
 """Which chat a sandbox command belongs to, and that chat's folder in the sandbox."""
-import hashlib
 from dataclasses import dataclass
 
 from deep_agents_demo.persistence.chats import valid_name
-from deep_agents_demo.persistence.files import safe_folder_name
-
-
-def _has_uppercase(name: str) -> bool:
-    return name != name.lower()
-
-
-def _hashed(folder: str, original: str) -> str:
-    """``folder`` plus a hash of the original name, so look-alikes get different folders."""
-    return f"{folder}-{hashlib.sha1(original.encode()).hexdigest()[:6]}"
-
-
-def user_folder(user: str) -> str:
-    """The folder name for ``user`` under a root: look-alike names get different folders.
-
-    Raises ValueError for a user that could name something outside its own folder.
-    """
-    if user in ("", ".", "..") or any(c in user for c in ("/", "\\", "\x00")):
-        raise ValueError(f"Unsafe user name for a sandbox folder: {user!r}")
-    folder = safe_folder_name(user)
-    if folder.startswith("."):
-        folder = "_" + folder  # never a dot-directory of /sandbox (.venv, .cache...)
-    if folder != user or _has_uppercase(user):
-        folder = _hashed(folder, user)
-    return folder
+from deep_agents_demo.persistence.files import has_uppercase, hashed, user_folder
 
 
 def chat_folder(root: str, user: str, chat: str) -> str:
@@ -42,8 +17,8 @@ def chat_folder(root: str, user: str, chat: str) -> str:
     if not valid_name(chat):
         raise ValueError(f"Unsafe chat name for a sandbox folder: {chat!r}")
     folder = user_folder(user)
-    if _has_uppercase(chat):
-        chat = _hashed(chat, chat)
+    if has_uppercase(chat):
+        chat = hashed(chat, chat)
     return f"{root.rstrip('/')}/{folder}/{chat}"
 
 
