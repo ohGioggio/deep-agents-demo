@@ -370,7 +370,7 @@ uv run deep-agents-demo --check-decider                  # test the decision mod
 uv run deep-agents-demo --clear-sandbox                  # empty the OpenShell sandbox (asks; --yes skips)
 uv run deep-agents-demo --user alice --tidy-sandbox --dry-run  # plan the move of old shared files
 uv run python -m deep_agents_demo --help                 # the same CLI, as a module
-uv run python -m unittest discover -s tests -v           # offline tests
+uv run python tools/run_tests.py                         # offline tests
 ```
 
 Every option, one action per run, is in [Commands](guides/commands.md).

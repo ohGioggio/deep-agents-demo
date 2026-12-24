@@ -6,7 +6,7 @@ to be read in one sitting. The shortest loop:
 
 ```bash
 uv sync --locked
-uv run python -m unittest discover -s tests -v
+uv run python tools/run_tests.py
 ```
 
 ## Set-up
@@ -43,11 +43,12 @@ deep-agents-demo/
 ## Tests
 
 ```bash
-uv run python -m unittest discover -s tests -v                    # everything
+uv run python tools/run_tests.py                                 # everything, in parallel (-j N: processes)
 uv run python -m unittest tests.test_memory                      # one file
 uvx ruff@0.17.8 check                                            # the lint CI runs
 ```
 
+A file that fails is run again by itself, since some tests measure time; the summary names it.
 The tests run offline and need no API keys. They cover, among other things:
 
 - **Document search:** a real local Qdrant with fake embeddings covers indexing,
