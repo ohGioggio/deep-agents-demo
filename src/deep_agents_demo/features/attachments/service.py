@@ -1,5 +1,7 @@
 """Attach a file to the current chat: check it, upload it into the chat's folder, convert
 Office, PDF and HTML files to Markdown, record it, and make the note for the message.
+Office files are converted by AnyDoc; PDF and HTML by MarkItDown (AnyDoc misreads some PDFs
+and can't read HTML).
 
 Three places a chat's files can live (``mode``):
 
@@ -11,40 +13,134 @@ The kind of a file comes from its contents, never its name: a renamed executable
 as ``binary`` and never handed to a converter.
 """
 import base64
+import functools
 import hashlib
 import importlib.util
 import io
 import os
 import re
 import shlex
+import struct
 import subprocess
 import sys
 import unicodedata
 import zipfile
+import zlib
 from pathlib import Path
 
 from deep_agents_demo.core.media import sniff
 from deep_agents_demo.core.results import format_size as _size
 from deep_agents_demo.core.sandbox_unavailable import unreachable_reason
 
-CONVERTED = ("pdf", "docx", "xlsx", "pptx", "html")
+OFFICE = ("doc", "docx", "xls", "xlsx", "ppt", "pptx", "rtf", "odt", "ods", "odp")
+CONVERTED = ("pdf", "html", *OFFICE)
 TEXT_KINDS = {".csv": "csv", ".tsv": "tsv", ".txt": "txt", ".md": "md", ".json": "json", ".html": "html"}
 MAX_NAME = 100
 MB = 1024 * 1024
 MARKITDOWN_VERSION = "0.1.9"  # pinned the same in pyproject.toml (the ``attach`` extra)
 NEEDS_EXTRA = "local conversion needs the attach extra: uv sync --extra attach"
+# uv itself must trust nothing in the chat folder: no ``.venv`` there, no project, no uv settings
+UV_RUN = "uv run --isolated --no-project --no-config"
 # Run inside the chat folder: the paths are relative to it, and quoted. ``-x`` is the sniffed kind.
-COMMAND = ('uv run --no-project --with "markitdown[pdf,docx,xlsx,pptx]==' + MARKITDOWN_VERSION + '" '
+COMMAND = (UV_RUN + ' --with "markitdown[pdf]==' + MARKITDOWN_VERSION + '" '
            "markitdown {source} -x {extension} -o {target}")
+ANYDOC_VERSION = "0.2.5"  # pinned the same in pyproject.toml
+ANYDOC_NAMES = {"xls": "xlsx"}  # AnyDoc reads old and new Excel files under one name
+REASON = "anydoc: "  # marks our line among whatever else the process prints
+# uv's own progress lines, which say nothing about why a conversion failed
+UV_LINE = re.compile(r"(Downloading|Downloaded|Installed|Resolved|Prepared|Audited|Uninstalled|Using|Building|Built) "
+                     r"| [+~-] ")
+# Run as ``python -I -c`` with: source, kind, target. -I keeps the chat folder's own files from being imported.
+# AnyDoc's hosted OCR sends the file to another company:
+# it is only used when asked for (``ocr=``), which this never does.
+ANYDOC_SCRIPT = """
+import sys
+try:
+    import anydoc
+    source, kind, target = sys.argv[1:]
+    with open(source, "rb") as file:
+        text = anydoc.to_markdown_bytes(file.read(), kind)
+    with open(target, "w", encoding="utf-8", errors="replace", newline="") as file:
+        file.write(text)
+except BaseException as error:  # a crash inside AnyDoc's compiled code is not an Exception
+    damaged = "the file is damaged or not a valid document"
+    reasons = {"EncryptedError": "it is password-protected", "MalformedError": damaged, "MissingPartError": damaged,
+               "UnsupportedError": "this format or version is not supported",
+               "ResourceLimitError": "it is too large or complex to convert"}
+    sys.exit("anydoc: " + reasons.get(type(error).__name__, "the file could not be converted"))
+"""
+ANYDOC_CODE = f"exec({ANYDOC_SCRIPT!r})"  # one line, for a command in the sandbox
+ANYDOC_COMMAND = (f'{UV_RUN} --with "firecrawl-anydoc=={ANYDOC_VERSION}" python -I -c '
+                  "{code} {source} {kind} {target}")
 LOCAL_ENV = ("PATH", "SYSTEMROOT", "TEMP", "TMP", "LANG", "LC_ALL", "HOME", "USERPROFILE")
 OUTPUT_CAP = 64 * 1024  # bytes of a converter's output kept for the reason
 NAME_SHOWN = 80  # characters of the original name shown to the model
 EXISTS = 17  # exit code of "this path is already there"
 PART = re.compile(r"[.]part-", re.IGNORECASE)
+OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"  # the container of the old Office files
+OLE_STREAMS = (("WordDocument", "doc"), ("Workbook", "xls"), ("Book", "xls"), ("PowerPoint Document", "ppt"))
+OLE_LAST = 0xFFFFFFFA  # sector numbers from here on mean "no sector"
+ODF_KINDS = {b"application/vnd.oasis.opendocument." + name: kind for name, kind in
+             ((b"text", "odt"), (b"spreadsheet", "ods"), (b"presentation", "odp"))}
 
 
 class AttachError(ValueError):
     """A file that can't be attached, with a reason the user can act on."""
+
+
+def _ole_names(data: bytes) -> set[str]:
+    """The names at the top level of an OLE file; none when it can't be read. Only the top level
+    says what the file is: an e-mail or a document can carry another document in a folder of its own."""
+    try:
+        size = 1 << struct.unpack_from("<H", data, 30)[0]
+        if size not in (512, 4096):
+            return set()
+        per_sector = size // 4
+
+        def sector(number):
+            return struct.unpack_from(f"<{per_sector}I", data, (number + 1) * size)
+
+        tables = list(struct.unpack_from("<109I", data, 76))  # where the allocation table is
+        more = struct.unpack_from("<I", data, 68)[0]
+        while more < OLE_LAST and len(tables) <= len(data) // size + 109:
+            *found, more = sector(more)
+            tables += found
+        entries, number, seen = [], struct.unpack_from("<I", data, 48)[0], set()
+        while number < OLE_LAST and number not in seen and len(seen) < 4096:
+            seen.add(number)
+            start = (number + 1) * size
+            entries += [data[at:at + 128] for at in range(start, start + size, 128)]
+            number = sector(tables[number // per_sector])[number % per_sector]
+        names, waiting, visited = set(), [struct.unpack_from("<I", entries[0], 76)[0]], set()
+        while waiting:  # the root's children are a tree, linked left and right
+            index = waiting.pop()
+            if index >= len(entries) or index in visited:
+                continue
+            visited.add(index)
+            length = struct.unpack_from("<H", entries[index], 64)[0]
+            names.add(entries[index][:max(min(length, 64) - 2, 0)].decode("utf-16-le", "replace"))
+            waiting += struct.unpack_from("<II", entries[index], 68)
+        return names
+    except (struct.error, IndexError):
+        return set()
+
+
+def _is_locked(data: bytes) -> bool:
+    """A password-protected .docx, .xlsx or .pptx: an OLE file holding the encrypted whole."""
+    return data.startswith(OLE_MAGIC) and "EncryptedPackage" in _ole_names(data)
+
+
+def _odf_kind(archive: zipfile.ZipFile) -> str | None:
+    """odt, ods or odp from the ZIP's ``mimetype`` entry; only a little of it is ever unpacked."""
+    try:
+        entry = archive.getinfo("mimetype")
+        # only these two can be read a piece at a time
+        if entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) or entry.file_size > 100:
+            return None
+        with archive.open(entry) as file:
+            return ODF_KINDS.get(file.read(100))
+    except (KeyError, zipfile.BadZipFile, zlib.error, OSError, ValueError, RuntimeError):
+        return None  # RuntimeError: the entry is encrypted
 
 
 def sniff_kind(name: str, data: bytes) -> str:
@@ -54,11 +150,17 @@ def sniff_kind(name: str, data: bytes) -> str:
         return "png" if image == "image/png" else "jpg"
     if data.startswith(b"%PDF-"):
         return "pdf"
+    if data.startswith(b"{\\rtf"):
+        return "rtf"
+    if data.startswith(OLE_MAGIC):
+        names = _ole_names(data)
+        return next((kind for stream, kind in OLE_STREAMS if stream in names), "binary")
     if data.startswith(b"PK\x03\x04"):
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as archive:
                 names = archive.namelist()
-        except (zipfile.BadZipFile, OSError, ValueError):
+                opendocument = _odf_kind(archive)
+        except (zipfile.BadZipFile, OSError, ValueError, NotImplementedError):  # a ZIP version too new
             return "binary"
         if "word/document.xml" in names:
             return "docx"
@@ -66,7 +168,7 @@ def sniff_kind(name: str, data: bytes) -> str:
             return "xlsx"
         if any(n.startswith("ppt/") for n in names):
             return "pptx"
-        return "binary"
+        return opendocument or "binary"
     kind = TEXT_KINDS.get(os.path.splitext(name)[1].lower())
     if kind:
         try:
@@ -78,10 +180,14 @@ def sniff_kind(name: str, data: bytes) -> str:
 
 
 def local_converter(source: Path, target: Path, timeout: int, cwd: Path, kind: str) -> tuple[int, str]:
-    """MarkItDown in a separate, isolated process in ``cwd``, with a small environment (no API
-    keys), told the sniffed ``kind`` (``-x``); raises ``subprocess.TimeoutExpired``. The output is capped."""
+    """The converter for ``kind`` in a separate, isolated process in ``cwd``, with a small environment
+    (no API keys); raises ``subprocess.TimeoutExpired``. The output is capped."""
     environment = {name: os.environ[name] for name in LOCAL_ENV if name in os.environ}
-    result = subprocess.run([sys.executable, "-I", "-m", "markitdown", str(source), "-x", kind, "-o", str(target)],
+    if kind in OFFICE:
+        arguments = ["-c", ANYDOC_CODE, str(source), ANYDOC_NAMES.get(kind, kind), str(target)]
+    else:
+        arguments = ["-m", "markitdown", str(source), "-x", kind, "-o", str(target)]
+    result = subprocess.run([sys.executable, "-I", *arguments],
                             capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL,
                             env=environment, cwd=cwd)
     output = (result.stdout + result.stderr)[:OUTPUT_CAP]
@@ -241,6 +347,8 @@ class Attachments:
         record = {"name": path.name, "stored_name": stored, "kind": kind, "bytes": len(data),
                   "sha256": hashlib.sha256(data).hexdigest(), "path": relative,
                   "markdown": self._markdown(backend, chat, kind, relative, root) if kind in CONVERTED else None}
+        if kind == "binary" and _is_locked(data):  # nothing to convert, but the user should know why
+            record["markdown"] = self._converted(relative + ".md", "failed", "it is password-protected")
         saved = self.store.add(self.user, chat, record)
         return {**saved, "note": self.note(saved, chat)}
 
@@ -248,11 +356,17 @@ class Attachments:
         """Convert ``relative``; (exit code, output). May raise subprocess.TimeoutExpired."""
         timeout = self.settings.convert_timeout
         if self.mode == "local":
-            if self.convert is local_converter and importlib.util.find_spec("markitdown") is None:
+            if (kind not in OFFICE and self.convert is local_converter
+                    and importlib.util.find_spec("markitdown") is None):
                 return 1, NEEDS_EXTRA  # the optional extra isn't installed: don't start a process
             folder = Path(self.local_folder(chat))
             return self.convert(folder / relative, folder / (relative + ".md"), timeout, folder, kind)
-        text = COMMAND.format(source=shlex.quote(relative), extension=kind, target=shlex.quote(relative + ".md"))
+        source, target = shlex.quote(relative), shlex.quote(relative + ".md")
+        if kind in OFFICE:
+            text = ANYDOC_COMMAND.format(code=shlex.quote(ANYDOC_CODE), source=source,
+                                         kind=ANYDOC_NAMES.get(kind, kind), target=target)
+        else:
+            text = COMMAND.format(source=source, extension=kind, target=target)
         result = backend.execute(text, timeout=timeout)
         return result.exit_code, result.output or ""
 
@@ -288,26 +402,40 @@ class Attachments:
             return head[:len(head) - drop]
         return head
 
+    @staticmethod
+    def _converted(target: str, status: str, reason=None, content=b"", truncated=False) -> dict:
+        """The record of a conversion to ``target``."""
+        return {"path": target, "bytes": len(content),
+                "sha256": hashlib.sha256(content).hexdigest() if content else None,
+                "status": status, "warnings": [reason] if reason else [], "truncated": truncated}
+
     def _markdown(self, backend, chat: str, kind: str, relative: str, root: str) -> dict:
         target = relative + ".md"
-
-        def result(status, reason=None, content=b"", truncated=False):
-            return {"path": target, "bytes": len(content),
-                    "sha256": hashlib.sha256(content).hexdigest() if content else None,
-                    "status": status, "warnings": [reason] if reason else [], "truncated": truncated}
+        result = functools.partial(self._converted, target)
 
         timeout = self.settings.convert_timeout
         try:
             code, output = self._run(backend, chat, kind, relative)
         except subprocess.TimeoutExpired:
             return result("failed", f"timed out after {timeout} s")
+        except OSError as error:  # its full text would name a path of this computer
+            return result("failed", error.strerror or _first_line(str(error)) or type(error).__name__)
         except Exception as error:
             return result("failed", _first_line(str(error)) or type(error).__name__)
         if code != 0:
+            if kind in OFFICE:
+                for line in output.splitlines():
+                    if line.startswith(REASON):
+                        return result("failed", line[len(REASON):].strip())
+                if self.mode == "local":  # a crash: its output may name paths of this computer
+                    return result("failed", f"conversion failed (exit code {code})")
             if output.startswith("OpenShell error"):  # the gateway's failures arrive as exit code 1
                 if "DEADLINE_EXCEEDED" in output or "without an exit event" in output:
                     return result("failed", f"timed out after {timeout} s")
                 return result("failed", f"conversion failed: {_first_line(output)}")
+            if kind in OFFICE:
+                said = [line.strip() for line in output.splitlines() if line.strip() and not UV_LINE.match(line)]
+                return result("failed", said[-1] if said else f"conversion failed (exit code {code})")
             return result("failed", _first_line(output) or f"exit code {code}")
         cap = self.settings.markdown_max_mb * MB
         try:

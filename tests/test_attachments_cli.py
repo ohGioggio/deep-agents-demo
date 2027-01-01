@@ -14,6 +14,7 @@ from deep_agents_demo.ui.cli.session import ChatSession
 
 class FakeAttachments:
     """Stands in for the Attachments service: records what it was asked to attach."""
+    mode = "sandbox"
 
     def __init__(self, error=None):
         self.error, self.records, self.paths, self.base = error, [], [], "/w"
@@ -104,11 +105,18 @@ class AttachCliTests(unittest.TestCase):
         self.assertEqual(self.said[0], "Not attached: d.csv is larger than 50 MB.")
         self.assertEqual(session.content("go"), "go")
 
+    def test_without_a_sandbox_no_download_is_announced(self):
+        attachments = FakeAttachments()
+        attachments.mode = "local"
+        session = self.session(attachments)
+        session.handle(f"/attach {self.file('r.pdf', b'%PDF- x')}")
+        self.assertEqual(self.said[0], "Converting r.pdf to readable text…")
+
     def test_a_converted_file_says_it_is_converting_before_the_conversion(self):
         session = self.session()
         session.handle(f"/attach {self.file('r.pdf', b'%PDF- x')}")
         self.assertEqual(self.said[0], "Converting r.pdf to readable text "
-                                       "(the first time in a chat downloads MarkItDown)…")
+                                       "(the first time in a chat downloads the converter)…")
         self.assertTrue(self.said[1].startswith("Attached r.pdf"))
         self.said.clear()
         session.handle(f"/attach {self.file('d.csv')}")
@@ -211,7 +219,8 @@ class AttachCliTests(unittest.TestCase):
         self.assertEqual(self.said, ["Switched."])
 
     def test_unquoted_paths_and_every_listed_extension_are_found(self):
-        names = ["a.pdf", "a.docx", "a.xlsx", "a.pptx", "a.csv", "a.tsv", "a.txt", "a.md", "a.json", "a.html"]
+        names = ["a.pdf", "a.docx", "a.xlsx", "a.pptx", "a.doc", "a.xls", "a.ppt", "a.rtf", "a.odt", "a.ods", "a.odp",
+                 "a.csv", "a.tsv", "a.txt", "a.md", "a.json", "a.html"]
         paths = [str(self.file(n, b"x")) for n in names]
         self.assertEqual(file_paths(" ".join(paths)), paths)
 

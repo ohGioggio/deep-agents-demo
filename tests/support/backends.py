@@ -45,7 +45,10 @@ class ConvertingBackend:
         self.commands.append((command, timeout))
         if command.startswith("uv run"):
             words = shlex.split(command)
-            source = words[words.index("markitdown") + 1]
+            if "markitdown" in words:  # PDF and HTML
+                source = words[words.index("markitdown") + 1]
+            else:  # Office files: python -c <code> source kind target
+                source = words[words.index("-c") + 2]
             if self.exit_code == 0 and self.markdown is not None:
                 self.files[f"{self.root}/{source}.md"] = self.markdown
             return ExecuteResponse(output=self.output, exit_code=self.exit_code, truncated=False)

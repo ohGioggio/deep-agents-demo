@@ -1,7 +1,8 @@
 """The Attachments service: check, upload, convert, record, note; and the list_attachments tool.
 
 Offline: a fake backend records uploads and commands, and a fake converter stands in for
-MarkItDown locally. Nothing here runs MarkItDown or touches a sandbox.
+the converters locally. Nothing here runs one or touches a sandbox. Office files and the real
+AnyDoc are in test_attachments_office.py.
 """
 import hashlib
 import io
@@ -36,7 +37,7 @@ MARKITDOWN = "0.1.9"
 
 
 def command(src: str, ext: str) -> str:
-    return (f'uv run --no-project --with "markitdown[pdf,docx,xlsx,pptx]=={MARKITDOWN}" '
+    return (f'uv run --isolated --no-project --no-config --with "markitdown[pdf]=={MARKITDOWN}" '
             f"markitdown {shlex.quote(src)} -x {ext} -o {shlex.quote(src + '.md')}")
 
 
@@ -222,14 +223,13 @@ class AttachmentsTests(unittest.TestCase):
 
     def test_each_kind_gets_its_extension_hint(self):
         service = self.make()
-        for name, data, ext in (("a.docx", zipped("word/document.xml"), "docx"), ("a.xlsx", zipped("xl/x.xml"), "xlsx"),
-                                ("a.pptx", zipped("ppt/p.xml"), "pptx"), ("a.html", b"<p>x</p>", "html")):
+        for name, data, ext in (("a.pdf", b"%PDF- x", "pdf"), ("a.html", b"<p>x</p>", "html")):
             service.attach(self.host(name, data))
             self.assertIn((command(f"uploads/{name}", ext), 300), self.backend.commands)
 
     def test_the_pinned_version_is_the_one_in_pyproject_as_an_optional_extra(self):
         pyproject = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text("utf-8"))
-        self.assertIn(f"markitdown[docx,pdf,pptx,xlsx]=={MARKITDOWN}", pyproject["project"]["optional-dependencies"]["attach"])
+        self.assertIn(f"markitdown[pdf]=={MARKITDOWN}", pyproject["project"]["optional-dependencies"]["attach"])
         self.assertFalse([d for d in pyproject["project"]["dependencies"] if d.startswith("markitdown")])
         self.assertEqual(service_module.MARKITDOWN_VERSION, MARKITDOWN)
 
@@ -287,10 +287,10 @@ class AttachmentsTests(unittest.TestCase):
 
     def test_nonzero_exit_is_failed_with_the_first_output_line(self):
         self.backend.exit_code, self.backend.output = 1, "\nboom: bad file\nmore\n"
-        record = self.make().attach(self.host("a.docx", zipped("word/document.xml")))
+        record = self.make().attach(self.host("a.pdf", b"%PDF- x"))
         self.assertEqual(record["markdown"]["status"], "failed")
         self.assertEqual(record["markdown"]["warnings"], ["boom: bad file"])
-        self.assertTrue(record["note"].endswith(f"at {ROOT}/uploads/a.docx; no readable text: boom: bad file]"))
+        self.assertTrue(record["note"].endswith(f"at {ROOT}/uploads/a.pdf; no readable text: boom: bad file]"))
 
     def test_empty_markdown_is_empty_with_a_scanned_pdf_hint(self):
         self.backend.markdown = b"  \n"

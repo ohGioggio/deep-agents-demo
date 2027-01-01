@@ -9,6 +9,7 @@ authors = [{ name = "Gioele Allievi", email = "stragio.gio@gmail.com" }]
 requires-python = ">=3.11,<4.0"
 dependencies = [
     "deepagents==0.7.49",
+    "firecrawl-anydoc==0.2.5",  # Office files to Markdown; pinned the same in features/attachments
     "langchain>=1.5.0",
     "langchain-core>=1.8.0",
     "langchain-daytona>=0.0.9",
@@ -20,6 +21,7 @@ dependencies = [
     "mem0ai>=2.2.1",
     "openai>=3.46.0",
     "openshell>=0.1.7",
+    "pikepdf>=10.21.0,<11",
     "pillow>=13.0.0",
     "prompt-toolkit>=3.0.50",
     "python-dotenv>=1,<2",
@@ -28,8 +30,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Local-mode conversion of attached files (Office, PDF, HTML) to Markdown; the sandbox converts on its own.
-attach = ["markitdown[docx,pdf,pptx,xlsx]==0.1.9"]
+# Local-mode conversion of attached PDF and HTML files to Markdown; the sandbox converts on its own.
+attach = ["markitdown[pdf]==0.1.9"]
 
 [project.scripts]
 deep-agents-demo = "deep_agents_demo.ui.cli.main:main"

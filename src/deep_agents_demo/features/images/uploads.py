@@ -27,7 +27,8 @@ KEEP_IMAGES = 3                # messages whose images still reach the model
 EXTENSIONS = {"image/png": ".png", "image/jpeg": ".jpg"}
 IMAGE_EXTENSIONS = ("png", "jpg", "jpeg")
 # Paths written in a message that are attached as files (images among them).
-FILE_EXTENSIONS = ("pdf", "docx", "xlsx", "pptx", "csv", "tsv", "txt", "md", "json", "html", *IMAGE_EXTENSIONS)
+FILE_EXTENSIONS = ("pdf", "docx", "xlsx", "pptx", "doc", "xls", "ppt", "rtf", "odt", "ods", "odp",
+                   "csv", "tsv", "txt", "md", "json", "html", *IMAGE_EXTENSIONS)
 
 
 def _path_pattern(extensions) -> "re.Pattern":

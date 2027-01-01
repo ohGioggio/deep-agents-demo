@@ -105,6 +105,7 @@ class PromptTruthTests(harness.Guarded):
         path = session.root / "a.pdf"
         path.write_bytes(b"%PDF-1.4")
         session.runtime.attachments = SimpleNamespace(
+            mode="sandbox",
             attach=lambda p, on_convert=None: (on_convert("a.pdf"), {
                 "name": "a.pdf", "kind": "pdf", "bytes": 8, "id": "a1"})[1],
             note=lambda record: "[Attached file a1]")
@@ -120,7 +121,7 @@ class PromptTruthTests(harness.Guarded):
 
         def refuse(p, on_convert=None):
             raise ValueError("too big")
-        session.runtime.attachments = SimpleNamespace(attach=refuse, note=None)
+        session.runtime.attachments = SimpleNamespace(mode="sandbox", attach=refuse, note=None)
         self.assertEqual(session.code(f'sum "{path}"'), 0)
         self.assertIn("Not attached: too big", session.stderr.getvalue())
         self.assertEqual(session.stdout.getvalue().strip(), "answer anyway")

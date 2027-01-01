@@ -122,9 +122,11 @@ class ChatSession:
             self.pending.append((attachment, None))
             self.note(f"Attached {shown_name(attachment.describe())}.")
             return True
+        # Without a sandbox the converter is already on this computer.
+        download = "" if self.attachments.mode == "local" else " (the first time in a chat downloads the converter)"
         try:
             record = self.attachments.attach(path, on_convert=lambda name: self.note(
-                f"Converting {_attached_name(name)} to readable text (the first time in a chat downloads MarkItDown)…"))
+                f"Converting {_attached_name(name)} to readable text{download}…"))
         except (AttachError, KeyboardInterrupt, Exception) as error:
             reason = "stopped by Ctrl+C" if isinstance(error, KeyboardInterrupt) else (
                 str(error) or type(error).__name__)

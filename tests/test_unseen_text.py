@@ -174,7 +174,7 @@ class FileNameTests(Check):
         def attach(path, on_convert=None):
             on_convert(name)
             return record
-        service = SimpleNamespace(attach=attach, list=lambda: [record], note=None)
+        service = SimpleNamespace(mode="sandbox", attach=attach, list=lambda: [record], note=None)
         session = ChatSession(MagicMock(), "c", say=said.append, attachments=service)
         session.attach("C:/dir" + ALL + "/f.md")
         session.handle("/attachments")
