@@ -18,14 +18,13 @@ from xml.parsers import expat
 
 from deep_agents_demo.core.media import sniff
 from deep_agents_demo.core.secrets import find_secrets, split_findings
-from deep_agents_demo.features.files.pdf_check import _check_pdf, _size
+from deep_agents_demo.features.files.pdf_check import BINARY_LIMIT, _size, clean_pdf
 from deep_agents_demo.models.media import BINARY_KINDS, IMAGE_KINDS, IMAGE_TYPES
 
 ALLOWED = (".md", ".txt", ".csv", ".html", ".tex", ".svg", ".json", ".png", ".jpg", ".jpeg",
            ".docx", ".xlsx", ".pptx", ".pdf")
 TEXT_LIMIT = 5 * 1024 * 1024
 IMAGE_LIMIT = 20 * 1024 * 1024
-BINARY_LIMIT = 50 * 1024 * 1024
 MAX_PARTS = 10_000  # entries in an Office ZIP
 MAX_DIRECTORY = 4 * 1024 * 1024  # bytes of an Office ZIP's central directory
 MAX_SHEETS_SHOWN = 20
@@ -106,13 +105,25 @@ def _directory_size(data: bytes) -> int | None:
     return int.from_bytes(tail[at + 12:at + 16], "little")
 
 
+def _too_large(name: str, data: bytes) -> str | None:
+    return f"{name} is larger than {BINARY_LIMIT // (1024 * 1024)} MB" if len(data) > BINARY_LIMIT else None
+
+
+def check_pdf(name: str, data: bytes) -> tuple[bytes | None, str | None]:
+    """(the copy to keep instead of ``data``, None), or (None, what is wrong with it). Only
+    the copy was checked, so only the copy may be delivered."""
+    if problem := _too_large(name, data):
+        return None, problem
+    if not data.startswith(b"%PDF-"):
+        return None, f"{name} is not a PDF (checked by its content)"
+    return clean_pdf(name, data)
+
+
 def _check_binary(name: str, kind: str, data: bytes) -> str | None:
-    if len(data) > BINARY_LIMIT:
-        return f"{name} is larger than {BINARY_LIMIT // (1024 * 1024)} MB"
     if kind == "pdf":
-        if not data.startswith(b"%PDF-"):
-            return f"{name} is not a PDF (checked by its content)"
-        return _check_pdf(name, data)
+        return check_pdf(name, data)[1]
+    if problem := _too_large(name, data):
+        return problem
     directory = _directory_size(data)
     if directory is not None and directory > MAX_DIRECTORY:
         return f"{name} has too many parts (its directory is {_size(directory)}; at most {_size(MAX_DIRECTORY)})"

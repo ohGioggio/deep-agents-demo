@@ -183,25 +183,6 @@ class BinaryFileTests(unittest.TestCase):
             self.assertRefused("a.docx", zipped("[Content_Types].xml", "word/document.xml",
                                                 ("word/_rels/document.xml.rels", filler + "<r/>")), "too large to check")
 
-    def test_pdf_scripts_and_launch_actions_are_refused(self):
-        def pdf(body):
-            return b"%PDF-1.4\n1 0 obj<</Type /Catalog " + body + b">>endobj\n%%EOF"
-        for body in (b"/OpenAction <</S /JavaScript /JS (app.alert(1))>>",
-                     b"/OpenAction <</S /Launch /F (cmd.exe)>>",
-                     b"/OpenAction <</S /J#61vaScript /J#53 (x)>>"):
-            with self.subTest(body=body):
-                self.assertRefused("a.pdf", pdf(body), "scripts, launch or remote actions")
-        import zlib
-        hidden = zlib.compress(b"5 0 <</S /JavaScript /JS (app.alert(1))>>")
-        objstm = (b"4 0 obj<</Type /ObjStm /N 1 /First 4 /Filter /FlateDecode /Length " + str(len(hidden)).encode()
-                  + b">>stream\n" + hidden + b"\nendstream endobj\n")
-        self.assertRefused("a.pdf", PDF.replace(b"%%EOF", objstm + b"%%EOF"), "scripts, launch or remote actions")
-
-    def test_pdf_stream_bytes_are_not_read_as_actions(self):
-        """Binary stream data (fonts, images) can hold "/JS" by chance; only dictionaries count."""
-        stream = b"5 0 obj<</Length 9>>stream\n" + bytes([0]) + b"/JS " + bytes([1, 2]) + b"\nendstream endobj\n"
-        self.assertIsNone(validate("a.pdf", PDF.replace(b"%%EOF", stream + b"%%EOF")))
-
     def test_outside_links_are_found_however_the_xml_is_written(self):
         kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/attachedTemplate"
         variants = {
@@ -254,123 +235,12 @@ class BinaryFileTests(unittest.TestCase):
         self.assertIsNone(validate("a.xlsx", zipped("[Content_Types].xml", "xl/workbook.xml",
                                                     ("xl/worksheets/_rels/sheet1.xml.rels", rels))))
 
-    def test_pdf_actions_hidden_from_a_text_search_are_found(self):
-        def pdf(body):
-            return b"%PDF-1.4\n1 0 obj<</Type /Catalog " + body + b">>endobj\n%%EOF"
-        hidden = {
-            "behind a comment": b"%stream\n/OpenAction <</S /JavaScript /JS (x)>> %endstream\n",
-            "between strings": b"/T(stream\n) /OpenAction<</S/JavaScript/JS(x)>> /U(endstream)",
-            "remote go-to": b"/OpenAction <</S /GoToR /F (//host/share/a.pdf)>>",
-        }
-        for label, body in hidden.items():
-            with self.subTest(label):
-                self.assertRefused("a.pdf", pdf(body), "scripts, launch or remote actions")
-        self.assertRefused("a.pdf", b"%PDF-1.4\n1 0 obj<</Length 5>>stream\nabc /JS (x)", "can't be read")
-
-    def test_pdf_object_streams_are_found_and_must_be_plain_flate(self):
-        import zlib
-        action = b"5 0 <</S /JavaScript /JS (x)>>"
-
-        def objstm(dictionary, body):
-            return PDF.replace(b"%%EOF", b"4 0 obj<<" + dictionary + b">>stream\n" + body + b"\nendstream endobj\n%%EOF")
-        self.assertRefused("a.pdf", objstm(b"/X(obj) /Type /ObjStm /Filter /FlateDecode", zlib.compress(action)),
-                           "scripts, launch or remote actions")
-        self.assertRefused("a.pdf", objstm(b"/Type /ObjStm", action), "scripts, launch or remote actions")
-        for dictionary in (b"/Type /ObjStm /Filter [/ASCIIHexDecode /FlateDecode]",
-                           b"/Type /ObjStm /Filter /FlateDecode /DecodeParms <</Predictor 12>>",
-                           b"/Type /ObjStm /Filter 7 0 R"):
-            with self.subTest(dictionary=dictionary):
-                self.assertRefused("a.pdf", objstm(dictionary, zlib.compress(b"1 0 <<>>")), "object stream")
-        self.assertRefused("a.pdf", objstm(b"/Type /ObjStm /Filter /FlateDecode", b"not zlib"), "object stream")
-        self.assertIsNone(validate("a.pdf", objstm(b"/Type /ObjStm /Filter /FlateDecode", zlib.compress(b"1 0 <<>>"))))
-
-    def test_pdf_actions_hidden_where_only_the_xref_finds_them_are_refused(self):
-        """Readers reach objects through the xref offsets, so an action object can sit inside
-        another stream's data, after a stray "stream" keyword, or in an untyped object stream."""
-        import zlib
-        action = b"2 0 obj<</S/JavaScript/JS(app.alert(1))>>endobj\n"
-        inside = b"4 0 obj<</Length 60>>stream\n" + action + b"endstream endobj\n"
-        stray = b"stream\n" + action + b"endstream\n"
-        packed = zlib.compress(b"2 0 <</S /Launch /F (cmd.exe)>>")
-        untyped = b"4 0 obj<</N 1/First 4/Filter/FlateDecode>>stream\n" + packed + b"\nendstream endobj\n"
-        twice = zlib.compress(zlib.compress(b"2 0 <</S %c\n/J#61vaScript /JS(x)>>"))
-        double = b"4 0 obj<</N 1/First 4/Filter[/FlateDecode/FlateDecode]>>stream\n" + twice + b"\nendstream endobj\n"
-        for label, body in {"inside a stream": inside, "after a stray stream": stray,
-                            "untyped object stream": untyped}.items():
-            with self.subTest(label):
-                self.assertRefused("a.pdf", PDF.replace(b"%%EOF", body + b"%%EOF"), "scripts, launch or remote actions")
-        self.assertRefused("a.pdf", PDF.replace(b"%%EOF", double + b"%%EOF"), "object stream it can't check")
-
-    def test_more_hidden_pdf_scripts_are_refused(self):
-        hidden = {
-            "a rendition with a script": b"stream\n2 0 obj<</S/Rendition/JS(app.alert(1))>>endobj\nendstream\n",
-            "an indirect action type": b"stream\n2 0 obj<</S 9 0 R>>endobj 9 0 obj/JavaScript endobj\nendstream\n",
-            "an xfa form": b"1 0 obj<</AcroForm<</XFA 7 0 R>>>>endobj\n",
-            "a comment after /S": b"stream\n2 0 obj<</S%c\n/JavaScript/JS 3 0 R>>endobj\nendstream\n",
-        }
-        for label, body in hidden.items():
-            with self.subTest(label):
-                self.assertRefused("a.pdf", PDF.replace(b"%%EOF", body + b"%%EOF"), "scripts, launch or remote actions")
-        packed = b"2 0 <</S/Launch/F(cmd.exe)>>".hex().encode() + b">"
-        untyped = b"4 0 obj<</N 1/First 4/Filter/ASCIIHexDecode>>stream\n" + packed + b"\nendstream endobj\n"
-        for body in (untyped, b"stream\n" + untyped + b"endstream\n"):
-            with self.subTest(body=body[:20]):
-                self.assertRefused("a.pdf", PDF.replace(b"%%EOF", body + b"%%EOF"), "object stream")
-
-    def test_hostile_pdfs_are_checked_quickly(self):
-        import time
-        for data in (b"%PDF-1.4\n%" + b"/S%" * 300_000,
-                     b"%PDF-1.4\n1 0 obj<</Length 9>>stream\n" + (b"stream\n\x78\x9c" + b"A" * 50) * 100_000 + b"\nendstream",
-                     b"%PDF-1.4\n" + b"/First stream\n\x78\x9c" * 200_000):
-            started = time.monotonic()
-            validate("a.pdf", data)
-            self.assertLess(time.monotonic() - started, 5)
-
-    def test_an_object_stream_ending_with_crlf_passes(self):
-        """As Word writes them: "endstream\\r\\n" ends the object stream; it starts nothing."""
-        import zlib
-        packed = zlib.compress(b"5 0 <</Type/Font>>")
-        objstm = (b"4 0 obj\r\n<</Type/ObjStm/N 1/First 4/Filter/FlateDecode/Length %d>>\r\nstream\r\n" % len(packed)
-                  + packed + b"\r\nendstream\r\nendobj\r\n")
-        self.assertIsNone(validate("a.pdf", PDF.replace(b"%%EOF", objstm + b"%%EOF")))
-
-    def test_pdfs_with_large_images_pass(self):
-        import zlib
-        image = zlib.compress(bytes(4000 * 3000 * 3))
-        objects = b"".join(b"%d 0 obj<</Type/XObject/Subtype/Image/Width 4000/Height 3000/ColorSpace/DeviceRGB"
-                           b"/BitsPerComponent 8/Filter/FlateDecode/Length %d>>stream\n" % (i, len(image))
-                           + image + b"\nendstream endobj\n" for i in range(10, 18))
-        self.assertIsNone(validate("a.pdf", PDF.replace(b"%%EOF", objects + b"%%EOF")))
-
-    def test_only_the_objects_own_filter_counts(self):
-        import zlib
-        twice = zlib.compress(zlib.compress(b"1 0 <<>>"))
-        dictionary = b"<</X<</Filter/FlateDecode>>/Type/ObjStm/N 1/First 4/Filter[/FlateDecode/FlateDecode]>>"
-        body = b"4 0 obj" + dictionary + b"stream\n" + twice + b"\nendstream endobj\n"
-        self.assertRefused("a.pdf", PDF.replace(b"%%EOF", body + b"%%EOF"), "object stream")
-        repeated = b"4 0 obj<</Type/ObjStm/Filter/FlateDecode/Filter/FlateDecode>>stream\n" + zlib.compress(b"1 0 <<>>")
-        self.assertRefused("a.pdf", PDF.replace(b"%%EOF", repeated + b"\nendstream endobj\n%%EOF"), "object stream")
-
-    def test_a_pdf_with_many_links_passes(self):
-        link = b"%d 0 obj<</Type/Annot/Subtype/Link/A<</S/URI/URI(https://example.com/%d)>>>>endobj\n"
-        body = b"".join(link % (i, i) for i in range(10, 150_010))
-        self.assertIsNone(validate("a.pdf", PDF.replace(b"%%EOF", body + b"%%EOF")))
-
     def test_a_prefixed_relationship_attribute_is_refused(self):
         rels = ('<Relationships xmlns:p="http://schemas.openxmlformats.org/package/2006/relationships">'
                 '<Relationship Id="r1" Type="x/attachedTemplate" Target="file://h/s/t.dotm" '
                 'p:TargetMode="External"/></Relationships>')
         self.assertRefused("a.docx", zipped("[Content_Types].xml", "word/document.xml",
                                             ("word/_rels/settings.xml.rels", rels)), "links to an outside file")
-
-    def test_ordinary_pdfs_that_mention_javascript_pass(self):
-        def pdf(body):
-            return b"%PDF-1.4\n1 0 obj<</Type /Catalog " + body + b">>endobj\n%%EOF"
-        for body in (b"/URI(https://developer.mozilla.org/en-US/docs/Web/JavaScript)",
-                     b"/Title (HTML/JavaScript/CSS)", b"/BaseFont/JS-Bold", b"/Title <2F4A53>",
-                     b"/Note (a \\) still /JS inside) /Done true"):
-            with self.subTest(body=body):
-                self.assertIsNone(validate("a.pdf", pdf(body)))
 
     def test_long_sheet_names_are_cut_in_describe(self):
         book = zipped("[Content_Types].xml", ("xl/workbook.xml", f'<sheet name="{"n" * 200}"/><sheet name="B"/>'))

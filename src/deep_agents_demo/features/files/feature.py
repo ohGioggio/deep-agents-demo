@@ -24,6 +24,7 @@ from deep_agents_demo.features.files.fields import strip_outside_fields
 from deep_agents_demo.features.files.validate import (
     BINARY_KINDS,
     OUTSIDE_LINK,
+    check_pdf,
     clean_name,
     describe,
     size_limit,
@@ -101,13 +102,18 @@ def deliver_file(outputs: OutputStore, user: str, chat: str, name: str, content:
                  caption: str = "", key: str | None = None) -> Delivered:
     """The delivery steps shared by ``send_file`` and pipelines: clean the name, check the
     content, take outside links out of a Word file, describe it and save it as a new version
-    (with the delivery ``key``, if any). Raises ``DeliveryRefused`` with the message to show."""
+    (a PDF as its checked copy; with the delivery ``key``, if any). Raises ``DeliveryRefused`` with the message to show."""
     try:
         name = clean_name(name)
     except ValueError as error:
         raise DeliveryRefused(str(error)) from None
     try:
-        problem, removed = validate(name, content), []
+        removed = []
+        if name.endswith(".pdf"):  # what is kept is the checked copy, so a reader sees only what was checked
+            copy, problem = check_pdf(name, content)
+            content = copy or content
+        else:
+            problem = validate(name, content)
         # A Word file's fields and picture links that load an outside file come out (what
         # they last showed stays), then the file is checked again.
         if name.endswith(".docx") and (problem is None or OUTSIDE_LINK in problem):
