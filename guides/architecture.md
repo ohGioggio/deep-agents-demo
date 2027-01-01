@@ -68,7 +68,7 @@ src/deep_agents_demo/
 │   ├── documents/          #   Qdrant document index and search_docs
 │   ├── images/             #   attached PNG/JPG images and the image window
 │   ├── attachments/        #   attach a file, convert it to Markdown
-│   ├── files/              #   send_file: checks (pdf_check.py, Word fields), delivery
+│   ├── files/              #   send_file: checks (pdf_check.py and its process pdf_worker.py, Word fields), delivery
 │   ├── guardrails/         #   risky actions ask first
 │   ├── skills/             #   SKILL.md format and SkillManager
 │   ├── agents/             #   Claude Code agent files, registry, built-ins

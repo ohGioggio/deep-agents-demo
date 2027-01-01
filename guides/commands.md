@@ -110,7 +110,7 @@ Type these in the chat. `/` opens a menu of them in the Rich UI (see
 | `/rename NAME` | Rename this chat |
 | `/delete NAME` | Delete a chat and its history, after asking |
 | `/image PATH` | Attach a PNG or JPG to your next message |
-| `/attach PATH` | Attach a file (PDF, Word, Excel, PowerPoint, HTML, CSV, TSV, text, Markdown, JSON, image) to your next message |
+| `/attach PATH` | Attach a file (PDF, Word, Excel, PowerPoint, OpenDocument, RTF, HTML, CSV, TSV, text, Markdown, JSON, image) to your next message |
 | `/attachments` | List this chat's attached files, with size and whether readable text was made |
 | `/files` | List the files the agent delivered in this chat |
 | `/files diff NAME [V1 V2]` | Compare two versions of a delivered file |

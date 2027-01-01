@@ -5,6 +5,7 @@ first. The last number goes up for fixes, the middle one for new features.
 
 | Version | Date | In short |
 | --- | --- | --- |
+| [v0.11.0](v0.11.0.md) | 2027-01-01 | Old Office files can be attached, a safer PDF check |
 | [v0.10.2](v0.10.2.md) | 2026-12-24 | Safety and crash fixes from a full review, a new README with guides |
 | [v0.10.1](v0.10.1.md) | 2026-12-13 | Updated agent libraries |
 | [v0.10.0](v0.10.0.md) | 2026-12-13 | An optional decision model |

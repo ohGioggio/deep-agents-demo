@@ -23,7 +23,7 @@ A chat is a LangGraph thread saved in `demo_checkpoints.sqlite` under your
 | `/rename NAME` | Rename this chat |
 | `/delete NAME` | Delete a chat and its history, after asking |
 | `/image PATH` | Attach a PNG or JPG to your next message (or write its path in the message) |
-| `/attach PATH` | Attach a file (PDF, Word, Excel, PowerPoint, CSV, text, image) to your next message ([details](files.md)) |
+| `/attach PATH` | Attach a file (PDF, Word, Excel, PowerPoint, OpenDocument, RTF, CSV, text, image) to your next message ([details](files.md)) |
 | `/attachments` | List the files attached in this chat, with their size and whether readable text was made |
 | `/files [diff NAME [V1 V2]]` | List the [files the agent delivered](files.md) in this chat, or compare two versions |
 | `/agents` | List the [subagents](agents.md), with their tools, model and source |

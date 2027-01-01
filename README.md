@@ -256,6 +256,7 @@ The code layout and where data is stored are in [Architecture](guides/architectu
 | --- | --- | --- |
 | git | Cloning the repository | |
 | Python 3.11+ | Everything | uv can install it for you |
+| macOS 15+ on Apple silicon | Macs only | The library that checks PDFs has no ready-made version for older or Intel Macs |
 | [uv](https://docs.astral.sh/uv/) | Everything | Manages the environment and lockfile |
 | Chat model with tool calling | Everything | Any OpenAI-compatible endpoint |
 | Embedding model | Memory and document search | OpenAI or NVIDIA NIM |
@@ -338,10 +339,10 @@ For commands, set `openshell` (build the image and create the sandbox first) or
 </details>
 
 <details>
-<summary><b>Attached files without a sandbox</b></summary>
+<summary><b>Attached PDF and HTML files without a sandbox</b></summary>
 
-To turn a PDF or Office file into readable text on your own machine, install the
-extra. With a sandbox it isn't needed.
+Office files become readable text with nothing more to install. For PDF and HTML
+files on your own machine, install the extra. With a sandbox it isn't needed.
 
 ```bash
 uv sync --locked --extra attach

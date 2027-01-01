@@ -16,7 +16,7 @@ You need Python 3.11 or later and [uv](https://docs.astral.sh/uv/).
 ```bash
 git clone https://github.com/ohGioggio/deep-agents-demo.git
 cd deep-agents-demo
-uv sync --locked                    # add --extra attach to convert attached files locally
+uv sync --locked                    # add --extra attach to convert attached PDF and HTML files locally
 cp .env.example .env                # only needed to run the app; the tests need no keys
 uv run deep-agents-demo --help
 ```
