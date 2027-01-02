@@ -3,6 +3,7 @@
 This module is light (ui/cli/repl.py imports it before the input box is shown): the heavy parts
 are imported where they are used.
 """
+from collections.abc import Callable
 from pathlib import Path
 
 from deep_agents_demo.features.images.uploads import (
@@ -12,7 +13,13 @@ from deep_agents_demo.features.images.uploads import (
     image_paths,
     message_content,
 )
-from deep_agents_demo.persistence.chats import Chats, new_name, thread_id, valid_name, valid_new_name
+from deep_agents_demo.persistence.chats import (
+    Chats,
+    new_name,
+    thread_id,
+    valid_name,
+    valid_new_name,
+)
 from deep_agents_demo.ui.cli.errors import bad_new_name, files_unreadable
 from deep_agents_demo.ui.cli.prompts import confirm
 from deep_agents_demo.ui.cli.render import format_files, format_table, format_transcript
@@ -54,9 +61,9 @@ class ChatSession:
         self.attachments = attachments  # the Attachments service: stores files in the chat
         self.outputs = outputs  # the OutputStore, for /files
         self.tables = tables  # RichTables: /threads, /files, /agents as tables when given
-        self.pipeline = None  # (arg) -> runs a /pipeline command (set in run_chat)
+        self.pipeline: Callable | None = None  # (arg) -> runs a /pipeline command (set in run_chat)
         self.room = room  # (participants, question, format) -> runs a room and tells the agent
-        self.pending = []  # (image or None, file record or None) attached with /attach or /image, sent with the next message
+        self.pending: list[tuple] = []  # (image or None, file record or None) attached with /attach or /image, sent with the next message
         self.reload_skills = True  # reload once per chat, on its first turn this session
         self.stored = True  # whether the last /attach also stored the file in the chat
 
@@ -119,6 +126,7 @@ class ChatSession:
                 self.fail(visible(f"Not attached: {error}.", strict=True))
                 return False
         if self.attachments is None:  # images only
+            assert attachment is not None  # an image: anything else was refused above
             self.pending.append((attachment, None))
             self.note(f"Attached {shown_name(attachment.describe())}.")
             return True

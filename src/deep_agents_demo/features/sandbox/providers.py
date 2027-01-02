@@ -2,6 +2,7 @@
 import contextlib
 import shlex
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -13,6 +14,7 @@ from deepagents.backends.protocol import (
 from deepagents.backends.sandbox import BaseSandbox
 
 from deep_agents_demo.config import SettingsError
+from deep_agents_demo.core.feature import Feature
 from deep_agents_demo.features.sandbox.feature import sandbox_feature
 from deep_agents_demo.providers.registry import ProviderRegistry
 
@@ -228,11 +230,11 @@ def _openshell(settings, data, stack, say, scope=None) -> Remote:
 @dataclass(frozen=True)
 class BackendSetup:
     """Where the agent's file and shell tools act, and what it needs to know about it."""
-    backend: object
+    backend: Any
     skills_prefix: str = ""          # where the local workspace (skills, file memory) is mounted
-    feature: object = None           # sandbox rules for the agent, or None for local files
+    feature: Feature | None = None           # sandbox rules for the agent, or None for local files
     workdir: str | None = None       # the sandbox working directory
-    for_user: object = None          # (user, scope=None) -> backend for that user's runtime, or None
+    for_user: Callable | None = None          # (user, scope=None) -> backend for that user's runtime, or None
 
 
 

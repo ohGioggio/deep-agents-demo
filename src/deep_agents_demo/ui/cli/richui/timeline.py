@@ -16,8 +16,19 @@ from rich.text import Text
 
 from deep_agents_demo.core.results import format_size
 from deep_agents_demo.models.events import (
-    ApprovalRequested, FileEvent, RunError, RunFinished, RunStarted, StateSnapshot, StepFinished,
-    StepStarted, SubagentFinished, SubagentStarted, TextMessageEnd, ToolCallEnd, ToolCallStart,
+    ApprovalRequested,
+    FileEvent,
+    RunError,
+    RunFinished,
+    RunStarted,
+    StateSnapshot,
+    StepFinished,
+    StepStarted,
+    SubagentFinished,
+    SubagentStarted,
+    TextMessageEnd,
+    ToolCallEnd,
+    ToolCallStart,
     format_footer,
 )
 from deep_agents_demo.ui.cli.visible import one_row, shown_name, visible
@@ -167,8 +178,9 @@ class Timeline:
     def _on_SubagentStarted(self, event: SubagentStarted) -> None:
         node = self._calls.get(event.tool_call_id)
         if node is None:
-            node = _Node("sub", self._parent(event.parent_run_id), event.name, event.tool_call_id)
-            node.parent.children.append(node)
+            parent = self._parent(event.parent_run_id)
+            node = _Node("sub", parent, event.name, event.tool_call_id)
+            parent.children.append(node)
             if event.tool_call_id:
                 self._calls[event.tool_call_id] = node
         else:
@@ -212,9 +224,10 @@ class Timeline:
             return
         node = self._runs.get(event.run_id)
         if node is None or node.kind != "step":   # a stopped plan's steps never started
-            node = _Node("step", self._step_call(event.kind), "")
+            parent = self._step_call(event.kind)
+            node = _Node("step", parent, "")
             node.number, node.group = event.number, event.kind
-            node.parent.children.append(node)
+            parent.children.append(node)
         node.done = True
         node.status, node.attempts, node.duration = event.status, event.attempts, event.duration
         node.answer = event.summary
@@ -225,16 +238,18 @@ class Timeline:
     def _on_ToolCallStart(self, event: ToolCallStart) -> None:
         if event.tool_call_id in self._calls:
             return
-        node = _Node("tool", self._parent(event.run_id), event.name, event.tool_call_id, event.args)
-        node.parent.children.append(node)
+        parent = self._parent(event.run_id)
+        node = _Node("tool", parent, event.name, event.tool_call_id, event.args)
+        parent.children.append(node)
         if event.tool_call_id:
             self._calls[event.tool_call_id] = node
 
     def _on_ToolCallEnd(self, event: ToolCallEnd) -> None:
         node = self._calls.get(event.tool_call_id)
         if node is None:
-            node = _Node("tool", self._parent(event.run_id), event.name, event.tool_call_id)
-            node.parent.children.append(node)
+            parent = self._parent(event.run_id)
+            node = _Node("tool", parent, event.name, event.tool_call_id)
+            parent.children.append(node)
         node.done, node.approval = True, False
         node.status, node.summary = event.status, event.summary
         node.duration, node.result = event.duration, event.result

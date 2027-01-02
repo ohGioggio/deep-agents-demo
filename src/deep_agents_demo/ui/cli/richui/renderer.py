@@ -18,6 +18,7 @@ import re
 import sys
 import threading
 import time
+from typing import Any
 
 from rich import box
 from rich.console import Console, Group
@@ -69,7 +70,7 @@ class _Box:
     def panel(self, console=None, options=None, max_lines: int | None = None) -> Panel:
         """The box; with ``max_lines``, only its newest lines that fit (for the Live region,
         which can't scroll), under a muted "… N earlier lines"."""
-        body = Markdown(visible(self.text))  # whole, so a split CRLF is one break
+        body: Any = Markdown(visible(self.text))  # whole, so a split CRLF is one break
         if max_lines is not None and console is not None:
             inner = max(1, options.max_width - 4)   # borders and padding
             lines = console.render_lines(body, options.update(width=inner, height=None), pad=False)
@@ -119,7 +120,7 @@ class RichRenderer:
         """The Live region, within the screen's height: the tree gets what the box's
         smallest size leaves, the box what the tree leaves (at least 3 rows)."""
         height = console.size.height
-        parts = [Text(visible(message), style="approval") for message in list(self._notices)]
+        parts: list[Any] = [Text(visible(message), style="approval") for message in list(self._notices)]
         if self._hint and not self._pausable and not (self._box is not None and self._settled):
             parts.append(Text(STOP_HINT, style="muted"))
         if self._waiting_since is not None:

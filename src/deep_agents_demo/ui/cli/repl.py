@@ -11,6 +11,7 @@ they are called, so a test that patches them here is the one that runs.
 import sys
 from contextlib import ExitStack
 from types import SimpleNamespace
+from typing import Any
 
 from deep_agents_demo.config import Settings
 from deep_agents_demo.core.approvals import Approvals
@@ -19,7 +20,13 @@ from deep_agents_demo.persistence.chats import thread_id
 from deep_agents_demo.persistence.files import user_folder
 from deep_agents_demo.startup.workspace import prepare_workspace
 from deep_agents_demo.ui.cli.errors import opening_features
-from deep_agents_demo.ui.cli.loading import Cancelled, Loader, Notices, presses_recorded, start_problem
+from deep_agents_demo.ui.cli.loading import (
+    Cancelled,
+    Loader,
+    Notices,
+    presses_recorded,
+    start_problem,
+)
 from deep_agents_demo.ui.cli.prompts import CliInteraction
 from deep_agents_demo.ui.cli.render import CliRenderer, one_line
 from deep_agents_demo.ui.cli.runners import (
@@ -119,7 +126,11 @@ class _ChatRun:
         self.rich = use_rich(prompt is None, plain, sys.stdin.isatty(), sys.stdout.isatty())
         # Startup chatter only helps in an interactive chat; --prompt prints just the answer.
         self.say = (lambda *args: print(*map(visible, args))) if prompt is None else (lambda *_args, **_kwargs: None)
-        self.loader = self.notices = self.chat = self.renderer = None
+        # Filled in by _open; the chat is ready once the agent is loaded (_begin).
+        self.loader: Loader | None = None
+        self.notices: Notices | None = None
+        self.chat: Any = None
+        self.renderer: Any = None
         self.failed = False  # a one-shot command that was refused or failed
 
     def run(self) -> None:
@@ -150,20 +161,23 @@ class _ChatRun:
         loaded = None
         if prompt is None:
             notices = self.notices = Notices()
-            self.loader = Loader(lambda stack, cancelled: _load(settings, user, thread, notices, stack, cancelled))
-            self.loader.start()
+            loader = self.loader = Loader(
+                lambda stack, cancelled: _load(settings, user, thread, notices, stack, cancelled))
+            loader.start()
         else:
             with opening_features():
                 opened = Resources.open(settings, notify=say, warn=_warn)
             resources = owned.enter_context(opened)
             loaded = (resources, build_runtime(resources, user, notify=say, chat=thread))
-        self.tables = self.box = None
-        self.interaction, self.notify = CliInteraction(), None
+        self.tables: Any = None
+        self.box: Any = None
+        self.interaction: Any = CliInteraction()
+        self.notify: Any = None
         if self.rich:
             self.renderer, self.interaction, self.tables = _rich_parts(self.verbose)
             self.notify = self.renderer.notify
         renderer = self.renderer
-        self.view = renderer if renderer is not None else CliRenderer()
+        self.view: Any = renderer if renderer is not None else CliRenderer()
         if self.rich:
             from deep_agents_demo.ui.cli.richui.input_box import InputBox
             history = settings.paths.data / "history" / f"{user_folder(user)}.txt"
@@ -180,11 +194,15 @@ class _ChatRun:
         settings, user, thread, prompt, quiet = self.settings, self.user, self.thread, self.prompt, self.quiet
         say, view, interaction, notify, tables = self.say, self.view, self.interaction, self.notify, self.tables
         from deep_agents_demo.providers.chat import usage_counter
-        from deep_agents_demo.ui.cli.pipeline_command import PipelineCommands, parse_pipeline_command
+        from deep_agents_demo.ui.cli.pipeline_command import (
+            PipelineCommands,
+            parse_pipeline_command,
+        )
         from deep_agents_demo.ui.cli.reply import Replies, ReplyStopped
         # The sink every turn, plan, room and swarm emits to: it saves each turn as a run.
         recorder = RunRecorder(view, resources.runs, usage_counter(), user=user,
-                               model=settings.chat.model, say=notify or _warn)
+                               model=settings.chat.model,  # type: ignore[arg-type]  # the app refuses to start without one
+                               say=notify or _warn)
         sink = recorder
         # Interactive replies run on a worker thread so Ctrl+C stops them (ui/cli/reply.py);
         # a one-shot --prompt keeps the direct call, and Ctrl+C exits.
@@ -262,9 +280,10 @@ class _ChatRun:
     def _wait_for_load(self, line: str, owned: ExitStack) -> bool:
         """The first line: wait for the agent before acting on it. False to quit."""
         loader = self.loader
+        assert loader is not None and self.notices is not None  # an interactive chat has both
         if line.lower() in QUIT:
             if loader.ready.is_set() and loader.error is not None:
-                self._give_up(line)
+                self._give_up(line, loader.error)
             return False  # the loader is cancelled and joined in _close
         with presses_recorded() as pressed:  # a press while waiting quits
             if loader.wait(pressed) and loader.error is None:
@@ -274,20 +293,20 @@ class _ChatRun:
             return False
         self.notices.release()  # what the load said, now that the prompt is gone
         if loader.error is not None:
-            self._give_up(line)
+            self._give_up(line, loader.error)
         self.chat = self._begin(*handed[1])
         return True
 
-    def _give_up(self, line: str) -> None:
+    def _give_up(self, line: str, error: BaseException) -> None:
         """The load failed: say so in plain lines, then raise its own exception (its
         traceback is kept)."""
         if self.renderer is not None:
             self.renderer.close()
             self.renderer = None
-        print(visible(f"Couldn't start: {start_problem(self.loader.error)}"))
+        print(visible(f"Couldn't start: {start_problem(error)}"))
         if line and line.lower() not in QUIT:
             print(visible(f"What you typed was not sent: {line}"))
-        raise self.loader.error
+        raise error
 
     def _run_line(self, line: str) -> bool:
         """Act on one line: a command or a message. False to quit."""

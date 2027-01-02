@@ -8,11 +8,20 @@ import stat
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
-from deep_agents_demo.features.pipelines.design_loop import DESIGNER, REFUSED_REPLACED, DesignRefused, design
-from deep_agents_demo.features.pipelines.definition import canonical_json, parse_definition
-from deep_agents_demo.features.pipelines.values import InputError, bind_inputs
+from deep_agents_demo.features.pipelines.definition import (
+    canonical_json,
+    parse_definition,
+)
+from deep_agents_demo.features.pipelines.design_loop import (
+    DESIGNER,
+    REFUSED_REPLACED,
+    DesignRefused,
+    design,
+)
 from deep_agents_demo.features.pipelines.service import format_diagnostic, format_ok
+from deep_agents_demo.features.pipelines.values import InputError, bind_inputs
 from deep_agents_demo.features.pipelines.view import describe
 from deep_agents_demo.models.events import NoticeEvent
 from deep_agents_demo.persistence.versioned_store import RevisionConflict
@@ -125,7 +134,7 @@ def parse_pipeline_command(arg: str) -> PipelineCommand | str:
             return PipelineCommand("check", from_path=rest[1])
         return usage
     if sub in {"show", "create", "edit", "delete"}:
-        opts = {"revision": None, "json": False, "from_path": ""}
+        opts: dict[str, Any] = {"revision": None, "json": False, "from_path": ""}
         positional, i = [], 0
         while i < len(rest):
             word = rest[i]
@@ -427,9 +436,10 @@ class PipelineCommands:
         run_id, error = result.run_id, result.error or {}
         if result.status == "refused":
             code, message = error.get("code"), error.get("message", "")
-            return [{"unknown": f"No run {run_id} in this chat.",
-                     "cancelled": f"{run_id} was cancelled; it can't be resumed.",
-                     "finished": f"{run_id} has already finished."}.get(code, message or f"{run_id}: refused")]
+            known: dict[Any, str] = {"unknown": f"No run {run_id} in this chat.",
+                                     "cancelled": f"{run_id} was cancelled; it can't be resumed.",
+                                     "finished": f"{run_id} has already finished."}
+            return [known.get(code, message or f"{run_id}: refused")]
         lines = [f"Run {run_id}: {result.status}"]
         if result.status == "stopped" and not error:
             lines.append(f"  /pipeline resume {run_id} continues it.")

@@ -20,6 +20,7 @@ import queue
 import signal
 import threading
 import time
+from typing import Any
 
 from langchain_core.callbacks import BaseCallbackHandler
 
@@ -81,7 +82,7 @@ class _Request:
         self.fn, self.args, self.kwargs = fn, args, kwargs
         self._done = threading.Event()
         self._lock = threading.Lock()
-        self._outcome = None  # ("value", v) | ("error", e) | ("stopped", None)
+        self._outcome: tuple[str, Any] | None = None  # ("value", v) | ("error", e) | ("stopped", None)
 
     def answer(self, kind, value=None) -> None:
         with self._lock:
@@ -91,6 +92,7 @@ class _Request:
 
     def result(self):
         self._done.wait()  # the main thread, or the stop, always answers
+        assert self._outcome is not None  # set before the event
         kind, value = self._outcome
         if kind == "stopped":
             raise ReplyStopped()

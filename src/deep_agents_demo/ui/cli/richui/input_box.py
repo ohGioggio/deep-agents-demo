@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from prompt_toolkit.application import Application, get_app
 from prompt_toolkit.buffer import Buffer
@@ -12,7 +12,13 @@ from prompt_toolkit.formatted_text import StyleAndTextTuples
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.layout import (
-    BufferControl, ConditionalContainer, FormattedTextControl, HSplit, Layout, VSplit, Window,
+    BufferControl,
+    ConditionalContainer,
+    FormattedTextControl,
+    HSplit,
+    Layout,
+    VSplit,
+    Window,
 )
 from prompt_toolkit.layout.processors import Processor, Transformation
 from prompt_toolkit.styles import Style
@@ -20,8 +26,19 @@ from prompt_toolkit.utils import get_cwidth
 from rich.text import Text
 
 from deep_agents_demo.ui.cli.richui.menu import (
-    LABEL_COLUMN, MIN_DETAIL, NEEDS_ARGUMENT, MenuItem, argument_items, command_items, cut, filter_items, fit_row,
-    footer, ghost_text, pad, window,
+    LABEL_COLUMN,
+    MIN_DETAIL,
+    NEEDS_ARGUMENT,
+    MenuItem,
+    argument_items,
+    command_items,
+    cut,
+    filter_items,
+    fit_row,
+    footer,
+    ghost_text,
+    pad,
+    window,
 )
 from deep_agents_demo.ui.cli.visible import masked, one_row, visible
 
@@ -74,7 +91,8 @@ class _Masked(Processor):
     def apply_transformation(self, ti):
         line = "".join(text for _style, text, *_rest in ti.fragments)
         shown = masked(line, strict=line.startswith(tuple(f"{c} " for c in FILE_COMMANDS)))  # same length
-        fragments, at = [], 0
+        fragments: list[Any] = []
+        at = 0
         for style, text, *rest in ti.fragments:
             fragments.append((style, shown[at:at + len(text)], *rest))
             at += len(text)
@@ -165,8 +183,12 @@ class InputBox:
         def accept(event):
             buffer.validate_and_handle()
 
+        def accepted(b) -> bool:
+            get_app().exit(result=b.text)
+            return False  # the box is emptied
+
         buffer = Buffer(history=self.history, multiline=False, on_text_changed=on_text_changed,
-                        accept_handler=lambda b: get_app().exit(result=b.text))
+                        accept_handler=accepted)
         is_open = Condition(lambda: menu() is not None)
         keys = KeyBindings()
 
@@ -272,7 +294,7 @@ class InputBox:
             Window(FormattedTextControl(border("╰", "╯")), height=1),
         ]), focused_element=buffer)
 
-        app = Application(layout=layout, key_bindings=keys, style=STYLE, full_screen=False,
+        app: Application[str] = Application(layout=layout, key_bindings=keys, style=STYLE, full_screen=False,
                           erase_when_done=True)
         app.ttimeoutlen = 0.1  # a lone Esc is recognised after 0.1 s (arrow keys arrive whole)
         line = app.run()   # Ctrl+C / Ctrl+D raise: nothing was sent, nothing is echoed

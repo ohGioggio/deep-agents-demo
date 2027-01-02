@@ -16,10 +16,20 @@ from deep_agents_demo.features.sandbox.providers import clear_sandbox
 from deep_agents_demo.persistence.decisions import DecisionLog
 from deep_agents_demo.persistence.outputs import OutputStore
 from deep_agents_demo.persistence.runs import RunStore
-from deep_agents_demo.startup.resources import decider_problem, document_index, make_decider, sandbox_backend
+from deep_agents_demo.startup.resources import (
+    decider_problem,
+    document_index,
+    make_decider,
+    sandbox_backend,
+)
 from deep_agents_demo.startup.runtime import chat_folders, history_runtime
 from deep_agents_demo.startup.workspace import prepare_workspace
-from deep_agents_demo.ui.cli.errors import UsageError, files_unreadable, opening_features  # noqa: F401 (UsageError is also exported here)
+from deep_agents_demo.ui.cli.errors import (  # noqa: F401 (UsageError is also exported here)
+    UsageError,
+    files_unreadable,
+    opening_features,
+)
+from deep_agents_demo.ui.cli.prompts import confirm
 from deep_agents_demo.ui.cli.render import (
     format_decisions,
     format_files,
@@ -28,9 +38,8 @@ from deep_agents_demo.ui.cli.render import (
     format_table,
     format_transcript,
 )
-from deep_agents_demo.ui.cli.prompts import confirm
-from deep_agents_demo.ui.cli.richui.theme import make_console
 from deep_agents_demo.ui.cli.richui.tables import RichTables
+from deep_agents_demo.ui.cli.richui.theme import make_console
 from deep_agents_demo.ui.cli.visible import one_row, shown_name, visible
 
 
@@ -81,19 +90,18 @@ def tidy_openshell_sandbox(settings: Settings, user: str | None, dry_run: bool =
         raise UsageError("--tidy-sandbox has nothing to tidy with SANDBOX_ISOLATION=none")
     if not user:
         raise UsageError("--tidy-sandbox needs --user: the leftovers go to that user's old-files chat")
-    tell = say
+    def tell(line):  # sandbox file names
+        say(visible(line, strict=True))
 
-    def say(line):  # sandbox file names
-        tell(visible(line, strict=True))
     with ExitStack() as stack:
-        setup = setup or sandbox_backend(settings, stack, notify=say)
+        setup = setup or sandbox_backend(settings, stack, notify=tell)
         run = setup.backend.default.maintenance_execute
         try:
             plan = make_plan(run, setup.workdir, user)
             if dry_run:
                 for line in describe(plan, dry_run=True):
-                    say(line)
-                say("Dry run: nothing was changed.")
+                    tell(line)
+                tell("Dry run: nothing was changed.")
                 return
             problems = apply_plan(run, plan)
         except Exception as error:  # an RpcError, a bad name: a clean message, no traceback
@@ -101,9 +109,9 @@ def tidy_openshell_sandbox(settings: Settings, user: str | None, dry_run: bool =
             raise UsageError(message if isinstance(error, (RuntimeError, ValueError))
                              else f"Tidying the sandbox failed: {message}") from None
     for line in describe(plan, dry_run=False):
-        say(line)
+        tell(line)
     for problem in problems:
-        say(problem)
+        tell(problem)
     if problems:
         raise UsageError(f"{len(problems)} step(s) failed (see above); run it again to retry")
 
@@ -239,8 +247,9 @@ CHECK_SENTENCE = "I was charged twice for invoice 2291 and need the duplicate re
 def check_decider(settings: Settings, client=None, sleep=None) -> None:
     """Send one yes/no question to the decision model and report; exits 1 on any problem.
     ``client`` and ``sleep`` are for tests (a mock transport and no waiting)."""
-    from deep_agents_demo.providers.decisions import DecisionError
     from langchain_core.decisions import Noul
+
+    from deep_agents_demo.providers.decisions import DecisionError
 
     def fail(message: str):
         show(message, file=sys.stderr)

@@ -1,7 +1,7 @@
 """How the CLI shows things: the engine's events, chat tables, transcripts."""
 import json
 from collections.abc import Callable
-from datetime import datetime, UTC
+from datetime import UTC, datetime
 from pathlib import Path
 
 from deep_agents_demo.core.results import format_size
@@ -15,6 +15,7 @@ from deep_agents_demo.models.events import (
     TodosEvent,
 )
 from deep_agents_demo.persistence.chats import ChatInfo, shorten
+from deep_agents_demo.persistence.runs import RunPart
 from deep_agents_demo.ui.cli.visible import one_row, shown_name, visible
 
 STOP_HINT = "(Ctrl+C to stop)"
@@ -158,13 +159,13 @@ def run_part_line(part) -> str:
             f"{part.output_tokens:,} out · {part.seconds:.1f} s · {part.status}")
 
 
-def run_part_rows(run) -> list[tuple[int, object]]:
+def run_part_rows(run) -> list[tuple[int, RunPart]]:
     """The run's parts in tree order as (depth, part). A part whose parent is missing is a root."""
     known = {part.part for part in run.parts}
     children: dict = {}
     for part in run.parts:
         children.setdefault(part.parent if part.parent in known else None, []).append(part)
-    rows: list[tuple[int, object]] = []
+    rows: list[tuple[int, RunPart]] = []
 
     def walk(parent, depth):
         for part in children.get(parent, []):
