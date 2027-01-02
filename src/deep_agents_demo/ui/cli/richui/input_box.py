@@ -131,10 +131,19 @@ class InputBox:
                 cache[key] = provider()
             return cache[key]
 
+        built: dict[str, Menu | None] = {}  # the last text's menu: a key press asks for it several times
+
         def menu() -> Menu | None:
             if state["dismissed"]:
                 return None
             text = buffer.text
+            if text not in built:
+                found = build(text)
+                built.clear()
+                built[text] = found
+            return built[text]
+
+        def build(text) -> Menu | None:
             found = None
             argument = ARGUMENT_LINE.match(text)
             if text.startswith("/") and " " not in text:

@@ -31,7 +31,7 @@ def escape(char):
     return f"\\x{code:02x}" if code < 256 else f"\\u{code:04x}" if code < 0x10000 else f"\\U{code:08x}"
 
 
-def read_with(keys, history=None, chats=(), agents=(), pause=0.0, console=None, label="parks"):
+def read_with(keys, history=None, chats=(), agents=(), pause=0.0, console=None, label="parks", cwd=None):
     """Type ``keys`` (a list of strings, with a pause between them) into an InputBox."""
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "history"
@@ -39,7 +39,7 @@ def read_with(keys, history=None, chats=(), agents=(), pause=0.0, console=None, 
             path.write_bytes("".join(f"\n# t\n+{line}\n" for line in history).encode("utf-8"))
         with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
             box = InputBox(COMMANDS, lambda: list(chats), lambda: list(agents), path, "parks",
-                           console=console)
+                           cwd=cwd, console=console)
             # Only this box's thread may write to its pipe, and only while the box is open: on
             # Linux a closed pipe's descriptor is reused by the next test's pipe, so a late
             # write would land in another test's box.

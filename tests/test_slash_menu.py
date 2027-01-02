@@ -4,10 +4,12 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from support.terminal import read_with
 
 from deep_agents_demo.ui.cli.session import COMMANDS
+from deep_agents_demo.ui.cli.richui import menu
 from deep_agents_demo.ui.cli.richui.input_box import InputBox, input_prefix_width
 from deep_agents_demo.ui.cli.richui.theme import make_console
 from deep_agents_demo.ui.cli.richui.menu import (
@@ -87,6 +89,16 @@ class MenuLogicTests(unittest.TestCase):
             _, items = argument_items("/image", "pics/b", [], [], root)
             self.assertEqual(["pics/b.JPG"], [i.value for i in items])
 
+    def test_a_file_whose_kind_cannot_be_read_hides_only_itself(self):
+        def entry(name, is_file):
+            return SimpleNamespace(name=name, is_file=is_file)
+        entries = [entry("a.txt", lambda: True), entry("b.txt", mock.Mock(side_effect=PermissionError)),
+                   entry("folder.txt", lambda: False)]
+        with mock.patch.object(menu.os, "scandir") as scandir:
+            scandir.return_value.__enter__.return_value = entries
+            _, items = argument_items("/attach", "", [], [], ".")
+        self.assertEqual(["a.txt"], [i.value for i in items])
+
     def test_argument_items_for_attach_are_files_never_chats(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -159,6 +171,20 @@ class InputBoxTests(unittest.TestCase):
 
     def test_switch_picks_the_exact_name(self):
         self.assertEqual("/switch foo", read_with(["/switch foo\r"], chats=[chat("foo2"), chat("foo")]))
+
+    def test_a_key_reads_the_folder_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("one.txt", "once.txt"):
+                (Path(tmp) / name).write_text("x")
+            reads = []
+
+            def counted(typed, *rest):
+                reads.append(typed)
+                return file_items(typed, *rest)
+            file_items = menu._file_items
+            with mock.patch.object(menu, "_file_items", counted):
+                read_with(["/attach ", "o", "n", "\x1b", "\r"], cwd=tmp, pause=0.2)
+        self.assertEqual(["", "o", "on"], reads)
 
     def test_sent_line_stays_on_screen(self):
         c = make_console(file=io.StringIO(), width=60, force_terminal=False, record=True)

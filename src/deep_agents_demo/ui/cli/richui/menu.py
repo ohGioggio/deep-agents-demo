@@ -1,6 +1,7 @@
 """What the / menu shows and how it filters: pure logic, no terminal I/O."""
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -72,13 +73,21 @@ def argument_items(command: str, typed: str, chats, agents, cwd) -> tuple[str, l
     return title, filter_items(items, typed)
 
 
+def _is_file(entry) -> bool:
+    try:
+        return entry.is_file()  # a link to a file counts
+    except OSError:
+        return False
+
+
 def _file_items(typed: str, cwd: Path, suffixes) -> list[MenuItem]:
     """Files with one of ``suffixes`` in the folder named by ``typed`` (up to its last slash), filtered by the rest."""
     cut = max(typed.rfind("/"), typed.rfind("\\")) + 1
     folder, prefix = typed[:cut], typed[cut:]
     try:
-        names = sorted(p.name for p in (cwd / folder).iterdir()
-                       if p.is_file() and p.suffix.lower() in suffixes)
+        with os.scandir(cwd / folder) as entries:  # fast: it knows what is a file without asking again
+            names = sorted(e.name for e in entries
+                           if os.path.splitext(e.name)[1].lower() in suffixes and _is_file(e))
     except OSError:
         return []
     return filter_items([MenuItem(folder + n, shown_name(n), "") for n in names], prefix and folder + prefix)
