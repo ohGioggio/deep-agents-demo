@@ -5,6 +5,7 @@ first. The last number goes up for fixes, the middle one for new features.
 
 | Version | Date | In short |
 | --- | --- | --- |
+| [v0.13.0](v0.13.0.md) | 2027-01-02 | Dictation: speak into the input box |
 | [v0.12.0](v0.12.0.md) | 2027-01-02 | Embeddings on your computer, chats that survive an image outage |
 | [v0.11.0](v0.11.0.md) | 2027-01-01 | Old Office files can be attached, a safer PDF check |
 | [v0.10.2](v0.10.2.md) | 2026-12-24 | Safety and crash fixes from a full review, a new README with guides |
