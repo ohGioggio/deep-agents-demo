@@ -9,7 +9,9 @@ rebuilds the agent. A new agent is usable at once (``task`` runs it from the new
 """
 import itertools
 import json
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from langchain.tools import ToolRuntime
 
@@ -74,8 +76,8 @@ class AgentManager(ItemManager):
         super().__init__(store, owner)
         self.known_tools = frozenset(known_tools)
         self.changed = False  # set after an approved change; the runtime rebuilds and clears it
-        self.registry = None  # the AgentRegistry in use, for list_agents (set by the runtime)
-        self.refresh = None  # () -> rebuilds the agents if a change is waiting (set by the runtime)
+        self.registry: Any = None  # the AgentRegistry in use, for list_agents (set by the runtime)
+        self.refresh: Callable | None = None  # () -> rebuilds the agents if a change is waiting (set by the runtime)
         # Tool call id -> whether that create, install, import or restore saved its change (False: refused or
         # raised), written when the call ends. A ``task`` in the same reply that waits for the agent
         # reads it (core.delegation) to stop waiting once the creating call has settled.

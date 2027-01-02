@@ -7,12 +7,15 @@ change it here. A new feature is one more line in ``features()``.
 """
 import functools
 import threading
+from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass, field
+from typing import Any
 
 from deepagents.backends import FilesystemBackend
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.sqlite import SqliteSaver
+from pydantic import SecretStr
 
 from deep_agents_demo.config import Settings
 from deep_agents_demo.core.assembly import build_agent, worker_factory
@@ -60,26 +63,26 @@ def _quiet(*_args, **_kwargs) -> None:
 @dataclass
 class Runtime:
     """Everything a chat session needs, all closed by the ExitStack it was built with."""
-    agent: object
+    agent: Any
     chats: Chats
-    preview: object = None  # describes a paused tool call for the approval prompt
-    uploads: object = None  # saves images the user attaches
-    agents: object = None   # the AgentRegistry the agent was built from
-    agent_manager: object = None  # the user's agents; set ``changed`` after an approved change
-    rebuild: object = None  # () -> (agent, AgentRegistry, make_worker), with the same settings
-    say: object = _quiet    # notes for the user outside a turn
-    make_worker: object = None  # (name, extra_middleware, backend=None) -> a standalone agent, for plan runners
-    outputs: object = None  # the OutputStore: files the agent delivered, for front ends to list
-    backend_for: object = None  # (ChatScope) -> this user's backend working for that scope, e.g. a pinned one
-    scope: object = None    # the ChatScope: the current user and chat, which the backend reads on each call
-    folders: object = None  # the ChatFolders: moves or removes a chat's folders on rename and delete
-    attachments_store: object = None  # the AttachmentStore: records of the files attached to chats
-    attachments: object = None  # the Attachments service: attaches a file to the current chat
-    pipelines: object = None  # the PipelineService: this user's pipelines
-    pipeline_runs: object = None  # the PipelineRunStore: executions of pipelines, for /pipeline runs and trace
-    pipeline_runner: object = None  # (sink) -> a PipelineRunner bound to the current chat when called
+    preview: Callable | None = None  # describes a paused tool call for the approval prompt
+    uploads: Uploads | None = None  # saves images the user attaches
+    agents: AgentRegistry | None = None   # the AgentRegistry the agent was built from
+    agent_manager: AgentManager | None = None  # the user's agents; set ``changed`` after an approved change
+    rebuild: Callable[[], tuple] | None = None  # () -> (agent, AgentRegistry, make_worker), with the same settings
+    say: Callable[[str], None] = _quiet    # notes for the user outside a turn
+    make_worker: Callable | None = None  # (name, extra_middleware, backend=None) -> a standalone agent, for plan runners
+    outputs: OutputStore | None = None  # the OutputStore: files the agent delivered, for front ends to list
+    backend_for: Callable | None = None  # (ChatScope) -> this user's backend working for that scope, e.g. a pinned one
+    scope: ChatScope | None = None    # the ChatScope: the current user and chat, which the backend reads on each call
+    folders: ChatFolders | None = None  # the ChatFolders: moves or removes a chat's folders on rename and delete
+    attachments_store: AttachmentStore | None = None  # the AttachmentStore: records of the files attached to chats
+    attachments: Attachments | None = None  # the Attachments service: attaches a file to the current chat
+    pipelines: PipelineService | None = None  # the PipelineService: this user's pipelines
+    pipeline_runs: PipelineRunStore | None = None  # the PipelineRunStore: executions of pipelines, for /pipeline runs and trace
+    pipeline_runner: Callable | None = None  # (sink) -> a PipelineRunner bound to the current chat when called
     lookup_tools: frozenset = frozenset()  # the enabled lookup tools (swarm workers may use them too)
-    lock: object = field(default_factory=threading.RLock, repr=False, compare=False)  # one rebuild at a time
+    lock: Any = field(default_factory=threading.RLock, repr=False, compare=False)  # one rebuild at a time
     rebuild_failed: bool = field(default=False, repr=False, compare=False)  # the last rebuild raised
     last_rebuild_error: str | None = field(default=None, repr=False, compare=False)  # its text, last warned
 
@@ -165,7 +168,7 @@ def attachments_service(resources: Resources, user: str, scope) -> Attachments:
     isolated = not local and settings.sandbox.provider == "openshell" and settings.sandbox.isolation == "chat"
     mode = "local" if local else "sandbox" if isolated else "shared"
     base = {"local": lambda chat: CHAT_FILES,
-            "sandbox": lambda chat: chat_folder(setup.workdir, user, chat),
+            "sandbox": lambda chat: chat_folder(setup.workdir, user, chat),  # type: ignore[arg-type]  # a sandbox has one
             "shared": lambda chat: setup.workdir}[mode]
     return Attachments(lambda chat: user_backend(setup, user, ChatScope(user, chat)), resources.attachments,
                        settings.attach, user, scope, mode, base=base,
@@ -188,7 +191,9 @@ def features(resources: Resources, user: str, skills=None, guardrails=None, agen
     settings, setup = resources.settings, resources.sandbox
     yield catalog_feature()  # example tools, always available
     yield images_feature(setup.skills_prefix)  # attached images; check rendered ones
-    files = files_feature(user_backend(setup, user, scope), resources.outputs, user, settings.file_output,
+    files = files_feature(user_backend(setup, user, scope),
+                          resources.outputs,  # type: ignore[arg-type]  # Resources.open sets it
+                          user, settings.file_output,
                           chat_of=lambda: scope.chat if scope is not None else None)
     if files is not None:
         yield files  # documents and data delivered as versioned files
@@ -234,7 +239,8 @@ def build_runtime(resources: Resources, user: str, notify=None, chat: str = "def
     my_agents = agent_manager(resources, user)
     guardrails = Guardrails()
     attachments = attachments_service(resources, user, scope)
-    pipelines = PipelineService(resources.pipelines, user,
+    pipelines = PipelineService(resources.pipelines,  # type: ignore[arg-type]  # Resources.open sets it
+                               user,
                                capabilities=capabilities(settings, decider=resources.decider is not None))
     enabled = list(features(resources, user, skills, guardrails, my_agents, scope, attachments, pipelines))
     registry = ToolRegistry(enabled)
@@ -308,12 +314,15 @@ def build_runtime(resources: Resources, user: str, notify=None, chat: str = "def
 def pipeline_runner(resources: Resources, runtime: Runtime, user: str, sink) -> PipelineRunner:
     """A runner for the chat the user is in right now: it stays in that chat even after a /switch."""
     settings = resources.settings
+    assert runtime.scope is not None  # build_runtime sets it
     pinned = runtime.scope.pinned()
     model = chat_model(settings)
 
     def context(run_id: str, node_id: str) -> OpContext:
         return OpContext(run_id, node_id, model=model, folder=folder_for(runtime.attachments, pinned),
-                         deliver=functools.partial(deliver_file, resources.outputs, user, pinned.chat),
+                         deliver=functools.partial(
+                             deliver_file, resources.outputs,  # type: ignore[arg-type]  # Resources.open sets it
+                             user, pinned.chat),
                          attachments=runtime.attachments, chat=pinned.chat, decider=resources.decider)
 
     return PipelineRunner(store=resources.pipeline_runs, catalog=CATALOG, checkpointer=resources.checkpointer,
@@ -326,7 +335,7 @@ def history_runtime(settings: Settings, user: str, stack: ExitStack) -> Runtime:
     """Enough of the agent to read and manage saved chats; its model is never called."""
     settings.paths.data.mkdir(parents=True, exist_ok=True)  # a fresh checkout has no data dir yet
     saver = stack.enter_context(SqliteSaver.from_conn_string(str(settings.paths.checkpoints)))
-    agent = build_agent(ChatOpenAI(model="unused", api_key="unused"), saver,
+    agent = build_agent(ChatOpenAI(model="unused", api_key=SecretStr("unused")), saver,
                         FilesystemBackend(root_dir=str(settings.paths.workspace), virtual_mode=True))
     outputs = OutputStore(settings.paths.data / "outputs")
     runs = RunStore(settings.paths.data / "runs.sqlite")

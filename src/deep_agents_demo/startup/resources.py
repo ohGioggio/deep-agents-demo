@@ -113,8 +113,9 @@ class Resources:
             pipeline_runs = PipelineRunStore(data / "pipeline_runs.sqlite")
             stack.callback(pipeline_runs.close)
             decider = make_decider(settings, warn)
-            if decider is None and settings.decider.enabled and warn:
-                warn(decider_problem(settings))
+            problem = decider_problem(settings)
+            if problem and settings.decider.enabled and warn:
+                warn(problem)
             if decider is not None:
                 try:
                     decision_log = DecisionLog(data / "decisions.sqlite", redact=redact)

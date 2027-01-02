@@ -67,3 +67,4 @@ def with_retries(attempt: Callable[[], T], *, retryable: Callable[[Exception], b
         notify(notice)
         # outside the except: a stop raised while waiting must not carry the failed request along
         _wait(delay, sleep, before_attempt)
+    raise AssertionError("max_retries must be 0 or more")  # the last attempt returns or raises

@@ -74,18 +74,19 @@ def _check_each_attempt(model: ChatOpenAI) -> ChatOpenAI:
     is added once to a client that several models may share."""
     client = getattr(getattr(model, "root_client", None), "_client", None)
     hooks = getattr(client, "event_hooks", None)
-    if hooks is not None and _before_attempt not in hooks.get("request", []):
+    if client is not None and hooks is not None and _before_attempt not in hooks.get("request", []):
         client.event_hooks = {**hooks, "request": [*hooks.get("request", []), _before_attempt]}
     return model
 
 
-def _client(settings: Settings, model: str, api_key, base_url, http_client=None) -> ChatOpenAI:
+def _client(settings: Settings, model: str | None, api_key, base_url, http_client=None) -> ChatOpenAI:
     # Shares the request cap with the embeddings; retries ride out transient errors, and the
     # timeout turns a hung request into one of them instead of a wait without end.
     # ``http_client`` replaces the default HTTP client (tests pass one with a fake transport).
     extra = {"http_client": http_client} if http_client is not None else {}
     return _check_each_attempt(ChatOpenAI(
-        model=model, api_key=api_key, base_url=base_url,
+        model=model,  # type: ignore[arg-type]  # the app refuses to start without one
+        api_key=api_key, base_url=base_url,
         rate_limiter=rate_limiter(settings.requests_per_minute), max_retries=6,
         timeout=settings.request_timeout,
         stream_usage=True,  # token counts on streamed answers too

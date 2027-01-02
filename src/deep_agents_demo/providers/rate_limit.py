@@ -1,7 +1,7 @@
 """One request-rate cap shared by the chat model and the embeddings."""
+from typing import Any
 
-
-_limiters = {}
+_limiters: dict[float, Any] = {}
 
 
 def rate_limiter(requests_per_minute: float):

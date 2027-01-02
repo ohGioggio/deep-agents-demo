@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 from collections.abc import Callable
 
 
@@ -37,7 +38,7 @@ class OpContext:
     node_id: str
     model: object
     folder: object  # a ChatFolder
-    deliver: Callable[..., dict]
+    deliver: Callable[..., Any]
     attachments: object
     chat: str
     # The run store's note for this node (the runner sets them): an op that does something it can't

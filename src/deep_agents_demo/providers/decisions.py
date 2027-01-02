@@ -211,7 +211,7 @@ class HttpDecisionModel(BaseDecisionModel):
                        f"({type(error).__name__}); check DECIDER_BASE_URL")
         except httpx.HTTPError as error:
             problem = f"the request to the decision provider failed ({type(error).__name__})"
-        if problem:
+        if problem or response is None:
             raise DecisionError(problem)
         try:
             data = response.json()
