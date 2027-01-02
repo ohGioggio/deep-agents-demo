@@ -56,4 +56,7 @@ class MemoryDecider:
             f"New fact: {fact}"
         )
         messages = [SystemMessage(content=DECISION_PROMPT), HumanMessage(content=user)]
-        return self.model.with_structured_output(Operation).invoke(messages)
+        answer = self.model.with_structured_output(Operation).invoke(messages)
+        if not isinstance(answer, Operation):  # e.g. None: the reply had no structured answer
+            raise ValueError("the model gave no decision")
+        return answer

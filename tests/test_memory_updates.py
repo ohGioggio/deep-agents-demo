@@ -39,6 +39,10 @@ class OperationTests(unittest.TestCase):
 
 
 class MemoryDeciderTests(unittest.TestCase):
+    def test_an_empty_answer_is_an_error_the_caller_can_handle(self):
+        with self.assertRaisesRegex(ValueError, "no decision"):
+            MemoryDecider(FakeDecisionModel(None)).decide("Likes tea", [], [])
+
     def test_the_decider_returns_the_models_operation(self):
         answer = Operation(kind="UPDATE", memory_id="1", text="Lives in Milan", reason="moved")
         model = FakeDecisionModel(answer)
