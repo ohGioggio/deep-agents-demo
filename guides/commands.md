@@ -109,6 +109,7 @@ Type these in the chat. `/` opens a menu of them in the Rich UI (see
 | `/new [name]` | Start a new chat; without a name it gets a dated one such as `chat-20261110-091500` |
 | `/switch NAME` | Continue another chat with its history |
 | `/history` | Show this chat's messages and replies |
+| `/context` | Show how full this chat's [context](chats.md#long-chats-and-context) is, and when it is summarized |
 | `/rename NAME` | Rename this chat |
 | `/delete NAME` | Delete a chat and its history, after asking |
 | `/image PATH` | Attach a PNG or JPG to your next message |

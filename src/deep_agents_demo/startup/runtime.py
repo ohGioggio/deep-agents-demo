@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 
 from deep_agents_demo.config import Settings
 from deep_agents_demo.core.assembly import build_agent, worker_factory
+from deep_agents_demo.core.context import ContextLimits, context_limits
 from deep_agents_demo.core.tools import ToolRegistry, tool_name
 from deep_agents_demo.features.agents.builtins import BUILTIN_AGENTS
 from deep_agents_demo.features.agents.manager import AgentManager
@@ -54,6 +55,7 @@ from deep_agents_demo.persistence.outputs import OutputStore
 from deep_agents_demo.persistence.pipeline_runs import PipelineRunStore
 from deep_agents_demo.persistence.runs import RunStore
 from deep_agents_demo.providers.chat import chat_model, memory_chat_model
+from deep_agents_demo.providers.context_window import context_window, with_window
 from deep_agents_demo.startup.resources import Resources
 
 
@@ -83,6 +85,7 @@ class Runtime:
     pipeline_runs: PipelineRunStore | None = None  # the PipelineRunStore: executions of pipelines, for /pipeline runs and trace
     pipeline_runner: Callable | None = None  # (sink) -> a PipelineRunner bound to the current chat when called
     lookup_tools: frozenset = frozenset()  # the enabled lookup tools (swarm workers may use them too)
+    limits: ContextLimits | None = None  # how much the chat model can read, and when a chat is summarized
     lock: Any = field(default_factory=threading.RLock, repr=False, compare=False)  # one rebuild at a time
     rebuild_failed: bool = field(default=False, repr=False, compare=False)  # the last rebuild raised
     last_rebuild_error: str | None = field(default=None, repr=False, compare=False)  # its text, last warned
@@ -274,15 +277,15 @@ def build_runtime(resources: Resources, user: str, notify=None, chat: str = "def
     def make_agent():
         agents = load_agents()
         shared = dict(skills_prefix=setup.skills_prefix, disabled_tools=settings.disabled_tools,
-                      agents=agents.agents(), model_for=lambda name: chat_model(settings, name),
+                      agents=agents.agents(), model_for=lambda name: sized_model(settings, name),
                       max_calls=settings.subagent_max_calls)
-        agent = build_agent(chat_model(settings), saver, backend, enabled,
+        agent = build_agent(sized_model(settings), saver, backend, enabled,
                             max_parallel=settings.subagent_max_parallel,
                             newest_workers=newest_workers,
                             newest_settled=my_agents.settled.get,
                             internal=tuple(INTERNAL_AGENTS.values()), **shared)
         # Plan workers and reviewers: the same agents and limits, run by the chat loop.
-        make = worker_factory(chat_model(settings), saver, backend, enabled,
+        make = worker_factory(sized_model(settings), saver, backend, enabled,
                               builtins=tuple(BUILTIN_AGENTS.values()),
                               internal=tuple(INTERNAL_AGENTS.values()), **shared)
         return agent, agents, make
@@ -307,11 +310,17 @@ def build_runtime(resources: Resources, user: str, notify=None, chat: str = "def
                       folders=chat_folders(settings, setup, user),
                       lookup_tools=frozenset(tool_name(tool) for f in enabled for tool in f.lookups)
                       - frozenset(settings.disabled_tools))
+    runtime.limits = context_limits(sized_model(settings), context_window(settings)[1])
     runtime.pipelines = pipelines
     runtime.pipeline_runs = resources.pipeline_runs
     runtime.pipeline_runner = lambda sink: pipeline_runner(resources, runtime, user, sink)
     my_agents.refresh = runtime.refresh  # list_agents shows an agent approved in this message
     return runtime
+
+
+def sized_model(settings: Settings, name: str | None = None) -> ChatOpenAI:
+    """A chat model for an agent: one that knows when its chat gets too long."""
+    return with_window(chat_model(settings, name), settings, name)
 
 
 def pipeline_runner(resources: Resources, runtime: Runtime, user: str, sink) -> PipelineRunner:

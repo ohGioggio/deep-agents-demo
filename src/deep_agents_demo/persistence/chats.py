@@ -144,8 +144,12 @@ class Chats:
     def exists(self, name: str) -> bool:
         return self.has_checkpoint(name) or name in self._store_chats()
 
+    def state(self, name: str) -> dict:
+        """The chat's saved values: its messages, and its summary when it has one."""
+        return self.agent.get_state(self._config(name)).values
+
     def messages(self, name: str):
-        return self.agent.get_state(self._config(name)).values.get("messages", [])
+        return self.state(name).get("messages", [])
 
     def info(self, name: str) -> ChatInfo:
         state = self.agent.get_state(self._config(name))

@@ -21,6 +21,7 @@ Yes/no settings take `true`/`false`, `1`/`0`, `yes`/`no` or `on`/`off`.
 | `OPENAI_API_KEY` | required | Key for the chat model |
 | `AGENT_MODEL` | required | Chat model ID. It must support tool calling |
 | `OPENAI_BASE_URL` | OpenAI | Any OpenAI-compatible endpoint, with `/v1` when it needs it. When blank, an `OPENAI_API_BASE` in the environment is used |
+| `MODEL_CONTEXT_WINDOW` | asked from the provider | Tokens the chat model can read at once (a whole number, 4096 or more). When blank and the provider doesn't say, it is unknown. See [Long chats](chats.md#long-chats-and-context) |
 | `API_REQUESTS_PER_MINUTE` | no cap | Total requests per minute, shared by chat, embeddings and the decision model. NVIDIA's free tier allows about 40 per key |
 | `API_TIMEOUT_SECONDS` | `120` | Whole seconds a chat or embedding request may take before it is retried (up to 6 times), so a hung request can't stall a chat or an eval |
 

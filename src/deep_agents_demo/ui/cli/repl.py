@@ -225,6 +225,7 @@ class _ChatRun:
         session = ChatSession(runtime.chats, thread, uploads=runtime.uploads, agents=runtime.agents,
                               outputs=runtime.outputs, tables=tables, scope=runtime.scope,
                               folders=runtime.folders, attachments=runtime.attachments,
+                              limits=runtime.limits,
                               fail=None if prompt is None else _warn,
                               note=None if prompt is None else _warn)
 

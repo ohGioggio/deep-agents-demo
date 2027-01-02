@@ -20,6 +20,7 @@ A chat is a LangGraph thread saved in `demo_checkpoints.sqlite` under your
 | `/new [name]` | Start a new chat; without a name it gets a dated one like `chat-20261110-091500` |
 | `/switch NAME` | Continue another chat with its full history |
 | `/history` | Show this chat's messages and the agent's replies |
+| `/context` | Show how full this chat's [context](#long-chats-and-context) is, and when it is summarized |
 | `/rename NAME` | Rename this chat |
 | `/delete NAME` | Delete a chat and its history, after asking |
 | `/image PATH` | Attach a PNG or JPG to your next message (or write its path in the message) |
@@ -52,6 +53,37 @@ question) and `--list-files` (see [commands](commands.md)).
 - **Memories are shared across chats.** Deleting a chat removes its conversation,
   not [what the agent remembers](memory-and-documents.md) about you; ask the agent
   to `forget` for that.
+
+
+## Long chats and context
+
+Each message sends the chat so far to the model, which can read only so much at once: its
+context window. `/context` shows how full it is. It reads the saved chat, so it costs no model call.
+
+```text
+[city-demo] You: /context
+Context of city-demo: 41,200 of 128,000 tokens (32%)
+  ########----------------
+
+  Messages                     24,900  38 messages and tool results (estimate)
+  Instructions, tools, images  16,300  2 of 3 messages with images are still sent
+
+  Window   128,000 tokens, from MODEL_CONTEXT_WINDOW
+  Summary  starts at 108,800 tokens, keeps the newest 10% of the window
+  So far   no summary yet
+```
+
+- **The total** is the provider's own count for the last answer. How it splits is an estimate.
+- **The window** is `MODEL_CONTEXT_WINDOW` when you set it. When it is blank, the app asks your
+  provider's list of models, which works with any OpenAI-compatible endpoint that says it
+  (OpenRouter does; NVIDIA says it for a few models, OpenAI doesn't).
+- **The summary.** At 85% of the window, the older part of the chat is replaced by a summary for
+  the model, and the agent keeps the full text in a file it can look at. With an unknown
+  window this happens at 170,000 tokens, which is too late for a smaller model: set `MODEL_CONTEXT_WINDOW` then.
+  `/history` always shows every message.
+- **A large window** means later summaries, and longer, slower and dearer requests. Set a smaller
+  number to have the chat summarized sooner.
+- An agent with a `model:` of its own uses the size its provider says for that model.
 
 ## Run history
 

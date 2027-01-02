@@ -98,6 +98,7 @@ class ChatSettings:
     api_key: str | None = field(repr=False)
     model: str | None
     base_url: str | None
+    context_window: int | None = None  # tokens the model can read at once; None: ask the provider
 
     def problem(self) -> str | None:
         """Why a chat model can't be used, or None if it can."""
@@ -268,7 +269,9 @@ class Settings:
 
         # OPENAI_API_BASE too, in the chat client's own order: every key rule compares with where chat goes.
         chat = ChatSettings(api_key=get("OPENAI_API_KEY"), model=get("AGENT_MODEL"),
-                            base_url=get("OPENAI_BASE_URL") or get("OPENAI_API_BASE"))
+                            base_url=get("OPENAI_BASE_URL") or get("OPENAI_API_BASE"),
+                            context_window=(at_least("MODEL_CONTEXT_WINDOW", 0, least=4096)
+                                            if get("MODEL_CONTEXT_WINDOW") else None))
         recall_mode = choice("MEMORY_RECALL", "auto", RECALL_MODES)
         room_format = choice("ROOM_FORMAT", "moderated", ROOM_FORMATS)
         file_output = choice("FILE_OUTPUT", "auto", FILE_OUTPUT_MODES)

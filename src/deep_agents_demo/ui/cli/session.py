@@ -44,7 +44,7 @@ class ChatSession:
 
     def __init__(self, chats: Chats, current: str, ask=None, say=None, uploads=None, agents=None,
                  room=None, outputs=None, tables=None, scope=None, folders=None, attachments=None,
-                 fail=None, note=None):
+                 fail=None, note=None, limits=None):
         self.chats, self.current = chats, current
         self.scope = scope  # the ChatScope the agent's backend reads: kept in step with ``current``
         self.folders = folders  # the ChatFolders: moves or removes a chat's folders
@@ -60,6 +60,7 @@ class ChatSession:
         self.uploads, self.agents = uploads, agents
         self.attachments = attachments  # the Attachments service: stores files in the chat
         self.outputs = outputs  # the OutputStore, for /files
+        self.limits = limits  # the ContextLimits, for /context
         self.tables = tables  # RichTables: /threads, /files, /agents as tables when given
         self.pipeline: Callable | None = None  # (arg) -> runs a /pipeline command (set in run_chat)
         self.room = room  # (participants, question, format) -> runs a room and tells the agent
@@ -360,6 +361,18 @@ class ChatSession:
             self.say(format_transcript(self.chats.transcript(self.current)))
         else:
             self.say("(empty chat)")
+
+    @command("context", usage="/context", summary="show how full this chat's context is, and when it is summarized")
+    def context(self, arg):
+        from deep_agents_demo.core.context import context_use
+        from deep_agents_demo.features.images.uploads import KEEP_IMAGES
+        from deep_agents_demo.ui.cli.context_view import format_context
+        if self.limits is None:
+            self.fail("No context information here.")
+            return
+        state = self.chats.state(self.current)
+        use = context_use(state, KEEP_IMAGES) if state.get("messages") else None
+        self.say(format_context(self.current, use, self.limits, blocks=self.tables is not None))
 
     @command("rename", usage="/rename NAME", summary="rename this chat")
     def rename(self, arg):

@@ -388,6 +388,7 @@ The settings most people need. Everything has a default except the first two.
 | `OPENAI_API_KEY` | required | API key for the chat model |
 | `AGENT_MODEL` | required | Chat model ID |
 | `OPENAI_BASE_URL` | OpenAI | Any OpenAI-compatible endpoint |
+| `MODEL_CONTEXT_WINDOW` | asked from the provider | Tokens the chat model can read at once; long chats are summarized before that |
 | `EMBEDDING_API_KEY` | the chat key, same scheme, host and port only | Key for embeddings |
 | `EMBEDDING_PROVIDER` | `auto` | `local` runs the embedding model on your computer |
 | `EMBEDDING_MODEL` | `text-embedding-3-small` | Set with `EMBEDDING_BASE_URL` and `EMBEDDING_DIMENSIONS` |
