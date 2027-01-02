@@ -7,6 +7,7 @@ reports an exceeded limit the same way instead of with 429. So a failing batch
 is split in half until it goes through, and only a single text that still fails
 is retried with backoff (up to a minute, enough to outlast a rate-limit window).
 """
+import json
 import time
 from urllib.parse import urlparse
 
@@ -21,6 +22,25 @@ from deep_agents_demo.providers.retry import with_retries
 RETRYABLE = (openai.RateLimitError, openai.InternalServerError,
              openai.APIConnectionError, openai.APITimeoutError)
 MAX_WAIT = 120  # seconds: the longest single wait, Retry-After included
+
+
+def error_text(error: Exception) -> str:
+    """The error's text with the server's reason: the OpenAI client only puts it there when the
+    reply has OpenAI's own shape. It is the server's text: redact it before showing it."""
+    text = str(error)
+    if not isinstance(error, openai.APIStatusError):
+        return text
+    reason = error.body
+    if isinstance(reason, dict):
+        reason = next((reason[k] for k in ("error", "detail", "message") if isinstance(reason.get(k), str)), reason)
+    if not reason:
+        return f"{text}, with no reason given"
+    if not isinstance(reason, str):
+        if " - " in text:  # the client already found the message
+            return text
+        reason = json.dumps(reason, ensure_ascii=False)
+    reason = " ".join(reason.split())
+    return text if reason in text else f"{text} - {reason}"
 
 
 class CompatibleEmbeddings(Embeddings):

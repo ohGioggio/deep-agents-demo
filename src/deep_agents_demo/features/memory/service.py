@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from deep_agents_demo.config import DEFAULT_CHAT_URL, SettingsError
 from deep_agents_demo.core.secrets import find_secrets, redact
 from deep_agents_demo.features.memory.updates import UPDATE_CANDIDATES, MemoryDecider
-from deep_agents_demo.providers.embeddings import Mem0EmbeddingAdapter
+from deep_agents_demo.providers.embeddings import Mem0EmbeddingAdapter, error_text
 
 
 class _OptionalExtrasFilter(logging.Filter):
@@ -127,7 +127,7 @@ class MemoryService:
 
     def why(self, error: Exception) -> str:
         """An error's text, fit to show: redacted and short."""
-        return self.policy.redact(str(error))[:300]
+        return self.policy.redact(error_text(error))[:300]
 
     def _shown(self, item) -> dict:
         """A memory as shown to the model: id, redacted text, and score if present."""
