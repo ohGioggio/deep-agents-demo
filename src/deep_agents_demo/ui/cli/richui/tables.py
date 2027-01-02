@@ -121,6 +121,11 @@ class RichTables:
     def agents(self, rows) -> None:
         self.console.print(agents_table(rows))
 
+    def context(self, chat: str, use, limits) -> None:
+        from deep_agents_demo.ui.cli.richui.context_panel import context_panel
+        self.console.print(context_panel(chat, use, limits, self.console.width,
+                                         utf8=self.console.encoding.lower().startswith("utf")))
+
     def runs(self, runs, totals: dict) -> None:
         if not runs:
             self.console.print("No runs yet. A run is saved for each chat turn.")

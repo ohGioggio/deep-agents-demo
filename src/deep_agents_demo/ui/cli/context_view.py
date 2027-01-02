@@ -1,16 +1,16 @@
-"""What /context prints."""
+"""What /context prints without the Rich UI (that one is richui/context_panel.py)."""
 from deep_agents_demo.core.context import ContextLimits, ContextUse
 
 WIDTH = 24
 
 
-def _bar(tokens: int, window: int, blocks: bool) -> str:
+def _bar(tokens: int, window: int) -> str:
     full = min(WIDTH, round(WIDTH * tokens / window))
-    return ("█" if blocks else "#") * full + ("░" if blocks else "-") * (WIDTH - full)
+    return "#" * full + "-" * (WIDTH - full)
 
 
-def format_context(chat: str, use: ContextUse | None, limits: ContextLimits, blocks: bool = False) -> str:
-    """``use`` is None for a chat with no messages. ``blocks``: the terminal can show block characters."""
+def format_context(chat: str, use: ContextUse | None, limits: ContextLimits) -> str:
+    """``use`` is None for a chat with no messages."""
     window = limits.window
     lines = []
     if use is None:
@@ -20,7 +20,7 @@ def format_context(chat: str, use: ContextUse | None, limits: ContextLimits, blo
         lines.append(f"Context of {chat}: {about}{use.tokens:,} "
                      + (f"of {window:,} tokens ({use.tokens / window:.0%})" if window else "tokens"))
         if window:
-            lines.append("  " + _bar(use.tokens, window, blocks))
+            lines.append("  " + _bar(use.tokens, window))
         sent = f"{use.images_sent} of {use.images} messages with images are still sent" if use.images else ""
         rows = [("Messages", f"{use.text:,}", f"{use.messages} messages and tool results (estimate)")]
         if use.counted:

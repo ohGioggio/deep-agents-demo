@@ -1,4 +1,5 @@
 """/context and MODEL_CONTEXT_WINDOW: how full a chat is, and when it is summarized."""
+import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,15 +8,18 @@ from unittest import mock
 from deepagents.backends import FilesystemBackend
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
+from rich.cells import cell_len
+from rich.console import Console
 from support.models import ToolFreeModel
 
 from deep_agents_demo.config import ChatSettings, Settings, SettingsError
 from deep_agents_demo.core.assembly import build_agent
-from deep_agents_demo.core.context import ContextLimits, context_limits, context_use
+from deep_agents_demo.core.context import ContextLimits, ContextUse, context_limits, context_use
 from deep_agents_demo.core.turns import turn_input
 from deep_agents_demo.providers import context_window as windows
 from deep_agents_demo.startup.runtime import sized_model
 from deep_agents_demo.ui.cli.context_view import format_context
+from deep_agents_demo.ui.cli.richui.tables import RichTables
 from deep_agents_demo.ui.cli.session import ChatSession
 
 
@@ -149,22 +153,66 @@ class ViewTests(unittest.TestCase):
     LIMITS = ContextLimits(128000, "MODEL_CONTEXT_WINDOW", 108800, "the newest 10% of the window")
 
     def test_the_text_of_the_guide(self):
-        from deep_agents_demo.core.context import ContextUse
         shown = format_context("city-demo", ContextUse(41200, True, 24900, 38, 3, 2), self.LIMITS)
         guide = (Path(__file__).parents[1] / "guides/chats.md").read_text(encoding="utf-8")
         self.assertIn(shown, guide)
 
     def test_an_unknown_window(self):
-        from deep_agents_demo.core.context import ContextUse
         shown = format_context("a", ContextUse(500, False, 500, 2), ContextLimits(None, "", 170000, "the newest 6 messages"))
         self.assertIn("about 500 tokens\n", shown)
         self.assertIn("Set MODEL_CONTEXT_WINDOW in .env", shown)
         self.assertNotIn("%", shown)
 
     def test_more_than_the_window(self):
-        from deep_agents_demo.core.context import ContextUse
-        shown = format_context("a", ContextUse(200000, True, 100, 2), self.LIMITS, blocks=True)
-        self.assertIn("(156%)\n  " + "█" * 24 + "\n", shown)
+        shown = format_context("a", ContextUse(200000, True, 100, 2), self.LIMITS)
+        self.assertIn("(156%)\n  " + "#" * 24 + "\n", shown)
+
+
+class PanelTests(unittest.TestCase):
+    """The Rich UI's view: bar, legend and limits."""
+    KNOWN = ContextLimits(100000, "MODEL_CONTEXT_WINDOW", 85000, "the newest 10% of the window")
+    UNKNOWN = ContextLimits(None, "", 170000, "the newest 6 messages")
+
+    def shown(self, use, limits=KNOWN, width=100, encoding="utf-8", chat="parks"):
+        console = Console(file=io.TextIOWrapper(io.BytesIO(), encoding=encoding), width=width, record=True,
+                          color_system=None)
+        RichTables(console).context(chat, use, limits)
+        return console.export_text()
+
+    def bar(self, text, marks="█▓░▒"):
+        inside = (line.strip("│| ") for line in text.splitlines())
+        line = next(line for line in inside if len(line) >= 12 and not set(line) - set(marks))
+        return [line.count(mark) for mark in marks]
+
+    def test_the_bar_shows_each_part_at_its_size(self):
+        text = self.shown(ContextUse(50000, True, 25000, 38, 3, 2))
+        self.assertEqual([16, 16, 22, 10], self.bar(text))
+        for part in ("50,000 tokens", "50% of 100,000", "38, with tool results", "2 of 3 images sent", "35,000", "15,000"):
+            self.assertIn(part, text)
+
+    def test_every_case_fits_every_width(self):
+        uses = (None, ContextUse(10, True, 5, 1), ContextUse(500, False, 500, 2), ContextUse(300000, True, 200000, 9),
+                ContextUse(84000, True, 84000, 400, 5, 3, 120, "/conversation_history/session_" + "a" * 32 + ".md"))
+        for use in uses:
+            for limits in (self.KNOWN, self.UNKNOWN):
+                for width in (30, 60, 200):
+                    with self.subTest(use=use, window=limits.window, width=width):
+                        text = self.shown(use, limits, width)
+                        self.assertTrue(all(cell_len(line) <= width for line in text.splitlines()), text)
+                        self.assertEqual(max(12, min(64, width - 6)), sum(self.bar(text)), text)
+
+    def test_an_unknown_window_and_an_empty_chat(self):
+        text = self.shown(None, self.UNKNOWN)
+        self.assertIn("unknown: set MODEL_CONTEXT_WINDOW in .env", text)
+        self.assertIn("no messages yet", text)
+        self.assertNotIn("Kept free", text)
+
+    def test_a_terminal_without_block_characters(self):
+        text = self.shown(ContextUse(50000, True, 25000, 38), encoding="cp1252")
+        self.assertEqual([16, 16, 22, 10], self.bar(text, "#=-."))
+
+    def test_names_are_text_not_markup(self):
+        self.assertIn("[bold]x", self.shown(None, chat="[bold]x"))
 
 
 if __name__ == "__main__":

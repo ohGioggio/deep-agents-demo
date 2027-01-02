@@ -73,6 +73,8 @@ Context of city-demo: 41,200 of 128,000 tokens (32%)
   So far   no summary yet
 ```
 
+- **In the Rich UI** the same numbers are a coloured bar: purple for messages, blue for
+  instructions, tools and images, grey for what is free, and yellow for the part kept free.
 - **The total** is the provider's own count for the last answer. How it splits is an estimate.
 - **The window** is `MODEL_CONTEXT_WINDOW` when you set it. When it is blank, the app asks your
   provider's list of models, which works with any OpenAI-compatible endpoint that says it

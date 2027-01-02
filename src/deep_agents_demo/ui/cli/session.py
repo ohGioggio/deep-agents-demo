@@ -372,7 +372,10 @@ class ChatSession:
             return
         state = self.chats.state(self.current)
         use = context_use(state, KEEP_IMAGES) if state.get("messages") else None
-        self.say(format_context(self.current, use, self.limits, blocks=self.tables is not None))
+        if self.tables is not None:
+            self.tables.context(self.current, use, self.limits)
+        else:
+            self.say(format_context(self.current, use, self.limits))
 
     @command("rename", usage="/rename NAME", summary="rename this chat")
     def rename(self, arg):
