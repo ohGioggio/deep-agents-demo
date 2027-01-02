@@ -7,7 +7,7 @@ from prompt_toolkit.data_structures import Size
 from prompt_toolkit.output.vt100 import Vt100_Output
 
 from deep_agents_demo.features.voice import dictation as module
-from deep_agents_demo.ui.cli.richui.voice_keys import heard_rows, status
+from deep_agents_demo.ui.cli.richui.voice_keys import above, heard_rows, status
 from tests.support.fake_voice import Microphone, Recognizer, VoiceError, dictation
 from tests.support.terminal import read_with
 
@@ -43,6 +43,12 @@ class BoxTests(unittest.TestCase):
 
     def test_enter_waits_for_the_recording_to_end(self):
         self.assertEqual("ciao a tutti ok", self.typed(F2, self.heard, ENTER, F2, self.idle, " ok", ENTER))
+
+    def test_no_other_key_sends_half_a_message(self):
+        for key in ("\x1b\r", "\x0f", "\n"):  # Alt+Enter, Ctrl+O, Ctrl+J
+            with self.subTest(key=key):
+                line = self.typed("half", F2, self.heard, key, lambda: True, " more", ESC, self.idle, "", ENTER)
+                self.assertEqual("half more", line)
 
     def test_esc_drops_it_even_with_a_menu_open(self):
         self.assertEqual("/hel", self.typed("/hel", F2, self.heard, ESC, self.idle, ESC, ENTER))
@@ -82,6 +88,10 @@ class FrameTests(unittest.TestCase):
         self.assertEqual("", status(made, 59))
         made.state, made.seconds = "recording", 67.0
         self.assertEqual("● 1:07 · IT · F2 stop · Esc cancel", status(made, 40))
+        made.state, made.message = "ready", "the voice files are missing: run this command"
+        self.assertEqual(("the voice files are missing: run this command", []), (status(made, 51), above(made, 51)))
+        self.assertEqual("", status(made, 50))
+        self.assertEqual(made.message, " ".join(above(made, 30)))
         made.state, made.message, made.installed = "ready", "voice is not installed", False
         self.assertEqual("voice is not installed", status(made, 40))
         made.message = ""

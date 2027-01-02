@@ -142,6 +142,26 @@ class EngineTests(unittest.TestCase):
             with self.subTest(text=text), self.assertRaisesRegex(VoiceError, text):
                 Engine(code, b"vad", pack, Program)
 
+    def test_a_dropped_recording_gives_the_engine_back_soon(self):
+        asked = []
+
+        def wanted():
+            asked.append(self.engine.idle())
+            return len(asked) < 3
+        self.assertEqual("", self.engine.transcribe(sound(SECOND * 30), "it", wanted))
+        self.assertLess(self.program.pushed, SECOND * 10 // 4 + 1)
+        self.assertEqual([9], self.program.freed)
+        self.assertEqual({}, self.program.held)
+
+    def test_idle_says_whether_another_thread_is_in_it(self):
+        self.assertTrue(self.engine.idle())
+        seen = []
+        with self.engine._lock:
+            thread = threading.Thread(target=lambda: seen.append(self.engine.idle()))
+            thread.start()
+            thread.join()
+        self.assertEqual([False], seen)
+
     def test_two_threads_wait_for_each_other(self):
         threads = [threading.Thread(target=self.engine.transcribe, args=(sound(SECOND * 5), "it")) for _ in range(4)]
         for thread in threads:

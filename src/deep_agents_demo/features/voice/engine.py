@@ -112,22 +112,32 @@ class Engine:
         return json.loads(self._program.read(at)) if at else []
 
     # ---- recognizing ----
-    def transcribe(self, samples: bytes, language: str) -> str:
-        """The text of a whole recording."""
+    def idle(self) -> bool:
+        """Whether a call would start at once, not wait for another thread's."""
+        free = self._lock.acquire(blocking=False)
+        if free:
+            self._lock.release()
+        return free
+
+    def transcribe(self, samples: bytes, language: str, wanted: Callable[[], bool] = lambda: True) -> str:
+        """The text of a whole recording; it stops early once ``wanted`` says no."""
         words: list[dict] = []
         with self._lock:
             file = self._create("file_new", self._model, language.encode() + b"\0", 0)
 
             def drain() -> None:
-                while at := self._call("file_next", file):
+                while wanted() and (at := self._call("file_next", file)):
                     words.extend(self._json(at))
             try:
                 for start in range(0, len(samples), 5 * SECOND):
+                    if not wanted():
+                        break
                     piece = samples[start:start + 5 * SECOND]
                     self._call("file_push", file, piece, len(piece) // 4)
                     drain()
-                self._call("file_finish", file)
-                drain()
+                if wanted():
+                    self._call("file_finish", file)
+                    drain()
             finally:
                 self._call("file_free", file)
         return _joined(words)

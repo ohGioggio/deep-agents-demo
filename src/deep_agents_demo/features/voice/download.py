@@ -36,11 +36,13 @@ FILES = (  # the program, the voice detector, the English-Spanish-Italian-Portug
 )
 
 
-def missing(folder: Path, files=FILES) -> list[VoiceFile]:
-    """The files that aren't there, or not whole. Their content is checked when they are read."""
+def missing(folder: Path, files=FILES, check: bool = False) -> list[VoiceFile]:
+    """The files that aren't there, or not whole: by their size, or with ``check`` by their content."""
     def there(file: VoiceFile) -> bool:
         try:
-            return (folder / file.name).stat().st_size == file.size
+            path = folder / file.name
+            return path.stat().st_size == file.size and (
+                not check or hashlib.sha256(path.read_bytes()).hexdigest() == file.sha256)
         except OSError:
             return False
     return [file for file in files if not there(file)]
@@ -82,7 +84,7 @@ def fetch(folder: Path, client: Any = None, files=FILES, said: Callable[[str], N
     """Download what is missing. A file gets its name only once it is whole and checked."""
     import httpx  # here: it is slow to import
 
-    wanted = missing(folder, files)
+    wanted = missing(folder, files, check=True)
     hooks = {"request": [_https_only]}
     with client or httpx.Client(follow_redirects=True, timeout=30) as http:
         http.event_hooks = hooks

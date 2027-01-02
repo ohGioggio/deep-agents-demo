@@ -98,7 +98,7 @@ def setup_voice(settings: Settings, yes: bool = False, ask=input, client=None) -
     from deep_agents_demo.features.voice.dictation import INSTALL, installed
     from deep_agents_demo.features.voice.download import fetch, missing
     folder = settings.paths.data / "models" / "tinyasr"
-    wanted = missing(folder)
+    wanted = missing(folder, check=True)  # a damaged file is fetched again
     if wanted:
         for file in wanted:
             show(f"  {format_size(file.size):>8}  {file.name}  from {urlsplit(file.url).hostname}")

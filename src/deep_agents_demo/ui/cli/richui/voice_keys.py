@@ -1,6 +1,8 @@
 """Dictation in the input box: its keys, the grey text while speaking and the line in the frame."""
 from __future__ import annotations
 
+import time
+
 from prompt_toolkit.application import Application
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.filters import Condition
@@ -9,7 +11,9 @@ from prompt_toolkit.utils import get_cwidth
 
 from deep_agents_demo.features.voice.dictation import READY, RECORDING, STARTING, Dictation
 
+FRAME = 6         # cells of the lower edge around its text
 HEARD_ROWS = 3    # of grey text, the newest words
+ALT = 0.1         # seconds: Alt+Enter arrives as Esc and Enter together
 HINT_COLUMNS = 60  # a narrower terminal doesn't show the keys at rest
 
 
@@ -17,6 +21,8 @@ def voice_keys(dictation: Dictation, buffer: Buffer) -> KeyBindings:
     """F2 speaks and stops, F3 changes the language; Esc drops a recording, and Enter waits for its end."""
     keys = KeyBindings()
     busy = Condition(lambda: dictation.busy)
+    dropped = [float("-inf")]  # when Esc last dropped a recording
+    unsent = Condition(lambda: dictation.busy or time.monotonic() - dropped[0] < ALT)
 
     @keys.add("f2")
     def _(event):
@@ -33,8 +39,10 @@ def voice_keys(dictation: Dictation, buffer: Buffer) -> KeyBindings:
     @keys.add("escape", filter=busy, eager=True)
     def _(event):
         dictation.cancel()
+        dropped[0] = time.monotonic()
 
-    @keys.add("enter", filter=busy)
+    @keys.add("enter", filter=unsent)
+    @keys.add("c-o", filter=unsent)  # the line editor's "send and get the next one"
     def _(event):
         pass  # half a message is never sent
 
@@ -75,7 +83,7 @@ def status(dictation: Dictation | None, columns: int) -> str:
     language = dictation.language.upper()
     if dictation.state == READY:
         if dictation.message:
-            return dictation.message
+            return "" if _long_message(dictation, columns) else dictation.message
         return f"F2 speak · {language} · F3 language" if dictation.installed and columns >= HINT_COLUMNS else ""
     if dictation.state == STARTING:
         return "starting… · Esc cancel"
@@ -83,6 +91,17 @@ def status(dictation: Dictation | None, columns: int) -> str:
         minutes, seconds = divmod(int(dictation.seconds), 60)
         return f"● {minutes}:{seconds:02} · {language} · F2 stop · Esc cancel"
     return "writing… · Esc cancel"
+
+
+def above(dictation: Dictation | None, columns: int) -> list[str]:
+    """The grey rows above the line: what is heard so far, or a message too long for the frame."""
+    if dictation is None:
+        return []
+    return heard_rows(dictation.heard if dictation.busy else _long_message(dictation, columns), columns - 4)
+
+
+def _long_message(dictation: Dictation, columns: int) -> str:
+    return dictation.message if get_cwidth(dictation.message) > columns - FRAME else ""
 
 
 def heard_rows(text: str, width: int) -> list[str]:

@@ -36,7 +36,7 @@ from deep_agents_demo.ui.cli.richui.menu import (
     pad,
     window,
 )
-from deep_agents_demo.ui.cli.richui.voice_keys import heard_rows, status, voice_keys, watch
+from deep_agents_demo.ui.cli.richui.voice_keys import FRAME, above, status, voice_keys, watch
 from deep_agents_demo.ui.cli.visible import masked, one_row, visible
 
 if TYPE_CHECKING:
@@ -207,9 +207,7 @@ class InputBox:
         return keys if self.dictation is None else merge_key_bindings([keys, voice_keys(self.dictation, buffer)])
 
     def _heard(self) -> list[str]:
-        """The grey rows: what is heard so far, not in the box yet."""
-        spoken = self.dictation
-        return heard_rows(spoken.heard, _columns() - 4) if spoken is not None and spoken.busy else []
+        return above(self.dictation, _columns())
 
     def _heard_lines(self) -> StyleAndTextTuples:
         lines: StyleAndTextTuples = []
@@ -221,7 +219,7 @@ class InputBox:
     def _bottom(self) -> StyleAndTextTuples:
         """The lower edge, with what dictation says in it."""
         columns = _columns()
-        said = cut(one_row(status(self.dictation, columns)), max(0, columns - 6))
+        said = cut(one_row(status(self.dictation, columns)), max(0, columns - FRAME))
         edge = f"╰─ {said} " if said else "╰"
         return [("class:box", edge + "─" * max(0, columns - get_cwidth(edge) - 1) + "╯")]
 

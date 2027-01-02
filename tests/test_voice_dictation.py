@@ -70,6 +70,29 @@ class DictationTests(unittest.TestCase):
         self.assertEqual([], self.texts)
         self.assertEqual("ready", made.state)
 
+    def test_a_busy_engine_never_holds_the_microphone(self):
+        made, microphone, recognizer = dictation()
+        recognizer.idle = lambda: False  # an earlier recording is still ending
+        self.record(made, lambda: microphone.total > 1)
+        self.assertEqual([], recognizer.languages)
+        made.cancel(wait=1)
+        self.assertEqual(0, microphone.open)
+        microphone.pieces = [0.5]
+        self.record(made)
+        self.finish(made)
+        self.assertEqual([("ciao a tutti", True)], self.texts)
+
+    def test_f2_and_esc_stop_listening_at_once(self):
+        for stop in ("press", "cancel"):
+            made, microphone, recognizer = dictation()
+            gate = module.threading.Event()
+            recognizer.push = lambda samples, gate=gate: gate.wait(5) and "a"
+            self.record(made, lambda recognizer=recognizer: recognizer.languages)
+            made.press(self.deliver) if stop == "press" else made.cancel()
+            self.assertEqual(1, microphone.muted)  # also while the engine is at work
+            gate.set()
+            until(lambda microphone=microphone: not microphone.open)
+
     def test_the_limit_ends_a_recording_and_keeps_its_text(self):
         made, microphone, _ = dictation(Microphone(pieces=(60, 61)))
         made.press(self.deliver)
@@ -114,6 +137,13 @@ class DictationTests(unittest.TestCase):
         until(lambda: not made.busy)
         self.assertEqual(1, len(self.texts))
         self.assertEqual(1, recognizer.whole_calls)
+
+    def test_f2_before_a_word_was_said(self):
+        made, _, _ = dictation(Microphone(pieces=(), then=0), Recognizer(words=""))
+        made.press(self.deliver)
+        made.press(self.deliver)
+        until(lambda: not made.busy)
+        self.assertIn("nothing heard", made.message)
 
     def test_problems_are_one_line_and_the_next_press_works(self):
         cases = ((Microphone(error=VoiceError("no microphone found")), None, "no microphone found"),
@@ -188,6 +218,8 @@ class RecorderTests(unittest.TestCase):
         buffer = bytearray(b"\1" * 32000)
         values["callback"](buffer, 8000, None, None)
         buffer[:] = bytes(32000)  # PortAudio uses it again
+        recorder.mute()
+        values["callback"](buffer, 8000, None, None)
         self.assertEqual(0.5, recorder.seconds)
         self.assertEqual((b"\1" * 32000, b""), (recorder.take(), recorder.take()))
         recorder.stop()

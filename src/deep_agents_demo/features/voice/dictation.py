@@ -40,8 +40,8 @@ def clean(text: str) -> str:
 class _Take:
     """One press of F2 and what became of it."""
 
-    def __init__(self, language: str, deliver: Callable[[str, Callable[[], bool]], None]):
-        self.language, self.deliver = language, deliver
+    def __init__(self, language: str, deliver: Callable[[str, Callable[[], bool]], None], recorder: Any):
+        self.language, self.deliver, self.recorder = language, deliver, recorder
         self.stop, self.cancelled = threading.Event(), threading.Event()
         self.thread: threading.Thread | None = None
 
@@ -77,12 +77,13 @@ class Dictation:
             if self._take is not None:
                 if self.state != WRITING:
                     self.state = WRITING
+                    self._take.recorder.mute()  # what is said after F2 is not written
                     self._take.stop.set()
                 return
             self.message = self._problem()
             if self.message:
                 return
-            take = self._take = _Take(self.language, deliver)
+            take = self._take = _Take(self.language, deliver, self._recorder())
             self.state, self.heard, self.seconds = STARTING, "", 0.0
         take.thread = threading.Thread(target=self._run, args=(take,), name="dictation", daemon=True)
         take.thread.start()
@@ -106,6 +107,7 @@ class Dictation:
             take, self._take = self._take, None
             self.state, self.heard, self.message = READY, "", ""
         if take is not None:
+            take.recorder.mute()
             take.cancelled.set()
             take.stop.set()
             if take.thread is not None and wait:
@@ -144,7 +146,7 @@ class Dictation:
             self.changed()
 
     def _run(self, take: _Take) -> None:
-        recorder = self._recorder()
+        recorder = take.recorder
         live = None
         try:
             try:
@@ -163,12 +165,12 @@ class Dictation:
             if live is not None:
                 text = live.finish()
             elif sound:
-                text = self._ready_engine().transcribe(sound, take.language)
+                text = self._ready_engine().transcribe(sound, take.language, lambda: not take.cancelled.is_set())
             text = clean(text)
             if text and not take.cancelled.is_set():
                 take.deliver(text, lambda: not take.cancelled.is_set())
             if not text and not note:
-                note = (f"nothing heard (listening for {take.language.upper()})" if any(sound) else
+                note = (f"nothing heard (listening for {take.language.upper()})" if any(sound) or not sound else
                         "the microphone gives only silence: is the terminal allowed to use it?")
             self._end(take, note)
         except VoiceError as error:
@@ -220,7 +222,8 @@ class Dictation:
                 # The whole recording takes about a tenth of its length, live text about half of what waits.
                 if stopping and (live is None or waiting > CATCH_UP + len(sound) / SECOND / 10):
                     keeps_up = False
-                if engine and keeps_up:
+                # A dropped recording may still be ending in the engine: this one goes on listening meanwhile.
+                if engine and keeps_up and (live is not None or engine[0].idle()):
                     if live is None:
                         live = engine[0].live(take.language)
                     started = time.monotonic()

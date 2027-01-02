@@ -14,17 +14,22 @@ class Microphone:
 
     def __init__(self, pieces=(0.5, 0.5), then=0.01, error=None, sample=LOUD):
         self.pieces, self.then, self.error, self.sample = list(pieces), then, error, sample
-        self.open = self.opened = self.total = 0
+        self.open = self.opened = self.total = self.muted = 0
 
     def start(self):
         if self.error:
             raise self.error
         self.open = self.opened = 1
+        self.muted = 0
 
     def take(self):
-        seconds = (self.pieces.pop(0) if self.pieces else self.then) if self.open else 0
+        # ``pieces`` were heard before any mute; only ``then`` is still being said
+        seconds = 0 if not self.open else self.pieces.pop(0) if self.pieces else 0 if self.muted else self.then
         self.total += seconds
         return self.sample * int(seconds * SECOND / 4)
+
+    def mute(self):
+        self.muted = 1
 
     def stop(self):
         self.open = 0
@@ -36,6 +41,9 @@ class Recognizer:
     def __init__(self, words="ciao a tutti", whole=None, delay=0.0, error=None):
         self.words, self.whole_text, self.delay, self.error = words.split(), whole or words, delay, error
         self.live_open, self.languages, self.whole_calls = 0, [], 0
+
+    def idle(self):
+        return True
 
     def live(self, language):
         self.languages.append(language)
@@ -56,7 +64,7 @@ class Recognizer:
     def close(self):
         self.live_open -= 1
 
-    def transcribe(self, samples, language):
+    def transcribe(self, samples, language, wanted=None):
         self.languages.append(language)
         self.whole_calls += 1
         return self.whole_text

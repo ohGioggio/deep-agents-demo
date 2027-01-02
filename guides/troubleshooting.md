@@ -29,7 +29,8 @@ AGENT_MODEL=your-model-name
 - **"the microphone can't be opened" or "gives only silence".** Another program is using it,
   or the terminal isn't allowed to. On Windows: Settings, Privacy & security, Microphone,
   "Let desktop apps access your microphone". On macOS: System Settings, Privacy & Security,
-  Microphone. The app uses the system's default microphone.
+  Microphone. The app uses the system's default microphone; if it doesn't see one
+  you have just plugged in, restart it.
 - **F2 or F3 does nothing.** Some terminals keep these keys for themselves; free them in the
   terminal's settings.
 

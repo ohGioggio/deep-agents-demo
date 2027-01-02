@@ -17,6 +17,7 @@ class Recorder:
         self._new: list[bytes] = []
         self._bytes = 0
         self._stream: Any = None
+        self._muted = False
 
     @property
     def seconds(self) -> float:
@@ -39,10 +40,16 @@ class Recorder:
             raise VoiceError("the microphone can't be opened: is it allowed, and free?") from None
 
     def _heard(self, samples, _frames, _time, _status) -> None:
+        if self._muted:
+            return
         piece = bytes(samples)  # PortAudio's own buffer: copied before it is used again
         with self._lock:
             self._new.append(piece)
             self._bytes += len(piece)
+
+    def mute(self) -> None:
+        """Hear nothing more, from any thread and at once; ``stop`` then closes the device."""
+        self._muted = True
 
     def take(self) -> bytes:
         """What was heard since the last time."""

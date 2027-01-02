@@ -103,10 +103,19 @@ class DownloadTests(unittest.TestCase):
             return answer
         with redirect_stdout(out), redirect_stderr(out), \
                 mock.patch.object(download, "FILES", GOOD), \
-                mock.patch.object(download.missing, "__defaults__", (GOOD,)), \
+                mock.patch.object(download.missing, "__defaults__", (GOOD, False)), \
                 mock.patch.object(download.fetch, "__defaults__", (None, GOOD, print)):
             commands.setup_voice(settings, ask=ask, client=self.client(), **values)
         return out.getvalue(), questions
+
+    def test_the_command_repairs_a_damaged_file(self):
+        self.setup_voice("y")
+        (self.folder / "a.wasm").write_bytes(b"PROGRAM")  # same size
+        self.asked.clear()
+        out, _ = self.setup_voice("y")
+        self.assertIn("a.wasm is ready", out)
+        self.assertEqual(["https://files.example/a.wasm"], self.asked)
+        read(self.folder, GOOD)
 
     def test_the_command_asks_first(self):
         for answer in ("", "n", EOFError):
