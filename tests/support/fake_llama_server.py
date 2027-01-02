@@ -3,6 +3,7 @@ FAKE_MODE in the model file's text: ok, slow (ready after 1 s), broken (ends whi
 import json
 import os
 import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -38,8 +39,7 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200, {"object": "list", "model": "m", "data": [
             {"object": "embedding", "index": i, "embedding": [1.0, 0.0]} for i in range(len(texts))]})
         if mode == "once":
-            self.wfile.flush()
-            os._exit(3)
+            threading.Timer(0.3, os._exit, [3]).start()  # once the answer has been read
 
     def log_message(self, *_):
         pass

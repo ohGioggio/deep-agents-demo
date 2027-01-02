@@ -397,7 +397,7 @@ class SendFileTests(FilesBase):
         (self.workspace / "plan.md").write_text("# Plan", encoding="utf-8")
         resources = SimpleNamespace(
             settings=SimpleNamespace(file_output="auto", sandbox=SimpleNamespace(provider="none", isolation="chat"),
-                                     memory=SimpleNamespace(recall_mode="auto")),
+                                     memory=SimpleNamespace(recall_mode="auto"), chat=SimpleNamespace(base_url=None)),
             sandbox=SimpleNamespace(backend=self.backend, skills_prefix="", feature=None, workdir=None, for_user=None),
             outputs=self.store, memory=None, documents=None)
         scope = ChatScope("alice", "parks")

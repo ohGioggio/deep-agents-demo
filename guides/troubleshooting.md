@@ -41,6 +41,9 @@ AGENT_MODEL=your-model-name
   remembers the size that works, and retries single texts with waits of up to a
   minute. To avoid the errors, set `EMBEDDING_BATCH_SIZE=1` and
   `API_REQUESTS_PER_MINUTE=40`.
+- **"NVIDIA is not accepting images at the moment; answering without them."** NVIDIA checks each image
+  first, and that check is down (the 503 "content safety screening is temporarily unavailable").
+  The image stays in the chat; the app tries one again after five minutes.
 - **Switched embedding models.** Run `--rebuild-memory` and `--index-docs docs`; see
   [Changing the embedding model](memory-and-documents.md#changing-the-embedding-model).
 

@@ -68,6 +68,20 @@ def _before_attempt(_request) -> None:
         check()
 
 
+def screening_down(error) -> bool:
+    """NVIDIA checks each image before the model sees it; whether ``error`` (an API error, or its
+    response's text) says that this check is down. Text alone still goes through."""
+    return "content safety screening is temporarily unavailable" in f"{error} {getattr(error, 'body', '')}".lower()
+
+
+def _stop_screening_retries(response) -> None:
+    """The client would retry six times, for about half a minute: once is enough for this error."""
+    if response.status_code == 503 and response.request.headers.get("x-stainless-retry-count", "0") != "0":
+        response.read()
+        if screening_down(response.text):
+            response.headers["x-should-retry"] = "false"
+
+
 def _check_each_attempt(model: ChatOpenAI) -> ChatOpenAI:
     """Run ``BEFORE_ATTEMPT`` before each request the model's HTTP client sends. The client retries
     inside one call (``max_retries``), so this is the only place a retry can be refused. The hook
@@ -75,7 +89,8 @@ def _check_each_attempt(model: ChatOpenAI) -> ChatOpenAI:
     client = getattr(getattr(model, "root_client", None), "_client", None)
     hooks = getattr(client, "event_hooks", None)
     if client is not None and hooks is not None and _before_attempt not in hooks.get("request", []):
-        client.event_hooks = {**hooks, "request": [*hooks.get("request", []), _before_attempt]}
+        client.event_hooks = {"request": [*hooks.get("request", []), _before_attempt],
+                              "response": [*hooks.get("response", []), _stop_screening_retries]}
     return model
 
 

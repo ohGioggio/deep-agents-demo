@@ -16,6 +16,7 @@ from deepagents.backends import FilesystemBackend
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.sqlite import SqliteSaver
 from pydantic import SecretStr
+from urllib.parse import urlsplit
 
 from deep_agents_demo.config import Settings
 from deep_agents_demo.core.assembly import build_agent, worker_factory
@@ -186,11 +187,12 @@ def chat_folders(settings, setup, user: str) -> ChatFolders:
 
 
 def features(resources: Resources, user: str, skills=None, guardrails=None, agents=None, scope=None,
-             attachments=None, pipelines=None):
+             attachments=None, pipelines=None, say=None):
     """The features this configuration turns on, in prompt order."""
     settings, setup = resources.settings, resources.sandbox
     yield catalog_feature()  # example tools, always available
-    yield images_feature(setup.skills_prefix)  # attached images; check rendered ones
+    nvidia = (urlsplit(settings.chat.base_url or "").hostname or "").endswith(".nvidia.com")
+    yield images_feature(setup.skills_prefix, say, "NVIDIA" if nvidia else "The provider")  # attached images; check rendered ones
     files = files_feature(user_backend(setup, user, scope),
                           resources.outputs,  # type: ignore[arg-type]  # Resources.open sets it
                           user, settings.file_output,
@@ -242,7 +244,8 @@ def build_runtime(resources: Resources, user: str, notify=None, chat: str = "def
     pipelines = PipelineService(resources.pipelines,  # type: ignore[arg-type]  # Resources.open sets it
                                user,
                                capabilities=capabilities(settings, decider=resources.decider is not None))
-    enabled = list(features(resources, user, skills, guardrails, my_agents, scope, attachments, pipelines))
+    enabled = list(features(resources, user, skills, guardrails, my_agents, scope, attachments, pipelines,
+                            say=say))
     registry = ToolRegistry(enabled)
     for problem in registry.problems(settings.disabled_tools):
         say(f"Warning: {problem}")
