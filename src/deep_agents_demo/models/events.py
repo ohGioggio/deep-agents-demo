@@ -160,7 +160,7 @@ class _StepEvent(_Event):
     under ``kind`` in ``to_dict()`` and the step kind under ``step_kind``."""
 
     def to_dict(self) -> dict:
-        return {**asdict(self), "kind": type(self).__name__, "step_kind": self.kind}
+        return {**asdict(self), "kind": type(self).__name__, "step_kind": self.kind}  # type: ignore[attr-defined]
 
 
 @dataclass(frozen=True)

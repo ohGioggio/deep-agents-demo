@@ -7,10 +7,13 @@ changed in each checkpoint, so the raw rows don't hold the full conversation.
 """
 from __future__ import annotations
 
+import builtins
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from typing import Protocol
 
 from deep_agents_demo.persistence.files import unportable_path
@@ -153,7 +156,7 @@ class Chats:
     def list(self) -> list[ChatInfo]:
         return sorted((self.info(n) for n in self.names()), key=lambda c: c.updated, reverse=True)
 
-    def transcript(self, name: str) -> list[tuple[str, str]]:
+    def transcript(self, name: str) -> builtins.list[tuple[str, str]]:
         """(speaker, text) pairs: user messages and the agent's final replies."""
         lines = []
         for message in self.messages(name):
@@ -182,7 +185,7 @@ class Chats:
             raise ValueError(f"Chat {name!r} may be partly deleted ({_why(error)}); "
                              "run the delete again.") from error
 
-    def _sub_threads(self, chat: str, markers: tuple[str, ...]) -> list[str]:
+    def _sub_threads(self, chat: str, markers: tuple[str, ...]) -> builtins.list[str]:
         """The agent threads run under a chat: "<chat thread><marker>..." for each marker
         (":plan:", ":room:", ":swarm:" and the stores' own)."""
         found = []
@@ -217,7 +220,7 @@ class Chats:
         # silently left split. The checkpoints are undone last, so whichever undo fails,
         # the chat is still listed under the new name, as the message says.
         markers = self.markers()
-        undo = []  # the undo steps of the steps that have moved
+        undo: list[Callable[[], object]] = []  # the undo steps of the steps that have moved
         try:
             moved_threads = self._move_checkpoints(old, new, markers)
             # Undo only what moved: the target's own data is never touched by a put-back.
@@ -226,7 +229,7 @@ class Chats:
             for i, store in enumerate(stores):
                 moved = store.rename_chat(self.user, old, new)
                 if i < len(stores) - 1 and moved is not False:  # the last needs no undo
-                    undo.append(lambda s=store: s.rename_chat(self.user, new, old))
+                    undo.append(partial(store.rename_chat, self.user, new, old))
         except BaseException as error:
             for step in reversed(undo):
                 try:
@@ -243,7 +246,7 @@ class Chats:
             raise
 
     def _move_checkpoints(self, old: str, new: str, markers: tuple[str, ...],
-                          only: list[str] | None = None) -> list[str]:
+                          only: builtins.list[str] | None = None) -> builtins.list[str]:
         """Move a chat's thread and its sub-threads from ``old`` to ``new``; returns the thread
         ids (under ``new``) it moved. With ``only`` (thread ids under ``old``), moves just those."""
         # SqliteSaver inherits copy_thread from the base class, which raises

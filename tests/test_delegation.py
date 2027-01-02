@@ -46,6 +46,12 @@ def delegated_result(messages):
     return next(m.content for m in messages if isinstance(m, ToolMessage) and m.tool_call_id == "t1")
 
 
+class AnsweredCalls(unittest.TestCase):
+    def test_a_state_without_messages_has_no_answered_calls(self):
+        for state in ({}, {"messages": None}, None):
+            self.assertEqual(delegation._answered_ids(state), set())
+
+
 class SyncDelegation(unittest.TestCase):
     def setUp(self):
         REMOVED.clear()

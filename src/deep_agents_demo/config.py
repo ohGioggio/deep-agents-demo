@@ -11,6 +11,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import overload
 from urllib.parse import urlsplit
 
 # The package is installed in editable mode from src/, so the project root is
@@ -170,7 +171,11 @@ class _Env:
     def __init__(self, env: Mapping[str, str]):
         self.env = env
 
-    def text(self, name: str, default: str | None = None) -> str | None:
+    @overload
+    def text(self, name: str, default: str) -> str: ...
+    @overload
+    def text(self, name: str, default: str | None = None) -> str | None: ...
+    def text(self, name, default=None):
         return (self.env.get(name) or "").strip() or default
 
     def flag(self, name: str, default: str = "true") -> bool:

@@ -8,6 +8,7 @@ Every read is scoped to one (user, chat).
 """
 from __future__ import annotations
 
+import builtins
 import json
 import os
 import socket
@@ -281,7 +282,7 @@ class PipelineRunStore:
                                   (run_id, node)).fetchone()
         return None if raw is None else json.loads(raw[0])
 
-    def nodes(self, run_id) -> list[NodeRow]:
+    def nodes(self, run_id) -> builtins.list[NodeRow]:
         with self.lock:
             rows = self.db.execute(
                 "SELECT node, status, started, finished, input, output, error, truncated "

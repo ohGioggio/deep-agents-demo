@@ -63,7 +63,7 @@ def _open_imports(state) -> list[str]:
 def _answered_ids(state) -> set[str]:
     """The ids of the calls the last reply already has a ToolMessage for (after that reply): a call
     the user rejected is answered by the approval layer before the tools run."""
-    messages = list(state.get("messages") if isinstance(state, dict) else getattr(state, "messages", None) or ())
+    messages = list((state.get("messages") if isinstance(state, dict) else getattr(state, "messages", None)) or ())
     at = max((i for i, m in enumerate(messages) if isinstance(m, AIMessage)), default=-1)
     return {m.tool_call_id for m in messages[at + 1:] if isinstance(m, ToolMessage)}
 
@@ -244,9 +244,10 @@ class NewAgentDelegation(AgentMiddleware):
         creating = _open_creating(state, name)
         if not creating:
             return _not_approved(name)
-        if not self._all_settled(creating):
+        settled = self.settled
+        if settled is None or not self._all_settled(creating):
             return _not_ready(name)
-        if all(self.settled(call_id) for call_id in creating):
+        if all(settled(call_id) for call_id in creating):
             return _saved_not_reloaded(name)
         return _create_failed(name)
 

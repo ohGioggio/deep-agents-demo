@@ -90,7 +90,7 @@ class RunRecorder:
         with self._lock:
             if self._record is not None:
                 try:
-                    self._observe(event)
+                    self._observe(self._record, event)
                 except Exception as error:
                     self._fail(error)
         self.sink.emit(event)
@@ -135,19 +135,19 @@ class RunRecorder:
                 return None, None
             try:
                 label = shorten(_first_line(text), LABEL_WIDTH) or kind
-                part = self._open(kind, label, self._call_part())
+                part = self._open(self._record, kind, label, self._call_part(self._record))
                 self._record.call_scope.append(part)
                 return part, self._record
             except Exception as error:
                 self._fail(error)
                 return None, None
 
-    def _exit_scope(self, part, record, status) -> None:
+    def _exit_scope(self, part: _Part | None, record: _Record | None, status) -> None:
         with self._lock:
-            if part is None or self._record is not record:
+            if part is None or self._record is not record or record is None:
                 return  # the turn failed or ended meanwhile: nothing to close
             try:
-                self._unscope_call(part)
+                self._unscope_call(record, part)
                 self._close(part, status, time.monotonic() - part.started)
             except Exception as error:
                 self._fail(error)
@@ -199,10 +199,9 @@ class RunRecorder:
                    for part in record.parts])
 
     # the events -------------------------------------------------------------------------------
-    def _observe(self, event) -> None:
-        record = self._record
+    def _observe(self, record: _Record, event) -> None:
         if isinstance(event, RunStarted):
-            record.part_of_run[event.run_id] = self._run_part()
+            record.part_of_run[event.run_id] = self._run_part(record)
         elif isinstance(event, TextMessageEnd):
             part = record.part_of_run.get(event.run_id)
             if part is not None and (event.input_tokens or event.output_tokens):  # a model call was made
@@ -210,7 +209,7 @@ class RunRecorder:
                 part.own_in += event.input_tokens
                 part.own_out += event.output_tokens
         elif isinstance(event, SubagentStarted):
-            record.part_of_run[event.run_id] = self._open("subagent", event.name,
+            record.part_of_run[event.run_id] = self._open(record, "subagent", event.name,
                                                           record.part_of_run.get(event.parent_run_id))
         elif isinstance(event, SubagentFinished):
             part = record.part_of_run.get(event.run_id)
@@ -219,18 +218,18 @@ class RunRecorder:
         elif isinstance(event, ToolCallStart) and event.name in ORCHESTRATION:
             args = event.args if isinstance(event.args, dict) else {}
             label = shorten(_first_line(args.get("goal") or args.get("question")), LABEL_WIDTH) or event.name
-            part = self._open(ORCHESTRATION[event.name], label, record.part_of_run.get(event.run_id))
+            part = self._open(record, ORCHESTRATION[event.name], label, record.part_of_run.get(event.run_id))
             record.calls[event.tool_call_id] = part
             record.call_scope.append(part)
         elif isinstance(event, ToolCallEnd):
             part = record.calls.pop(event.tool_call_id, None)
             if part is not None:
-                self._unscope_call(part)
+                self._unscope_call(record, part)
                 self._close(part, event.status, event.duration)
         elif isinstance(event, StepStarted):  # a step is nested in its call, never in another step
-            parent = self._call_part()
+            parent = self._call_part(record)
             kind = "step" if parent is not None else event.kind  # no call or scope around it: its own kind
-            part = self._open(kind, f"{event.number}/{event.total} {event.agent}", parent)
+            part = self._open(record, kind, f"{event.number}/{event.total} {event.agent}", parent)
             record.steps[event.run_id] = part
             record.thread_step[threading.get_ident()] = part
         elif isinstance(event, StepFinished):
@@ -243,22 +242,22 @@ class RunRecorder:
         elif isinstance(event, RunError):
             record.errored = True
 
-    def _call_part(self):
-        scope = self._record.call_scope
+    def _call_part(self, record: _Record):
+        scope = record.call_scope
         return scope[-1] if scope else None
 
-    def _run_part(self):
+    def _run_part(self, record: _Record):
         """The part a run starting now belongs to: the step open on this thread, else the
         innermost open orchestration call (a run's events come from the thread it runs on)."""
-        return self._record.thread_step.get(threading.get_ident()) or self._call_part()
+        return record.thread_step.get(threading.get_ident()) or self._call_part(record)
 
-    def _unscope_call(self, part: _Part) -> None:
-        if part in self._record.call_scope:
-            self._record.call_scope.remove(part)
+    def _unscope_call(self, record: _Record, part: _Part) -> None:
+        if part in record.call_scope:
+            record.call_scope.remove(part)
 
-    def _open(self, kind, label, parent) -> _Part:
-        part = _Part(len(self._record.parts) + 1, parent, kind, label, time.monotonic())
-        self._record.parts.append(part)
+    def _open(self, record: _Record, kind, label, parent) -> _Part:
+        part = _Part(len(record.parts) + 1, parent, kind, label, time.monotonic())
+        record.parts.append(part)
         return part
 
     def _close(self, part: _Part, status, seconds, calls=None, tokens=None) -> None:

@@ -41,7 +41,7 @@ class Approvals:
         if change is not None and change.errors:
             return {"type": "reject", "message": "Not shown to the user because it is invalid: "
                     + "; ".join(change.errors) + ". Fix it and try again."}
-        if not self.interactive:
+        if not self.interactive or self.interaction is None:
             return {"type": "reject", "message": NO_HUMAN}
         request = change.as_request() if change is not None else generic_request(action)
         decision = self.interaction.decide(request)

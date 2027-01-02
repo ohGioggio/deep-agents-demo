@@ -18,8 +18,9 @@ import json
 import os
 import re
 from dataclasses import asdict, dataclass
-from datetime import datetime, UTC
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from deep_agents_demo.models.media import BINARY_KINDS, IMAGE_KINDS
 from deep_agents_demo.persistence.chat_folders import INDEX, ChatFolders, _write
@@ -131,13 +132,14 @@ class OutputStore(ChatFolders):
                 continue
             if _KEY.fullmatch(text):
                 keys[(name, version)] = text
-        first = {}
+        first: dict[str, int] = {}
         for mtime, name, _version, _size in sorted(found):
             first.setdefault(name, mtime)
-        index = [{"name": name, "version": version, "bytes": size,
-                  "kind": Path(name).suffix.lstrip(".").lower(), "caption": "",
-                  "saved_at": datetime.fromtimestamp(mtime / 1e9, UTC).isoformat(timespec="seconds")}
-                 for mtime, name, version, size in sorted(found, key=lambda f: (first[f[1]], f[1], f[2]))]
+        index: list[dict[str, Any]] = [
+            {"name": name, "version": version, "bytes": size,
+             "kind": Path(name).suffix.lstrip(".").lower(), "caption": "",
+             "saved_at": datetime.fromtimestamp(mtime / 1e9, UTC).isoformat(timespec="seconds")}
+            for mtime, name, version, size in sorted(found, key=lambda f: (first[f[1]], f[1], f[2]))]
         for record in index:
             if (record["name"], record["version"]) in keys:
                 record["key"] = keys[(record["name"], record["version"])]

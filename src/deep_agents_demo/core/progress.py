@@ -36,7 +36,7 @@ class _Run:
     started: float = field(default_factory=time.monotonic)
 
     def add_usage(self, input_tokens: int, output_tokens: int) -> None:
-        run = self
+        run: _Run | None = self
         while run is not None:
             run.input_tokens += input_tokens
             run.output_tokens += output_tokens
@@ -51,12 +51,12 @@ class _Progress:
         self.main = _Run(uuid.uuid4().hex, label)
         self.started = time.monotonic()
         self.runs = {(): self.main}   # stream namespace -> run
-        self.calls = {}               # tool call id -> (run, name, args, start time)
-        self.rejected = set()         # ids of tool calls the user rejected
-        self.subagents = {}           # task call id -> its subagent run
-        self.delegated_asked = {}     # task call id -> how many of its delegated requests were announced
-        self.streaming = set()        # ids of messages that got a TextMessageStart
-        self.finished = set()         # ids of messages that got a TextMessageEnd
+        self.calls: dict[str, tuple] = {}            # tool call id -> (run, name, args, start time)
+        self.rejected: set[str] = set()              # ids of tool calls the user rejected
+        self.subagents: dict[str, _Run] = {}         # task call id -> its subagent run
+        self.delegated_asked: dict[str, int] = {}    # task call id -> how many of its delegated requests were announced
+        self.streaming: set[str] = set()             # ids of messages that got a TextMessageStart
+        self.finished: set[str] = set()              # ids of messages that got a TextMessageEnd
         self.todos = None
 
     def run_for(self, namespace: tuple, send, call_id=None) -> _Run:

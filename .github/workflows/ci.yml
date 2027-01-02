@@ -25,6 +25,21 @@ jobs:
       - name: Ruff (rules in pyproject.toml)
         run: uvx ruff@0.17.8 check --output-format github
 
+  types:
+    name: Types
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.13"
+          enable-cache: true
+      - name: Install dependencies
+        run: uv sync --locked
+      - name: Mypy (folders in pyproject.toml)
+        run: uvx mypy@2.5.0 --python-executable .venv/bin/python
+
   test:
     name: Tests (${{ matrix.os }}, Python ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}

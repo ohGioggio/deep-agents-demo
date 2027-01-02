@@ -14,7 +14,7 @@ import hashlib
 import inspect
 import json
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from functools import partial
 
@@ -36,7 +36,8 @@ MAX_WARNINGS_LISTED = MAX_NOTES_LISTED = 10
 def _names_shown(values) -> list[str]:
     """The first of ``values`` as the summary lists them: at most ``MAX_FILES_LISTED``, and no more
     than ``MAX_FILE_LIST_CHARS`` together with their commas. The first is shown whatever its length."""
-    shown, length = [], 0
+    shown: list[str] = []
+    length = 0
     for value in values[:MAX_FILES_LISTED]:
         name = one_line(value)
         length += len(name) + (2 if shown else 0)
@@ -291,7 +292,7 @@ class ItemManager:
         self.needs_approval = False
         # Names from the tools registry, set once the agent's features are known; a
         # skill's ``tools`` must come from it. None skips the check.
-        self.known_tools = None
+        self.known_tools: Collection[str] | None = None
 
     def _owner(self, scope):
         if scope not in SCOPES:
@@ -333,10 +334,11 @@ class ItemManager:
             return []
         if not isinstance(tools, (list, tuple)) or not all(isinstance(t, str) for t in tools):
             return ["tools must be a list of tool names"]
-        unknown = [t for t in tools if self.known_tools is not None and t not in self.known_tools]
+        known = self.known_tools
+        unknown = [] if known is None else [t for t in tools if t not in known]
         if unknown:
             return [f"no tool named {', '.join(unknown)} "
-                    f"(available: {', '.join(sorted(self.known_tools))})"]
+                    f"(available: {', '.join(sorted(known or ()))})"]
         return []
     def plan_remove(self, name, scope=USER):
         if self._live(name, scope) is None:

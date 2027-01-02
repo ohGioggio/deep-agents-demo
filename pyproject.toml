@@ -50,3 +50,12 @@ lint.ignore = ["UP031", "UP045"]
 [tool.ruff.lint.per-file-ignores]
 # Loops that build a small function and use it at once.
 "{tests,evals}/**" = ["B006", "B007", "B017", "B023", "B905"]
+
+[tool.mypy]
+# The folders whose types are checked (CI: the Types job); add one when it is clean.
+files = ["src/deep_agents_demo/config.py", "src/deep_agents_demo/core", "src/deep_agents_demo/models", "src/deep_agents_demo/persistence"]
+python_version = "3.11"
+check_untyped_defs = true
+follow_imports = "silent"
+ignore_missing_imports = true
+warn_unused_ignores = true

@@ -16,6 +16,7 @@ its subagents' model calls), where ``StopMiddleware`` starts nothing new once it
 import contextvars
 import threading
 import time
+from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import AIMessage, ToolMessage
@@ -33,7 +34,6 @@ from deep_agents_demo.models.events import (
     RunStarted,
     TodosEvent,
 )
-
 
 # The stop event of the reply that is running, for everything it runs: the CLI sets it in the
 # reply's own context (ui/cli/reply.py); LangGraph copies it into tool threads and nested runs.
@@ -82,7 +82,7 @@ def turn_input(prompt, reload_skills=False):
     once per thread. ``skills_metadata=None`` asks it to reload, so skills added
     or changed since the thread began (or a new sandbox route) are picked up.
     """
-    payload = {"messages": [{"role": "user", "content": prompt}]}
+    payload: dict[str, Any] = {"messages": [{"role": "user", "content": prompt}]}
     if reload_skills:
         payload["skills_metadata"] = None
     return payload
@@ -216,7 +216,8 @@ def run_turn(agent, prompt, config, sink, decide=None, runners=None, reload_skil
     """
     decide, runners = decide or _nobody, runners or {}
     should_stop = should_stop or _never
-    payload, shown = turn_input(prompt, reload_skills), set()
+    payload = turn_input(prompt, reload_skills)
+    shown: set[str] = set()
     progress = _Progress(label or "main")
     run = progress.main
 

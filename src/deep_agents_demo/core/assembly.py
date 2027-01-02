@@ -9,6 +9,7 @@ more feature, not editing this file.
 """
 import logging
 from dataclasses import dataclass, replace
+from typing import Any
 
 from deepagents import create_deep_agent
 from deepagents.middleware.filesystem import FilesystemMiddleware, FilesystemPermission
@@ -90,7 +91,7 @@ def _skip_blocked(config, off):
 MAIN_ONLY = ("run_plan", "start_room", "run_swarm", "send_file")
 
 log = logging.getLogger(__name__)
-_warned = set()  # (feature, agent) pairs already warned about: the agent is rebuilt often
+_warned: set[tuple[str, str]] = set()  # (feature, agent) pairs already warned about: the agent is rebuilt often
 
 
 def _warn_once(feature: str, agent: str, why: str) -> None:
@@ -115,8 +116,10 @@ def _spec(agent, *, model, model_for, tools, skill_sources, access, max_calls,
     denied = frozenset(agent.disallowed) | frozenset(MAIN_ONLY) | (specialist_names - extras)
     # StopMiddleware: a stopped reply starts nothing new in its subagents (or plan workers built
     # from this spec in a reply), next to the patched tool calls Deep Agents gives every subagent.
-    middleware = [StopMiddleware(), ToolAccess(*access, allowed=allowed, listed=listed, denied=denied),
-                  SubagentCallCap(min(max_calls, agent.max_turns or max_calls))]
+    middleware: list[Any] = [
+        StopMiddleware(),
+        ToolAccess(*access, allowed=allowed, listed=listed, denied=denied),  # type: ignore[misc]
+        SubagentCallCap(min(max_calls, agent.max_turns or max_calls))]
     if allowed is None or "write_todos" in allowed:  # its prompt would mention an unusable tool
         middleware.insert(1, TodoListMiddleware())
     if agent.skills:
@@ -154,7 +157,9 @@ def _specialists(features, agents, off) -> tuple[dict, dict, frozenset]:
 
     Only built-in agents can be specialists: a user's or marketplace agent with the same
     name (it replaces the built-in one) gets neither the tools nor the prompt."""
-    tools, prompts, names = {}, {}, set()
+    tools: dict[str, list] = {}
+    prompts: dict[str, list[str]] = {}
+    names: set[str] = set()
     known = {agent.name: agent for agent in agents}
     for f in features:
         if not f.only_for:
@@ -289,7 +294,8 @@ def build_agent(model, checkpointer, backend, features=(), *, skills_prefix="", 
         # Paused for the user's decision before they run; subagents inherit this.
         interrupt_on=a.interrupt_on or None,
         # StopMiddleware first: once the user stops the reply, no new model call or tool starts.
-        middleware=[StopMiddleware(), TodoListMiddleware(), *(m for f in a.features for m in f.middleware),
+        middleware=[StopMiddleware(), TodoListMiddleware(),  # type: ignore[list-item]
+                    *(m for f in a.features for m in f.middleware),
                     ToolAccess(*a.access), TaskLimiter(max_parallel),
                     *([NewAgentDelegation({spec["name"] for spec in subagents}, newest_workers,
                                           newest_settled)]
@@ -330,21 +336,24 @@ def worker_factory(model, checkpointer, backend, features=(), *, skills_prefix="
         bound = backend if backend is not None else shared_backend
         # The stack Deep Agents gives a subagent: files, summarizing long contexts, patched
         # tool calls, the agent's own limits, skills, then refusal handling and approvals.
-        middleware = [FilesystemMiddleware(backend=bound, permissions=a.permissions),
-                      create_summarization_middleware(spec["model"], bound),
-                      PatchToolCallsMiddleware(),
-                      *spec["middleware"], *extra_middleware,
-                      SkillsMiddleware(backend=bound, sources=a.skill_sources),
-                      ModelRefusalMiddleware()]
+        middleware: list[Any] = [
+            FilesystemMiddleware(backend=bound, permissions=a.permissions),
+            create_summarization_middleware(spec["model"], bound),
+            PatchToolCallsMiddleware(),
+            *spec["middleware"], *extra_middleware,
+            SkillsMiddleware(backend=bound, sources=a.skill_sources),
+            ModelRefusalMiddleware()]
         if a.interrupt_on:
             middleware.append(HumanInTheLoopMiddleware(interrupt_on=a.interrupt_on))
         return create_agent(model=spec["model"], tools=spec.get("tools", shared_tools),
                             system_prompt=spec["system_prompt"], middleware=middleware,
                             checkpointer=checkpointer)
-    make.names = frozenset(specs) - hidden  # check a name without building its agent
+    # Check a name without building its agent.
+    make.names = frozenset(specs) - hidden  # type: ignore[attr-defined]
     # The agents that only read: a definition marked read-only, or one whose listed tools are all
     # read-only. The default general-purpose and researcher have no definition, so they are not.
     read_only = {agent.name for agent in by_name.values()
                  if agent.read_only or (agent.tools is not None and set(agent.tools) <= set(READ_ONLY))}
-    make.read_only = frozenset(name for name in specs if name in read_only and name not in hidden)
+    make.read_only = frozenset(  # type: ignore[attr-defined]
+        name for name in specs if name in read_only and name not in hidden)
     return make

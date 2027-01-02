@@ -270,7 +270,7 @@ class RecorderTest(unittest.TestCase):
         self.assertEqual(self.notes, ["Couldn't record this run: disk full"])
 
     def test_a_failing_observer_never_breaks_the_turn(self):
-        def broken(event):
+        def broken(record, event):
             raise RuntimeError("bad event")
         self.recorder._observe = broken  # the recorder's own bookkeeping fails
         event = RunStarted("main", "main")

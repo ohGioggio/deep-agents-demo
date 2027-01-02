@@ -11,6 +11,7 @@ when unsure, reads more rather than less. Its work is bounded, so a huge command
 """
 import re
 from dataclasses import dataclass, field
+from typing import Any
 
 _BUDGET = 400_000  # characters and words read in all, however deeply commands are nested
 _PLAIN = re.compile(r"[^ \t\r\n'\"\\;&|()<>`$#]+")
@@ -74,7 +75,8 @@ class _Reader:
         self.substitutions = []        # unquoted heredoc bodies, which a shell expands
         self.pipeline = 0
         self.heredocs = []             # (delimiter, strip tabs, quoted, command)
-        self.ends = None               # line -> where it last starts, as written and without tabs
+        # line -> where it last starts, as written and without tabs
+        self.ends: tuple[dict[str, int], dict[str, int]] | None = None
         self.tail = (-1, -1)           # (pipeline, first pipeline of the group that feeds it)
 
     def end_group(self, frame):
@@ -223,7 +225,7 @@ class _Reader:
                 # shell goes on with the same pipeline.
                 self.end_word(frame)
                 if not (frame.piping and frame.command is None):
-                    opens = frame.piping and frame.command.words == ["{"]
+                    opens = frame.piping and frame.command is not None and frame.command.words == ["{"]
                     self.end_command(frame, piped=opens)
                     frame.piping = opens
                 at = self.bodies(text, at)
@@ -298,7 +300,8 @@ def _base(word: str) -> str:
 
 def _unwrap(words):
     """(index of the program's word, the wrappers before it, scripts given to ``env -S``)."""
-    at, via, scripts = 0, set(), []
+    scripts: list[str] = []
+    at, via = 0, set()
     while at < len(words):
         word = words[at]
         if word in _RESERVED or _ASSIGNMENT.match(word):
@@ -355,7 +358,7 @@ def _shell_scripts(args):
 
 def programs(command: str) -> list[Program]:
     """Every program ``command`` starts. Never raises: what can't be read is left out."""
-    found = []
+    found: list[Program] = []
     try:
         _collect(command or "", found)
     except Exception:  # the text patterns still apply
@@ -365,7 +368,7 @@ def programs(command: str) -> list[Program]:
 
 def _collect(command, found):
     # Each task: ("script", text), ("body", heredoc text) or ("words", command) plus what runs it.
-    tasks = [("script", command, frozenset())]
+    tasks: list[tuple[str, Any, frozenset]] = [("script", command, frozenset())]
     spent, at = 0, 0
     while at < len(tasks) and spent < _BUDGET:
         kind, item, outer = tasks[at]
@@ -379,7 +382,8 @@ def _collect(command, found):
             if kind == "body":                    # the body's own words are data
                 commands = [c for c in commands if c.pipeline > 0]
             tasks += [("body", body, outer) for body in reader.substitutions]
-        fed, fetched, last = {}, set(), -1        # per pipeline: text piped on, a download seen
+        fed: dict[int, Any] = {}
+        fetched, last = set(), -1                 # per pipeline: text piped on, a download seen
         for simple in commands:
             spent += len(simple.words) + 1
             if spent >= _BUDGET:

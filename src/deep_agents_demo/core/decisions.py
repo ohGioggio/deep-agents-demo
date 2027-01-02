@@ -9,6 +9,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from typing import Any
 
 from langchain_core.decisions import BaseDecisionModel, ClassifierResponse
 from langchain_core.runnables import ensure_config
@@ -20,13 +21,13 @@ UNKNOWN = "unknown"
 class LoggedDecisionModel(BaseDecisionModel):
     inner: BaseDecisionModel
 
-    _log: object = PrivateAttr()
+    _log: Any = PrivateAttr()
     _notify: Callable[[str], None] = PrivateAttr()
     _warned: bool = PrivateAttr(default=False)
-    _lock: object = PrivateAttr(default_factory=threading.Lock)
+    _lock: Any = PrivateAttr(default_factory=threading.Lock)
 
     def __init__(self, inner: BaseDecisionModel, log, notify: Callable[[str], None] | None = None):
-        super().__init__(inner=inner, model=inner.model)
+        super().__init__(inner=inner, model=inner.model)  # type: ignore[call-arg]  # a pydantic field
         self._log = log
         self._notify = notify or (lambda message: None)
 

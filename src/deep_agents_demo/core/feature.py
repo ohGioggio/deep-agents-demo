@@ -1,5 +1,6 @@
 """What one capability adds to the agent, and the approval settings they make."""
 from dataclasses import dataclass
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -25,14 +26,14 @@ def approval_configs(features) -> dict:
     ``when(request)`` decides per call. A tool pauses always if any feature gates it
     unconditionally; otherwise it pauses when any of its conditions holds.
     """
-    conditions = {}
+    conditions: dict[str, list] = {}
     for feature in features:
         for entry in feature.approvals:
             name, when = (entry, None) if isinstance(entry, str) else entry
             conditions.setdefault(name, []).append(when)
     configs = {}
     for name, whens in sorted(conditions.items()):
-        config = {"allowed_decisions": ["approve", "reject"]}
+        config: dict[str, Any] = {"allowed_decisions": ["approve", "reject"]}
         if None not in whens:
             config["when"] = whens[0] if len(whens) == 1 else (
                 lambda request, whens=tuple(whens): any(when(request) for when in whens))

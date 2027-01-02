@@ -233,13 +233,14 @@ def find_secrets(text: str) -> list[str]:
 
 def _mask(text):
     spans = sorted({(start, end) for _, start, end in _matches(text)})
-    merged = []
+    merged: list[list[int]] = []
     for start, end in spans:
         if merged and start < merged[-1][1]:  # overlapping matches: one mask
             merged[-1][1] = max(merged[-1][1], end)
         else:
             merged.append([start, end])
-    out, last = [], 0
+    out: list[str] = []
+    last = 0
     for start, end in merged:
         out += text[last:start], _MASK
         last = end

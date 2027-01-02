@@ -46,6 +46,7 @@ deep-agents-demo/
 uv run python tools/run_tests.py                                 # everything, in parallel (-j N: processes)
 uv run python -m unittest tests.test_memory                      # one file
 uvx ruff@0.17.8 check                                            # the lint CI runs
+uvx mypy@2.5.0 --python-executable .venv/bin/python               # the type check CI runs (Windows: .venv/Scripts/python.exe)
 ```
 
 A file that fails is run again by itself, since some tests measure time; the summary names it.
