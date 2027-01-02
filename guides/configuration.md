@@ -111,6 +111,14 @@ See [Files](files.md).
 | `ATTACH_MARKDOWN_MAX_MB` | `5` | Largest readable text kept per file, in MB; longer text is cut with a note |
 | `ATTACH_CONVERT_TIMEOUT` | `300` | Seconds a conversion to Markdown may run |
 
+## Dictation
+
+See [Speaking instead of typing](terminal.md#speaking-instead-of-typing).
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `VOICE_LANGUAGE` | `en` | The language dictation listens for at start: `en` or `it`. `F3` changes it |
+
 ## Decision model
 
 Off by default. See [Decision models](decision-models.md). Test it with

@@ -32,6 +32,8 @@ dependencies = [
 [project.optional-dependencies]
 # Local-mode conversion of attached PDF and HTML files to Markdown; the sandbox converts on its own.
 attach = ["markitdown[pdf]==0.1.9"]
+# Dictation into the input box (F2): the program that runs the recognizer, and the microphone.
+voice = ["sounddevice==0.5.6", "wasmtime==51.0.0"]
 
 [project.scripts]
 deep-agents-demo = "deep_agents_demo.ui.cli.main:main"

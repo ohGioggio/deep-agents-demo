@@ -2,14 +2,14 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from prompt_toolkit.application import Application, get_app
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.filters import Condition
 from prompt_toolkit.formatted_text import StyleAndTextTuples
 from prompt_toolkit.history import FileHistory
-from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.key_binding import KeyBindings, merge_key_bindings
 from prompt_toolkit.layout import (
     BufferControl,
     ConditionalContainer,
@@ -36,7 +36,11 @@ from deep_agents_demo.ui.cli.richui.menu import (
     pad,
     window,
 )
+from deep_agents_demo.ui.cli.richui.voice_keys import heard_rows, status, voice_keys, watch
 from deep_agents_demo.ui.cli.visible import masked, one_row, visible
+
+if TYPE_CHECKING:
+    from deep_agents_demo.features.voice.dictation import Dictation
 
 STYLE = Style.from_dict({
     "frame": "#6366f1", "box": "#475569", "label": "#ffa657", "ghost": "#4b5563",
@@ -157,16 +161,18 @@ class InputBox:
     ``commands`` is the repl registry (name -> method with ``.command``); the providers are
     called when a menu needs them (chats: objects with name/turns/updated/first; agents:
     (name, description) pairs) and their answers kept for one ``read``. With a Rich
-    ``console``, the sent line stays on screen as "label › text" once the box is gone.
+    ``console``, the sent line stays on screen as "label › text" once the box is gone. With a
+    ``dictation``, F2 speaks into the box (voice_keys.py).
     """
 
     def __init__(self, commands, chats_provider, agents_provider, history_path, prompt_label,
-                 cwd=None, console=None):
+                 cwd=None, console=None, dictation: Dictation | None = None):
         self.commands = command_items(commands)
         self.chats_provider, self.agents_provider = chats_provider, agents_provider
         self.prompt_label = prompt_label
         self.cwd = Path(cwd or ".")
         self.console = console
+        self.dictation = dictation
         path = Path(history_path)
         path.parent.mkdir(parents=True, exist_ok=True)
         self.history = FileHistory(str(path))
@@ -183,12 +189,41 @@ class InputBox:
         buffer = Buffer(history=self.history, multiline=False, on_text_changed=lambda _buffer: state.changed(),
                         accept_handler=accepted)
         app: Application[str] = Application(
-            layout=self._layout(state, buffer, label), key_bindings=_keys(state, buffer), style=STYLE,
+            layout=self._layout(state, buffer, label), key_bindings=self._all_keys(state, buffer), style=STYLE,
             full_screen=False, erase_when_done=True)
         app.ttimeoutlen = 0.1  # a lone Esc is recognised after 0.1 s (arrow keys arrive whole)
-        line = app.run()   # Ctrl+C / Ctrl+D raise: nothing was sent, nothing is echoed
+        if self.dictation is not None:
+            watch(self.dictation, app)
+        try:
+            line = app.run()   # Ctrl+C / Ctrl+D raise: nothing was sent, nothing is echoed
+        finally:
+            if self.dictation is not None:
+                self.dictation.cancel(wait=1.0)  # the microphone never stays open behind the chat
         self.echo(label, line)
         return line
+
+    def _all_keys(self, state: BoxState, buffer: Buffer):
+        keys = _keys(state, buffer)  # the last one that matches a key acts: dictation first
+        return keys if self.dictation is None else merge_key_bindings([keys, voice_keys(self.dictation, buffer)])
+
+    def _heard(self) -> list[str]:
+        """The grey rows: what is heard so far, not in the box yet."""
+        spoken = self.dictation
+        return heard_rows(spoken.heard, _columns() - 4) if spoken is not None and spoken.busy else []
+
+    def _heard_lines(self) -> StyleAndTextTuples:
+        lines: StyleAndTextTuples = []
+        for at, row in enumerate(self._heard()):
+            lines += [("", "\n" if at else ""), ("class:box", "│ "), ("class:ghost", pad(row, max(0, _columns() - 4))),
+                      ("class:box", " │")]
+        return lines
+
+    def _bottom(self) -> StyleAndTextTuples:
+        """The lower edge, with what dictation says in it."""
+        columns = _columns()
+        said = cut(one_row(status(self.dictation, columns)), max(0, columns - 6))
+        edge = f"╰─ {said} " if said else "╰"
+        return [("class:box", edge + "─" * max(0, columns - get_cwidth(edge) - 1) + "╯")]
 
     def _layout(self, state: BoxState, buffer: Buffer, label: str) -> Layout:
         """The menu (when one is open) above the framed line."""
@@ -212,8 +247,10 @@ class InputBox:
         return Layout(HSplit([
             menu_window,
             Window(FormattedTextControl(border("╭", "╮")), height=1),
+            ConditionalContainer(Window(FormattedTextControl(self._heard_lines), dont_extend_height=True),
+                                 filter=Condition(lambda: bool(self._heard()))),
             input_row,
-            Window(FormattedTextControl(border("╰", "╯")), height=1),
+            Window(FormattedTextControl(self._bottom), height=1),
         ]), focused_element=buffer)
 
     def _menu_lines(self, state: BoxState, text: str) -> StyleAndTextTuples:

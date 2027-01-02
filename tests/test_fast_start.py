@@ -159,7 +159,7 @@ class Start:
             self.box = MagicMock()
             self.box.read.side_effect = self._read
 
-            def make_box(commands, chats, agents, history, label, console=None):
+            def make_box(commands, chats, agents, history, label, console=None, dictation=None):
                 self.box.providers = (chats, agents)
                 self.box.label = label
                 return self.box

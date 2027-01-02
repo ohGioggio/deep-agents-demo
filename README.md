@@ -149,6 +149,7 @@ preference is still there.
 | **Attachments** | Attach PDF, Office, HTML, CSV, text and image files to a message | [Files](guides/files.md) |
 | **Pipelines** | Fixed workflows in JSON that run the same way every time (`/pipeline`) | [Pipelines](guides/pipelines.md) |
 | **Decision model** | Optional: probabilities for yes/no, choice and score questions | [Decision models](guides/decision-models.md) |
+| **Dictation** | Speak Italian or English into the input box with `F2`, on your computer (optional) | [Terminal](guides/terminal.md#speaking-instead-of-typing) |
 | **Terminal UI** | Streamed Markdown, a live timeline, token and time footers, a `/` menu | [Terminal](guides/terminal.md) |
 
 > [!TIP]

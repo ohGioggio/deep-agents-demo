@@ -8,8 +8,10 @@ import time
 from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from deep_agents_demo.config import Settings
+from deep_agents_demo.core.results import format_size
 from deep_agents_demo.core.secrets import redact
 from deep_agents_demo.features.documents.index import DocumentError
 from deep_agents_demo.features.memory.rebuild import RebuildError, count_memories, rebuild_memories
@@ -88,6 +90,29 @@ def rebuild_memory(settings: Settings, yes: bool = False, ask=input) -> None:
         raise SystemExit(1) from None
     finally:
         embedder.close()
+
+
+def setup_voice(settings: Settings, yes: bool = False, ask=input, client=None) -> None:
+    """Download the voice files dictation needs, after showing what comes from where."""
+    from deep_agents_demo.features.voice import VoiceError
+    from deep_agents_demo.features.voice.dictation import INSTALL, installed
+    from deep_agents_demo.features.voice.download import fetch, missing
+    folder = settings.paths.data / "models" / "tinyasr"
+    wanted = missing(folder)
+    if wanted:
+        for file in wanted:
+            show(f"  {format_size(file.size):>8}  {file.name}  from {urlsplit(file.url).hostname}")
+        total = format_size(sum(file.size for file in wanted))
+        if not yes and not confirm(f"Download these {len(wanted)} files ({total}) to {folder}?", ask):
+            show("Nothing was downloaded.")
+            return
+        try:
+            fetch(folder, client, said=show)
+        except VoiceError as error:
+            print(one_row(error, strict=True), file=sys.stderr)
+            raise SystemExit(1) from None
+    show("The voice files are ready: press F2 in the chat to speak." if installed() else
+         f"The voice files are ready. Dictation also needs its two packages: {INSTALL}")
 
 
 def clear_openshell_sandbox(settings: Settings, yes: bool = False, ask=input) -> None:

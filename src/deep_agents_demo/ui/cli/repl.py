@@ -179,6 +179,7 @@ class _ChatRun:
         renderer = self.renderer
         self.view: Any = renderer if renderer is not None else CliRenderer()
         if self.rich:
+            from deep_agents_demo.features.voice.dictation import Dictation
             from deep_agents_demo.ui.cli.richui.input_box import InputBox
             history = settings.paths.data / "history" / f"{user_folder(user)}.txt"
             # Until the agent is loaded, completion lists no chats and no agents.
@@ -186,7 +187,8 @@ class _ChatRun:
                 COMMANDS, lambda: self.chat.runtime.chats.list() if self.chat is not None else [],
                 lambda: [(a["name"], a["description"]) for a in self.chat.session.agents.overview()]
                 if self.chat is not None and self.chat.session.agents is not None else [],
-                history, thread, console=renderer.console)
+                history, thread, console=renderer.console, dictation=Dictation(
+                    settings.paths.data / "models" / "tinyasr", settings.voice.language))
         return loaded
 
     def _begin(self, resources, runtime):

@@ -58,6 +58,7 @@ together are an error.
 | `--list-decisions [N]` | The decision model's last N answers (default 20), from `data/decisions.sqlite` |
 | `--check-decider` | Send one test question to the decision model and print the result |
 | `--rebuild-memory` | After changing the embedding model: index the saved memories again (asks first; `--yes` skips the question) |
+| `--setup-voice` | Download the files [dictation](terminal.md#speaking-instead-of-typing) needs (asks first; `--yes` skips the question) |
 | `--index-docs FOLDER` | Rebuild the document index from the `.md` and `.txt` files in FOLDER |
 | `--clear-sandbox` | Delete everything the agent created in the OpenShell sandbox, for every user and chat; asks first, `--yes` skips |
 | `--tidy-sandbox` | With `--user`: move the old shared `/sandbox` files into that user's `old-files` chat and delete the old `.venv` and `.cache` |

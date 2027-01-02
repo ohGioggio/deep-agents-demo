@@ -35,6 +35,7 @@ SANDBOX_ISOLATIONS = ("chat", "none")
 # The decision-model dialects (kept equal to providers.decisions.DECIDERS.names() by a test, so
 # this module never imports the provider).
 DECIDER_PROVIDERS = ("decisions",)
+VOICE_LANGUAGES = ("en", "it")
 DEFAULT_CHAT_URL = "https://api.openai.com/v1"  # where the chat goes when OPENAI_BASE_URL is blank
 DEFAULT_EMBEDDING_URL = "https://api.openai.com/v1"
 PLACEHOLDERS = {"your-api-key", "your-model-id"}
@@ -163,6 +164,11 @@ class DeciderSettings:
 
 
 @dataclass(frozen=True)
+class VoiceSettings:
+    language: str = "en"  # what dictation listens for at start; F3 changes it
+
+
+@dataclass(frozen=True)
 class Paths:
     data: Path = DATA
     workspace: Path = WORKSPACE
@@ -216,6 +222,7 @@ class Settings:
     memory: MemorySettings = field(default_factory=MemorySettings)
     sandbox: SandboxSettings = field(default_factory=SandboxSettings)
     decider: DeciderSettings = field(default_factory=DeciderSettings)
+    voice: VoiceSettings = field(default_factory=VoiceSettings)
     rag_enabled: bool = True
     requests_per_minute: float = 0.0  # 0 = no cap
     request_timeout: float = 120.0    # seconds a chat request may take before it is retried
@@ -352,6 +359,7 @@ class Settings:
                 openshell_workdir=get("OPENSHELL_WORKDIR", "/sandbox"),
                 isolation=isolation,
             ),
+            voice=VoiceSettings(language=choice("VOICE_LANGUAGE", "en", VOICE_LANGUAGES)),
             file_output=file_output,
             rag_enabled=flag("RAG_ENABLED"),
             requests_per_minute=requests_per_minute,

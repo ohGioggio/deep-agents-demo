@@ -59,6 +59,42 @@ agents, after `/image ` the PNG and JPG files in the folder you type, and after
 list. The menu and the box resize with the terminal. All commands are listed in
 [commands](commands.md).
 
+## Speaking instead of typing
+
+Press `F2`, speak Italian or English, and press `F2` again: your words are in the
+input box, for you to check, change and send. It runs on your computer: no sound
+is saved or sent, and nothing is sent to the chat until you press `Enter`.
+
+Set it up once:
+
+```bash
+uv sync --locked --extra voice
+uv run deep-agents-demo --setup-voice
+```
+
+`uv sync` removes the extras you don't name: add `--extra attach` if you use it.
+`--setup-voice` lists three files (35 MB, from GitHub and Hugging Face), asks, and
+checks each one. On Linux, also install PortAudio (`sudo apt install libportaudio2`).
+
+| Key | Does |
+| --- | --- |
+| `F2` | speak; again: stop, and put the text at the cursor |
+| `F3` | change the language, shown in the frame (`EN`, `IT`); `VOICE_LANGUAGE` is the one at start |
+| `Esc` | drop the recording |
+
+- **Grey text** above the line shows what is heard so far. It can still change while you
+  speak. On a computer that can't keep up, the text comes only at the end.
+- `Enter` does nothing until the recording has ended, so half a message is never sent.
+- A recording ends by itself after 2 minutes.
+- A dictated `/` never starts a command. Approvals are always typed.
+- **Set the right language:** with the wrong one, the text is nonsense.
+- **Check names and mixed sentences.** In a small test (ten sentences, one person), 1 Italian word of 58
+  was wrong, 5 English of 44, and 5 of 37 in Italian with English words such as "pull request".
+
+Dictation uses [TinyASR](https://github.com/dkaraush/tinyasr) and the Silero voice detector
+in its model files (TinyASR's code and models are published under Apache 2.0), run by
+[Wasmtime](https://wasmtime.dev) without access to your files or the network.
+
 ## Stopping a reply
 
 `Ctrl+C` while the agent replies stops that reply and keeps the chat (the screen

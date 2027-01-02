@@ -36,7 +36,7 @@ jobs:
           python-version: "3.13"
           enable-cache: true
       - name: Install dependencies
-        run: uv sync --locked
+        run: uv sync --locked --extra voice
       - name: Mypy (folders in pyproject.toml)
         run: uvx mypy@2.5.0 --python-executable .venv/bin/python
 
@@ -62,7 +62,8 @@ jobs:
           enable-cache: true
 
       - name: Install dependencies
-        run: uv sync --locked
+        # With the voice extra on Windows, without it on Linux: both must work.
+        run: uv sync --locked ${{ matrix.os == 'windows-latest' && '--extra voice' || '' }}
 
       - name: Check CLI entry point
         run: uv run deep-agents-demo --help
