@@ -3,6 +3,7 @@
 It listens on 127.0.0.1 only, on a free port, with a key made for this run, and gets none of the
 app's own keys. It starts without waiting, so the chat opens at once; the first search waits for it.
 """
+import atexit
 import os
 import secrets
 import shutil
@@ -105,6 +106,7 @@ class LlamaServer:
         self._began = 0.0
         self._job = None
         self._log = tempfile.TemporaryFile()  # only its last line is read, when the start fails
+        atexit.register(self.close)  # for a caller that forgets
 
     def start(self) -> None:
         """Start the program without waiting for it. A failure is reported by the first request."""
@@ -184,6 +186,7 @@ class LlamaServer:
                 process.wait(5)
 
     def close(self) -> None:
+        atexit.unregister(self.close)
         self._closed = True  # no new start from here on
         self._stop()  # first, so that a request waiting for the model gives the lock back
         with self._lock:

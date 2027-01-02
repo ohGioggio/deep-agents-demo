@@ -6,6 +6,7 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 from qdrant_client import QdrantClient, models
 
 from deep_agents_demo.core.secrets import redact
+from deep_agents_demo.persistence.index_record import DOCUMENTS, made_by_another, write_record
 
 
 class DocumentError(ValueError):
@@ -18,7 +19,11 @@ class DocumentIndex:
 
     def __init__(self, data, embeddings, close_embeddings=False):
         self.client = QdrantClient(path=str(data / "document_vectors"))
+        self.record = data / DOCUMENTS
         self.embeddings, self.close_embeddings = embeddings, close_embeddings
+
+    def _model(self) -> str:
+        return str(getattr(self.embeddings, "model", ""))
 
     def index(self, folder):
         paths = sorted(p for p in folder.rglob("*")
@@ -36,29 +41,37 @@ class DocumentIndex:
             raise DocumentError("No nonempty .md or .txt documents; existing index preserved.")
         # Finish embedding before replacing the old collection.
         vectors = self.embeddings.embed_documents([c["text"] for c in chunks])
+        everything = models.FilterSelector(filter=models.Filter())
         if self.client.collection_exists(self.collection):
+            # Local-mode qdrant-client 1.20 can keep old points across delete/create: emptied before,
+            # or vectors of another size would be found in the new collection, and after.
+            self.client.delete(self.collection, wait=True, points_selector=everything)
             self.client.delete_collection(self.collection)
         self.client.create_collection(self.collection, vectors_config=models.VectorParams(
             size=len(vectors[0]), distance=models.Distance.COSINE,
         ))
-        # Local-mode qdrant-client 1.20 can keep old points across delete/create,
-        # so clear the recreated collection explicitly to drop stale chunks.
-        self.client.delete(self.collection, wait=True,
-                           points_selector=models.FilterSelector(filter=models.Filter()))
+        self.client.delete(self.collection, wait=True, points_selector=everything)
         points = [models.PointStruct(
             id=str(uuid.uuid5(uuid.NAMESPACE_URL, c["source"] + ":" + str(c["chunk"]))),
             vector=v, payload=c,
         ) for c, v in zip(chunks, vectors, strict=True)]
         for i in range(0, len(points), 100):
             self.client.upsert(self.collection, points=points[i:i + 100], wait=True)
+        write_record(self.record, self._model(), len(vectors[0]))
         return len(points)
 
     def search(self, query):
         if not self.client.collection_exists(self.collection):
             return "No documents indexed. Run: uv run deep-agents-demo --index-docs docs"
+        vector = self.embeddings.embed_query(query)
+        size = self.client.get_collection(self.collection).config.params.vectors.size  # type: ignore[union-attr]
+        made = made_by_another(self.record, self._model(), len(vector), size)
+        if made:
+            raise DocumentError(f"the documents were indexed with {made}, not {self._model()}: "
+                                "run uv run deep-agents-demo --index-docs FOLDER again")
         hits = self.client.query_points(
             collection_name=self.collection,
-            query=self.embeddings.embed_query(query), limit=4, with_payload=True,
+            query=vector, limit=4, with_payload=True,
         ).points
         return json.dumps([{
             "source": payload["source"], "chunk": payload["chunk"],

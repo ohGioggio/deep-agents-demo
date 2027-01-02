@@ -121,6 +121,44 @@ URL; otherwise set `EMBEDDING_API_KEY`. The same rule holds for `MEMORY_API_KEY`
 and `MEMORY_BASE_URL`. `API_TIMEOUT_SECONDS` applies to embedding requests too.
 All settings are in [configuration](configuration.md).
 
+### Embeddings on your computer
+
+With `EMBEDDING_PROVIDER=local`, [EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2)
+runs on your computer through [llama.cpp](https://github.com/ggml-org/llama.cpp). It needs no
+key, and no text is sent out to be embedded.
+
+1. Install llama.cpp, or use the one that came with Unsloth.
+2. Download `embeddinggemma-2-Q8_0.gguf` (310 MB) from
+   [ggml-org/embeddinggemma-2-GGUF](https://huggingface.co/ggml-org/embeddinggemma-2-GGUF).
+3. In `.env`:
+
+```dotenv
+EMBEDDING_PROVIDER=local
+EMBEDDING_MODEL_FILE=/path/to/embeddinggemma-2-Q8_0.gguf
+```
+
+The app starts the model in the background and stops it when you leave. It uses about 300 MB of
+memory; a search took about 30 ms on a laptop processor. With `EMBEDDING_DEVICE=auto` it uses
+the graphics card when llama.cpp can. To use a server you run yourself, set `EMBEDDING_BASE_URL`
+to it instead of the file; only an address on this computer is accepted.
+
+The app adds EmbeddingGemma's own labels to each text, so another model may find less.
+
+### Changing the embedding model
+
+Vectors of two models can't be compared. After a change the app says so, replies without
+memories, and waits for you to index them again:
+
+```bash
+uv run deep-agents-demo --rebuild-memory
+uv run deep-agents-demo --index-docs docs
+```
+
+The first asks before it starts, covers every user's memories, and keeps the old index in
+`data/memory_vectors.before-<date>`. To go back, restore the old settings, put that folder back
+as `data/memory_vectors` and delete `data/memory_index.json`. Memories saved after the change
+are only in the new index.
+
 ### NVIDIA NIM embeddings
 
 ```dotenv

@@ -4,7 +4,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from deepagents.backends import FilesystemBackend
 from langchain_core.messages import AIMessage, HumanMessage
@@ -98,7 +98,7 @@ class RecallFailureTests(AgentCase):
             fake.close = lambda: None
             fake.search_error = down()
             with patch.object(resources_module, "make_memory", lambda *a: fake), \
-                    patch.object(resources_module, "embeddings", lambda *a: None):
+                    patch.object(resources_module, "embeddings", lambda *a: Mock()):
                 with resources_module.Resources.open(settings, warn=notes.append) as resources:
                     AutoRecallMiddleware(MemoryService(resources.memory, "alice")).recalled("q")
         self.assertEqual(len(notes), 1, notes)

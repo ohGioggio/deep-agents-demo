@@ -148,11 +148,14 @@ class CompatibleEmbeddings(Embeddings):
 
 class Mem0EmbeddingAdapter:
     """Adapter for the embedding_model interface in locked Mem0 2.2.1."""
-    def __init__(self, embeddings, dimensions):
+    def __init__(self, embeddings, dimensions, problem=None):
         self.embeddings = embeddings
+        self.problem = problem  # why the saved vectors can't be used with this model, or None
         self.dimensions = dimensions
 
     def embed_batch(self, texts, memory_action=None):
+        if self.problem:
+            raise ValueError(self.problem)
         mode = "query" if memory_action == "search" else "passage"
         vectors = self.embeddings._embed(list(texts), mode)
         if any(len(v) != self.dimensions for v in vectors):

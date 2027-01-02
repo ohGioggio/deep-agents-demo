@@ -259,7 +259,7 @@ The code layout and where data is stored are in [Architecture](guides/architectu
 | macOS 15+ on Apple silicon | Macs only | The library that checks PDFs has no ready-made version for older or Intel Macs |
 | [uv](https://docs.astral.sh/uv/) | Everything | Manages the environment and lockfile |
 | Chat model with tool calling | Everything | Any OpenAI-compatible endpoint |
-| Embedding model | Memory and document search | OpenAI or NVIDIA NIM |
+| Embedding model | Memory and document search | OpenAI, NVIDIA NIM or your computer (llama.cpp) |
 | OpenShell CLI + Docker | Local sandbox only | Linux, macOS; Windows via WSL 2 + Docker Desktop (experimental) |
 | Daytona API key | Remote sandbox only | Optional |
 
@@ -388,6 +388,7 @@ The settings most people need. Everything has a default except the first two.
 | `AGENT_MODEL` | required | Chat model ID |
 | `OPENAI_BASE_URL` | OpenAI | Any OpenAI-compatible endpoint |
 | `EMBEDDING_API_KEY` | the chat key, same scheme, host and port only | Key for embeddings |
+| `EMBEDDING_PROVIDER` | `auto` | `local` runs the embedding model on your computer |
 | `EMBEDDING_MODEL` | `text-embedding-3-small` | Set with `EMBEDDING_BASE_URL` and `EMBEDDING_DIMENSIONS` |
 | `MEMORY_ENABLED` | `true` | Long-term memory |
 | `RAG_ENABLED` | `true` | The `search_docs` tool |
@@ -416,6 +417,8 @@ In full: [Architecture](guides/architecture.md).
 - **"Fill in OPENAI_API_KEY and AGENT_MODEL".** `.env` is missing or still has the placeholder values. It must sit in the project root.
 - **"Set EMBEDDING_API_KEY".** Your chat endpoint is not where embeddings go, so the chat key isn't sent there. Set the key, or turn off `MEMORY_ENABLED` and `RAG_ENABLED`.
 - **Qdrant says the storage folder is already accessed by another instance.** Another chat or indexing run has `data/` open. Close it.
+- **"DEGRADED function cannot be invoked" from NVIDIA.** The hosted embedding model is down. Wait, or [run one on your computer](guides/memory-and-documents.md#embeddings-on-your-computer).
+- **"The memories were indexed with ...".** You changed the embedding model. Close the app and run `uv run deep-agents-demo --rebuild-memory`.
 - **"Error code: 500 - service inference failed" from NVIDIA,** often while indexing. It means a rejected batch or the rate limit. Set `EMBEDDING_BATCH_SIZE=1` and `API_REQUESTS_PER_MINUTE=40`.
 - **"no active gateway", or the OpenShell sandbox isn't found.** Run `openshell status` and check Docker. Create the sandbox with the command in the message, or set `OPENSHELL_SANDBOX_NAME` to match it.
 

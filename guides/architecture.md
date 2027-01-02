@@ -38,6 +38,7 @@ src/deep_agents_demo/
 │   ├── embeddings.py       #   OpenAI / NVIDIA-compatible embeddings
 │   ├── decisions.py        #   the decision model over HTTP
 │   ├── retry.py            #   one retry policy for the app's own HTTP calls
+│   ├── llama_server.py     #   the embedding model on this computer (llama.cpp)
 │   ├── rate_limit.py       #   one request cap shared by chat, embeddings and the decision model
 │   ├── usage.py            #   model usage of the running turn
 │   └── registry.py         #   named providers registered with a decorator

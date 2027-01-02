@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from deep_agents_demo.config import DEFAULT_CHAT_URL, SettingsError
 from deep_agents_demo.core.secrets import find_secrets, redact
 from deep_agents_demo.features.memory.updates import UPDATE_CANDIDATES, MemoryDecider
+from deep_agents_demo.persistence.index_record import MEMORIES, made_by_another, write_record
 from deep_agents_demo.providers.embeddings import Mem0EmbeddingAdapter, error_text
 
 
@@ -29,6 +30,23 @@ for _name in ("mem0.utils.spacy_models", "mem0.vector_stores.qdrant"):
     logging.getLogger(_name).addFilter(_OptionalExtrasFilter())
 
 
+COLLECTION, ENTITIES, VECTORS = "user_memories", "user_memories_entities", "memory_vectors"  # Mem0 names the second
+
+
+def index_problem(client, record, model: str, dimensions: int) -> str | None:
+    """Why the saved vectors don't fit this embedding model, or None (then the record is brought up to date)."""
+    saved = {name: client.get_collection(name).config.params.vectors.size
+             for name in (COLLECTION, ENTITIES) if client.collection_exists(name)}
+    empty = not any(client.count(name).count for name in saved)
+    for size in saved.values():
+        made = made_by_another(record, model, dimensions, size)
+        if made and not (empty and size == dimensions):
+            return (f"the memories were indexed with {made}, not {model}: close the app and run "
+                    "uv run deep-agents-demo --rebuild-memory")
+    write_record(record, model, dimensions)
+    return None
+
+
 def make_memory(data, memory_settings, embedding_settings, embeddings):
     """Mem0 with a local Qdrant index in ``data``.
 
@@ -46,8 +64,8 @@ def make_memory(data, memory_settings, embedding_settings, embeddings):
     memory = Memory.from_config({
         "history_db_path": str(data / "mem0_history.sqlite"),
         "vector_store": {"provider": "qdrant", "config": {
-            "collection_name": "user_memories",
-            "path": str(data / "memory_vectors"), "on_disk": True,
+            "collection_name": COLLECTION,
+            "path": str(data / VECTORS), "on_disk": True,
             "embedding_model_dims": dimensions,
         }},
         "llm": {"provider": "openai", "config": {
@@ -57,13 +75,15 @@ def make_memory(data, memory_settings, embedding_settings, embeddings):
             "openai_base_url": memory_settings.base_url or DEFAULT_CHAT_URL,
         }},
         "embedder": {"provider": "openai", "config": {
-            "model": embedding_settings.model, "api_key": embedding_settings.api_key,
-            "openai_base_url": embedding_settings.base_url,
+            # replaced below, but Mem0 makes its client first and wants a key: a local model has neither
+            "model": embedding_settings.model, "api_key": embedding_settings.api_key or "unused",
+            "openai_base_url": embedding_settings.base_url or "http://127.0.0.1:9/v1",
         }},
     })
     # Mem0's stock OpenAI embedder does not send NVIDIA's input_type.
     # Use a shared adapter for add/update=passage and search=query.
-    memory.embedding_model = Mem0EmbeddingAdapter(embeddings, dimensions)
+    problem = index_problem(memory.vector_store.client, data / MEMORIES, embedding_settings.model, dimensions)
+    memory.embedding_model = Mem0EmbeddingAdapter(embeddings, dimensions, problem)
     return memory
 
 

@@ -54,6 +54,8 @@ def parse_args(argv=None):
     parser.add_argument("--user", default=None, help="Mem0 user namespace; not authentication (default: demo-user)")
     parser.add_argument("--index-docs", metavar="FOLDER",
                         help="Rebuild RAG index from .md/.txt files in FOLDER, then exit")
+    parser.add_argument("--rebuild-memory", action="store_true",
+                        help="After changing the embedding model: index the saved memories again, then exit")
     parser.add_argument("--prompt", help="Run one prompt instead of interactive chat (prints the answer)")
     parser.add_argument("--verbose", action="store_true",
                         help="With --prompt, print every step (tool calls, subagents), not just the answer")
@@ -106,7 +108,7 @@ def check_values(args) -> None:
 
 # The flags that each run one thing and exit: at most one per run.
 ACTION_FLAGS = (("clear_sandbox", "--clear-sandbox"), ("tidy_sandbox", "--tidy-sandbox"),
-                ("check_decider", "--check-decider"), ("list_threads", "--list-threads"),
+                ("check_decider", "--check-decider"), ("rebuild_memory", "--rebuild-memory"), ("list_threads", "--list-threads"),
                 ("list_files", "--list-files"), ("show_thread", "--show-thread"),
                 ("delete_thread", "--delete-thread"), ("rename_thread", "--rename-thread"),
                 ("runs", "--runs"), ("list_decisions", "--list-decisions"), ("show_run", "--show-run"),
@@ -138,6 +140,8 @@ def dispatch(settings: Settings, args) -> None:
         commands.tidy_openshell_sandbox(settings, args.user if args.user_given else None, args.dry_run)
     elif args.check_decider:
         commands.check_decider(settings)
+    elif args.rebuild_memory:
+        commands.rebuild_memory(settings, yes=args.yes)
     elif args.list_threads:
         commands.list_threads(settings, args.user, args.thread)
     elif args.list_files is not None:

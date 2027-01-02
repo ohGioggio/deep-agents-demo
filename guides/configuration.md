@@ -34,10 +34,13 @@ Used by memory and by `search_docs`. See [Memory and documents](memory-and-docum
 | --- | --- | --- |
 | `RAG_ENABLED` | `true` | The `search_docs` tool |
 | `EMBEDDING_MODEL` | `text-embedding-3-small` | Embedding model |
-| `EMBEDDING_PROVIDER` | `auto` | `auto`, `openai` or `nvidia` |
+| `EMBEDDING_PROVIDER` | `auto` | `auto`, `openai`, `nvidia` or [`local`](memory-and-documents.md#embeddings-on-your-computer) |
 | `EMBEDDING_API_KEY` | see [keys](#which-key-goes-to-which-host) | Embedding key |
 | `EMBEDDING_BASE_URL` | `https://api.openai.com/v1` | Embedding endpoint, independent of the chat endpoint |
-| `EMBEDDING_DIMENSIONS` | `1536` | Must be the model's real output width |
+| `EMBEDDING_MODEL_FILE` | none | With `local`: the `.gguf` file. The model, URL and key settings are then ignored |
+| `EMBEDDING_DEVICE` | `auto` | With `local`: `auto` (the graphics card if llama.cpp can use one), `gpu` or `cpu` |
+| `LLAMA_SERVER` | found by itself | With `local`: the `llama-server` program, if it isn't on `PATH` or installed by Unsloth |
+| `EMBEDDING_DIMENSIONS` | `1536` (`768` with `local`) | Must be the model's real output width |
 | `EMBEDDING_BATCH_SIZE` | `16` | Texts per request; set `1` for NVIDIA's hosted `nemotron-3.5-embed-8b` |
 
 Set the NVIDIA values together:

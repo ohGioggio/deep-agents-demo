@@ -41,8 +41,8 @@ AGENT_MODEL=your-model-name
   remembers the size that works, and retries single texts with waits of up to a
   minute. To avoid the errors, set `EMBEDDING_BATCH_SIZE=1` and
   `API_REQUESTS_PER_MINUTE=40`.
-- **Switched embedding models.** Rebuild the document index with `--index-docs
-  docs` and recreate the memory index. Never mix embeddings from different models.
+- **Switched embedding models.** Run `--rebuild-memory` and `--index-docs docs`; see
+  [Changing the embedding model](memory-and-documents.md#changing-the-embedding-model).
 
 ## Skills
 

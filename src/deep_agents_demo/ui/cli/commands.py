@@ -12,6 +12,7 @@ from pathlib import Path
 from deep_agents_demo.config import Settings
 from deep_agents_demo.core.secrets import redact
 from deep_agents_demo.features.documents.index import DocumentError
+from deep_agents_demo.features.memory.rebuild import RebuildError, count_memories, rebuild_memories
 from deep_agents_demo.features.sandbox.providers import clear_sandbox
 from deep_agents_demo.persistence.decisions import DecisionLog
 from deep_agents_demo.persistence.outputs import OutputStore
@@ -19,6 +20,7 @@ from deep_agents_demo.persistence.runs import RunStore
 from deep_agents_demo.startup.resources import (
     decider_problem,
     document_index,
+    embeddings,
     make_decider,
     sandbox_backend,
 )
@@ -62,6 +64,30 @@ def index_docs(settings: Settings, folder: Path) -> None:
         raise SystemExit(1) from None
     finally:
         index.close()
+
+
+def rebuild_memory(settings: Settings, yes: bool = False, ask=input) -> None:
+    """Index the saved memories again with the embedding model the settings name now."""
+    data, chosen = settings.paths.data, settings.embeddings
+    with opening_features():
+        embedder = embeddings(settings, warn=lambda message: show(visible(message, strict=True), file=sys.stderr))
+    try:
+        count = count_memories(data)
+        if not count:
+            show("No memories are saved yet; the next one is indexed with the new model."
+                 if not (data / "memory_vectors").is_dir() else "No memories are saved; the empty index is made again.")
+        elif not yes and not confirm(f"Index {count} memories (every user's) again with {one_row(chosen.model)}? "
+                                     "The old index is kept in a dated folder.", ask):
+            show("Nothing was changed.")
+            return
+        if (data / "memory_vectors").is_dir():
+            count, backup = rebuild_memories(data, embedder, chosen.model, chosen.dimensions)
+            show(f"Indexed {count} memories with {one_row(chosen.model)}. The old index is in {backup}")
+    except RebuildError as error:
+        print(one_row(error, strict=True), file=sys.stderr)
+        raise SystemExit(1) from None
+    finally:
+        embedder.close()
 
 
 def clear_openshell_sandbox(settings: Settings, yes: bool = False, ask=input) -> None:

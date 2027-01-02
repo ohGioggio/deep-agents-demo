@@ -47,7 +47,7 @@ file gives one line that says what to set.
 New `providers/llama_server.py`, new `tests/test_llama_server.py` (with a stand-in program), `startup/resources.py`.
 - Started at the first search or in the background after the box opens; one for the app, shared by agents.
 - Ready check with a time limit; stopped on a normal end, Ctrl+C and an error. Stopped unexpectedly: started once more.
-- `auto` asks `--list-devices`; no card or too little memory means the processor.
+- `auto` leaves the choice to llama.cpp, which fits the model to the card's free memory; `gpu` asks `--list-devices`.
 
 ## Task 4: never mix two models
 `features/memory/service.py`, `features/documents/index.py`, tests. Each index records the model and vector size that
@@ -58,7 +58,7 @@ from before: its vector size is compared.
 New `features/memory/rebuild.py`, `ui/cli/main.py`, tests. `--rebuild-memory` counts the memories, asks, copies the old
 index to a dated folder, embeds the saved texts in a new index, checks counts and ids, and only then swaps. Interrupted
 or failed: the old index is still in place. Every user's memories, with ids, dates and owners unchanged. First read
-which collections Mem0 2.2.1 keeps there. Documents: `--index-docs` already replaces its index.
+which collections Mem0 2.2.1 keeps there. Documents: `--index-docs` replaces its index (it failed for another vector size on Windows: fixed).
 
 ## Task 6: the guides
 README, `guides/configuration.md`, `guides/memory-and-documents.md`: turning it on, where to get llama.cpp and the
