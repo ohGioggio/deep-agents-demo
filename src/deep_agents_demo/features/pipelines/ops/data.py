@@ -169,7 +169,7 @@ def _quoted_lines(text: str) -> list[str]:
             body = _escape(content, line_start=True)
             if _TASK.match(content):
                 body = "\\" + body
-            if kind == "-":
+            if kind == "-" or digits is None:
                 out.append("- " + body)
                 prev = None
             else:

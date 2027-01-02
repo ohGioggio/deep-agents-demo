@@ -105,7 +105,8 @@ def _ole_names(data: bytes) -> set[str]:
         while more < OLE_LAST and len(tables) <= len(data) // size + 109:
             *found, more = sector(more)
             tables += found
-        entries, number, seen = [], struct.unpack_from("<I", data, 48)[0], set()
+        entries, number = [], struct.unpack_from("<I", data, 48)[0]
+        seen: set[int] = set()
         while number < OLE_LAST and number not in seen and len(seen) < 4096:
             seen.add(number)
             start = (number + 1) * size
@@ -153,8 +154,8 @@ def sniff_kind(name: str, data: bytes) -> str:
     if data.startswith(b"{\\rtf"):
         return "rtf"
     if data.startswith(OLE_MAGIC):
-        names = _ole_names(data)
-        return next((kind for stream, kind in OLE_STREAMS if stream in names), "binary")
+        streams = _ole_names(data)
+        return next((kind for stream, kind in OLE_STREAMS if stream in streams), "binary")
     if data.startswith(b"PK\x03\x04"):
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as archive:

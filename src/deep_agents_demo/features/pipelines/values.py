@@ -197,16 +197,17 @@ def _resolve_one_of(value: dict, inputs: dict, results: dict) -> Any:
     alts = value["one_of"]
     if extra or not isinstance(alts, list):
         raise ValueResolutionError("one_of takes a list and an optional else")
-    ran = []
+    ran, names = [], []
     for alt in alts:
         target = ref_target(alt)
         if target is None or target[0] != "nodes":
             raise ValueResolutionError("every one_of alternative must be a $ref to a node")
         if target[1] in results:
             ran.append(alt)
+            names.append(target[1])
     if len(ran) > 1:
         raise ValueResolutionError("more than one one_of alternative ran: "
-                                   + ", ".join(ref_target(a)[1] for a in ran))
+                                   + ", ".join(names))
     if ran:
         return resolve(ran[0], inputs, results)
     if "else" in value:

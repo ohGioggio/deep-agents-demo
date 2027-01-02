@@ -87,7 +87,7 @@ class OpenShellBackend(BaseSandbox):
 
     def workdir_now(self) -> str:
         """The current chat folder, or the plain working directory when not isolating."""
-        return self._scope.folder(self._workdir) if self._jailed else self._workdir
+        return self._scope.folder(self._workdir) if self._jailed and self._scope is not None else self._workdir
 
     def maintenance(self, command, *, timeout=None):
         """Run a command unjailed (for the app's own housekeeping, never the agent's tools)."""

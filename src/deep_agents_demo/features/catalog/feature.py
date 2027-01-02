@@ -1,10 +1,11 @@
 """Example tools: a fictional 3D asset catalog and the tools that query it."""
 import json
+from typing import Any
 
 from deep_agents_demo.core.feature import Feature
 
 # Deliberately fictional data, so this example needs only a model API key.
-CATALOG = [
+CATALOG: list[dict[str, Any]] = [
     {"id": "oak", "category": "tree", "style": "realistic", "triangles": 12000},
     {"id": "pine", "category": "tree", "style": "realistic", "triangles": 8000},
     {"id": "sedan", "category": "car", "style": "realistic", "triangles": 18000},

@@ -88,7 +88,7 @@ def split_agent_md(text: str) -> tuple[dict, str]:
         front = load_yaml(match.group(1)) if match else None
     except ValueError:
         front = None
-    if not isinstance(front, dict):
+    if match is None or not isinstance(front, dict):
         return {}, text
     return front, match.group(2).strip()
 

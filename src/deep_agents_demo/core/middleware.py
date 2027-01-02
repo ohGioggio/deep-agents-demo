@@ -6,8 +6,9 @@ from typing import Annotated, NotRequired
 
 from langchain.agents.middleware import AgentMiddleware, AgentState, hook_config
 from langchain.agents.middleware.types import PrivateStateAttr
-from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, ToolMessage
 
+from deep_agents_demo.core.messages import with_system_note
 from deep_agents_demo.core.tools import shell_block, tool_name
 
 
@@ -101,14 +102,7 @@ class ToolAccess(AgentMiddleware):
         note = self._note(request.state)
         if not note:
             return request.override(tools=tools)
-        system = request.system_message
-        if system is None:
-            message = SystemMessage(content=note.lstrip())
-        elif isinstance(system.content, str):
-            message = SystemMessage(content=system.content + note)
-        else:
-            message = SystemMessage(content=[*system.content, {"type": "text", "text": note}])
-        return request.override(tools=tools, system_message=message)
+        return with_system_note(request.override(tools=tools), note)
 
     def refusal(self, request) -> ToolMessage | None:
         name = request.tool_call["name"]

@@ -12,14 +12,13 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from deepagents.backends import CompositeBackend, FilesystemBackend
 from langchain.agents.middleware import AgentMiddleware
 from langchain.tools import ToolRuntime, tool
-from langchain_core.messages import SystemMessage
-
-from deepagents.backends import CompositeBackend, FilesystemBackend
 
 from deep_agents_demo.core.delivery import DeliveryRefused
 from deep_agents_demo.core.feature import Feature
+from deep_agents_demo.core.messages import with_system_note
 from deep_agents_demo.features.files.fields import strip_outside_fields
 from deep_agents_demo.features.files.validate import (
     BINARY_KINDS,
@@ -31,7 +30,12 @@ from deep_agents_demo.features.files.validate import (
     validate,
 )
 from deep_agents_demo.models.media import IMAGE_KINDS
-from deep_agents_demo.persistence.outputs import OutputFile, OutputStore, binary_summary, change_summary
+from deep_agents_demo.persistence.outputs import (
+    OutputFile,
+    OutputStore,
+    binary_summary,
+    change_summary,
+)
 
 MODES = ("auto", "always", "never")
 
@@ -108,7 +112,7 @@ def deliver_file(outputs: OutputStore, user: str, chat: str, name: str, content:
     except ValueError as error:
         raise DeliveryRefused(str(error)) from None
     try:
-        removed = []
+        removed: list[str] = []
         if name.endswith(".pdf"):  # what is kept is the checked copy, so a reader sees only what was checked
             copy, problem = check_pdf(name, content)
             content = copy or content
@@ -198,14 +202,7 @@ class DeliveredFilesNote(AgentMiddleware):
             return request
         note = ("\n\nFiles delivered in this chat: "
                 + ", ".join(f"{f.name} (v{f.version})" for f in files) + ".")
-        system = request.system_message
-        if system is None:
-            return request.override(system_message=SystemMessage(content=note.lstrip()))
-        if isinstance(system.content, str):
-            content = system.content + note
-        else:
-            content = [*system.content, {"type": "text", "text": note}]
-        return request.override(system_message=SystemMessage(content=content))
+        return with_system_note(request, note)
 
     def wrap_model_call(self, request, handler):
         return handler(self._with_files(request))

@@ -7,8 +7,15 @@ from typing import TYPE_CHECKING
 from deep_agents_demo.features.orchestration.limits import _WrapUp
 from deep_agents_demo.features.orchestration.pool import DaemonPool
 from deep_agents_demo.features.orchestration.room_decisions import parse_position
-from deep_agents_demo.features.orchestration.runner import LockedSink, _RunFailed, _StepRun
-from deep_agents_demo.features.orchestration.swarms import WorkerAccess, _RefuseApprovals
+from deep_agents_demo.features.orchestration.runner import (
+    LockedSink,
+    _RunFailed,
+    _StepRun,
+)
+from deep_agents_demo.features.orchestration.swarms import (
+    WorkerAccess,
+    _RefuseApprovals,
+)
 from deep_agents_demo.models.agents import READ_ONLY
 from deep_agents_demo.models.events import StepStarted
 
@@ -48,7 +55,9 @@ class _Openings:
     opening does (on its own thread), and finishes once, whichever comes first: its run's end or a stop."""
 
     def __init__(self, runner: "RoomRunner"):
-        self.runner, self.lock, self.started, self.closed = runner, threading.Lock(), [], set()
+        self.runner, self.lock = runner, threading.Lock()
+        self.started: list[_StepRun] = []
+        self.closed: set[str] = set()
 
     def start(self, name: str, number: int, total: int) -> _StepRun:
         step = _StepRun("room", number, total, name)
@@ -89,7 +98,7 @@ class OpeningRound:
         interaction) ends the room the way a cut turn does. Returns (turns used, the exception that
         ends the room or None)."""
         runner = self.runner
-        read_only = getattr(runner.make, "read_only", frozenset()) if runner.max_parallel > 1 else frozenset()
+        read_only: frozenset[str] = getattr(runner.make, "read_only", frozenset()) if runner.max_parallel > 1 else frozenset()
         parallel = [name for name in names if name in read_only][:max(0, runner.max_turns - turns)]
         others = [name for name in names if name not in parallel]
         held: dict[str, tuple[str, str]] = {}  # participant -> (status, text) of its opening

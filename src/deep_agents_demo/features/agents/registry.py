@@ -10,6 +10,7 @@ Sources, lowest to highest (a higher one wins on a name clash):
 (Installed marketplace agents and the user's agents in SQLite come later.)
 """
 from pathlib import Path
+from typing import Any
 
 from deep_agents_demo.features.agents.builtins import BUILTIN_AGENTS
 from deep_agents_demo.features.agents.files import parse_agent_md
@@ -23,7 +24,8 @@ def load_folder(folder: Path, known_tools) -> tuple[dict, list[str]]:
     """Agents defined by the .md files under ``folder`` (README.md files are notes)."""
     if not folder.is_dir():
         return {}, [f"agent folder {folder} doesn't exist"]
-    found, warnings = {}, []
+    found: dict[str, Any] = {}
+    warnings: list[str] = []
     for path in sorted(folder.rglob("*.md")):
         if path.name.lower() == "readme.md":
             continue

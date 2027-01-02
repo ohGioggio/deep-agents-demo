@@ -104,7 +104,7 @@ def _score_output(args: dict) -> dict:
     known = literal_strings(levels) and levels_problem(levels) is None
     return {"type": "object", "properties": {
         "score": {"type": "number"},
-        "probabilities": _probabilities([str(i) for i in range(len(levels))] if known else None)},
+        "probabilities": _probabilities([str(i) for i in range(len(levels))] if known and levels is not None else None)},
         "required": ["score", "probabilities"]}
 
 

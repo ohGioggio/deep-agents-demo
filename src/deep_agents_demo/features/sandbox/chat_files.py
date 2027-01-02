@@ -132,7 +132,7 @@ class ChatFolders:
         self.workspace, self.forget = workspace, forget
 
     def sandbox_folder(self, chat: str) -> str:
-        return chat_folder(self.root, self.user, chat)
+        return chat_folder(self.root, self.user, chat)  # type: ignore[arg-type]  # a sandbox has a root
 
     def _run(self, command: str) -> str | None:
         try:
@@ -203,10 +203,10 @@ class ChatFolders:
                 problems.append(f"Couldn't move the sandbox folder of {old!r}: {problem}")
         if self.workspace is not None:
             try:
-                source, target = (local_chat_folder(self.workspace, self.user, c) for c in (old, new))
-                if source.exists() and not target.exists():
-                    shutil.move(str(source), str(target))
-                elif source.exists():
+                before, after = (local_chat_folder(self.workspace, self.user, c) for c in (old, new))
+                if before.exists() and not after.exists():
+                    shutil.move(str(before), str(after))
+                elif before.exists():
                     problems.append(f"Couldn't move the local files of {old!r}: {new!r} already has a folder.")
             except (OSError, ValueError) as error:
                 problems.append(f"Couldn't move the local files of {old!r}: {error}")
@@ -215,6 +215,7 @@ class ChatFolders:
     def _delete(self, chat: str) -> list[str]:
         problems = []
         if self.maintain is not None:
+            assert self.root is not None  # a sandbox has a root
             folder = self.sandbox_folder(chat)
             # <root>/<user folder>/<chat>: never the user's folder or the root itself.
             below_root = folder[len(self.root.rstrip("/")):].strip("/").split("/")

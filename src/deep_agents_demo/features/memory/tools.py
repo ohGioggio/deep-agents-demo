@@ -34,7 +34,7 @@ def _recent(runtime: ToolRuntime | None) -> list[str]:
 def memory_tools(service: MemoryService, recall_tool=True):
     """The agent's memory tools: thin JSON wrappers around one user's MemoryService."""
 
-    def remember(fact: str, runtime: ToolRuntime = None) -> str:
+    def remember(fact: str, runtime: ToolRuntime = None) -> str:  # type: ignore[assignment]  # LangChain fills it in
         """Remember a fact or preference only when the user asks to save it.
 
         Secrets (passwords, API keys, tokens, card numbers, private keys) are

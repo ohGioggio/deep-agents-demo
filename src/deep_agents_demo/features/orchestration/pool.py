@@ -34,7 +34,7 @@ class DaemonPool:
     def submit(self, fn, *args, **kwargs) -> Future:
         """Runs ``fn`` in a worker, in a copy of the caller's context: the task's model calls count
         for the chat turn that submitted it, even when the turn has ended since."""
-        future = Future()
+        future: Future = Future()
         context = contextvars.copy_context()
         with self._lock:
             if self._closed:

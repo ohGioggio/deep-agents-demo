@@ -77,6 +77,7 @@ def design(service: PipelineService, make_worker, *, chat_thread: str, name: str
                 warning = (f"Note: {name} changed to revision {candidate.base_revision} while the designer "
                            f"worked; saving will conflict.")
                 request_ = candidate.request
-                candidate.request = replace(request_, summary=f"{warning}\n\n{request_.summary}")
+                if request_ is not None:
+                    candidate.request = replace(request_, summary=f"{warning}\n\n{request_.summary}")
             candidate.base_revision = base[0]  # a change made meanwhile must conflict at save
         return DesignResult(candidate, [], holder.submissions, thread, note)

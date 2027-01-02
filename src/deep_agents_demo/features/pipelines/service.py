@@ -10,7 +10,13 @@ from dataclasses import dataclass, field
 from deep_agents_demo.models.approvals import ApprovalRequest
 from deep_agents_demo.persistence.versioned_store import NEW, VersionedStore
 
-from .definition import NAME_RE, DefinitionError, Diagnostic, canonical_json, parse_definition
+from .definition import (
+    NAME_RE,
+    DefinitionError,
+    Diagnostic,
+    canonical_json,
+    parse_definition,
+)
 from .ops import CATALOG
 from .validate import validate
 from .view import describe
@@ -113,8 +119,9 @@ class PipelineService:
         it is refused later). Other missing capabilities stay unchecked at save, as they always were."""
         if self.capabilities is None or "decider" in self.capabilities or not raw:
             return []
-        nodes = raw.get("nodes") if isinstance(raw.get("nodes"), list) else []
-        ops = (CATALOG.get(n.get("op")) for n in nodes if isinstance(n, dict) and isinstance(n.get("op"), str))
+        nodes = raw.get("nodes")
+        names = (n.get("op") for n in nodes if isinstance(n, dict)) if isinstance(nodes, list) else ()
+        ops = (CATALOG.get(name) for name in names if isinstance(name, str))
         return [NEEDS_DECIDER] if any(op is not None and "decider" in op.needs for op in ops) else []
 
     @staticmethod

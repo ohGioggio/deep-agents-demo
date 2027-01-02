@@ -16,6 +16,7 @@ import uuid
 from concurrent.futures import wait
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 from langgraph.types import interrupt
 
@@ -36,8 +37,8 @@ from deep_agents_demo.features.orchestration.room_decisions import (
 from deep_agents_demo.features.orchestration.room_formats import (
     FORMATS,
     DebatePolicy,
-    format_problem,
     fixed_policy,
+    format_problem,
 )
 from deep_agents_demo.features.orchestration.runner import Runner, _RunFailed
 from deep_agents_demo.features.orchestration.speakers import ModeratorPolicy
@@ -266,7 +267,7 @@ class RoomRunner(Runner):
         thread), get the full input. ``options`` go to ``_run_agent``. Raises _RunFailed or _WrapUp."""
         full = opening_input(self.room_format, question) if prompt is None else self._turn_input(question, prompt)
         sent_full = prompt is None or name not in self.continuing
-        text = full if sent_full else self._new_input(name, prompt)
+        text = full if sent_full or prompt is None else self._new_input(name, prompt)
         thread = self.threads.get(name, f"{self.thread}:room:{self.room_id}:{name}")
         try:
             answer = self._run_agent(name, text, thread, fresh_text=full, **options)
@@ -374,7 +375,7 @@ class RoomRunner(Runner):
         turns = rotation = 0
         openings = list(participants) if (self.opening_round and self.room_format.opening_round) else []
         if self.room_format.policy == "moderator":
-            policy = ModeratorPolicy(self)
+            policy: Any = ModeratorPolicy(self)
         else:
             policy = fixed_policy(self.room_format.policy, lambda who: self.answers.get(who, ""))
         ended_by, summary = "", ""

@@ -171,7 +171,7 @@ def _model(schema: dict, name: str) -> type[BaseModel]:
         # Told in the description, not enforced by pydantic: check_value reports a value over its limit.
         stated = _limit(sub)
         description = " ".join(filter(None, (sub.get("description"), f"({stated})" if stated else "")))
-        extra = {"description": description} if description else {}
+        extra: dict[str, Any] = {"description": description} if description else {}
         if prop in required:
             fields[prop] = (annotation, Field(..., **extra))
         else:
@@ -184,7 +184,7 @@ def _annotation(schema: dict, name: str) -> Any:
     if kind == "object":
         ann: Any = _model(schema, name)
     elif kind == "array":
-        ann = list[_annotation(schema["items"], f"{name}_item")]
+        ann = list[_annotation(schema["items"], f"{name}_item")]  # type: ignore[misc]  # built at run time
     elif kind == "string":
         ann = Literal[tuple(schema["enum"])] if "enum" in schema else str
     else:

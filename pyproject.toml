@@ -53,7 +53,7 @@ lint.ignore = ["UP031", "UP045"]
 
 [tool.mypy]
 # The folders whose types are checked (CI: the Types job); add one when it is clean.
-files = ["src/deep_agents_demo/config.py", "src/deep_agents_demo/core", "src/deep_agents_demo/models", "src/deep_agents_demo/persistence", "src/deep_agents_demo/providers", "src/deep_agents_demo/startup"]
+files = ["src/deep_agents_demo/config.py", "src/deep_agents_demo/core", "src/deep_agents_demo/features", "src/deep_agents_demo/models", "src/deep_agents_demo/persistence", "src/deep_agents_demo/providers", "src/deep_agents_demo/startup"]
 python_version = "3.11"
 check_untyped_defs = true
 follow_imports = "silent"

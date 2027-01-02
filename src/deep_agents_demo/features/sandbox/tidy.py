@@ -82,7 +82,7 @@ def apply_plan(run, plan: TidyPlan) -> list[str]:
         made = run(f"mkdir -p -- {shlex.quote(plan.folder)} && touch -- {shlex.quote(user_folder + '/' + USER_MARKER)}")
         if made.exit_code != 0:
             return [f"Couldn't create {plan.folder}: {(made.output or '').strip()}"]
-    steps = [(f"mv -- {shlex.quote(src)} {shlex.quote(dst)}", f"move {src!r}", None) for src, dst in plan.moves]
+    steps: list[tuple[str, str, int | None]] = [(f"mv -- {shlex.quote(src)} {shlex.quote(dst)}", f"move {src!r}", None) for src, dst in plan.moves]
     steps += [(f"rm -rf -- {shlex.quote(path)}", f"delete {path!r}", DELETE_TIMEOUT) for path in plan.deletes]
     for command, what, timeout in steps:
         result = run(command) if timeout is None else run(command, timeout=timeout)

@@ -111,6 +111,7 @@ class _Checker:
         except ValueResolutionError as exc:
             self.add("unknown_ref", path, str(exc), node=node)
             return None
+        assert target is not None  # it is a $ref
         kind, name, fields = target
         if kind == "inputs":
             spec = self.d.inputs.get(name)
@@ -309,7 +310,7 @@ class _Checker:
             elif isinstance(cond["right"], list):
                 kinds = {_literal_type(v) for v in cond["right"]} - {None}
                 if left is not None and kinds and not all(_comparable(left, k) for k in kinds):
-                    self.add("type_mismatch", path, f"cannot look up a {left} in a list of {', '.join(sorted(kinds))}",
+                    self.add("type_mismatch", path, f"cannot look up a {left} in a list of {', '.join(sorted(map(str, kinds)))}",
                              node=node)
         elif not _comparable(left, right):
             self.add("type_mismatch", path, f"cannot compare {left} {op} {right}", node=node)

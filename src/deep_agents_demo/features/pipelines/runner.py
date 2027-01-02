@@ -8,9 +8,9 @@ import secrets
 import socket
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
-from collections.abc import Callable
 
 from deep_agents_demo.core.quiet import install_quiet_at_exit
 from deep_agents_demo.models.events import FileEvent, StepFinished, StepStarted
@@ -316,7 +316,8 @@ class PipelineRunner:
         run_id, end = self.run_id, self._end
         if end and end["kind"] == "lost":
             return self._lost()
-        status, outputs = "completed", {}
+        status = "completed"
+        outputs: dict[str, Any] = {}
         if end is None:
             try:
                 status, outputs = self._final(definition, inputs, state["results"] if state else {})
@@ -339,11 +340,11 @@ class PipelineRunner:
                     return self._lost()
         self._step_events()
         if end:
-            error = {"node": end["node"], "code": end["code"], "message": end["message"],
-                     "delivered": self._delivered_copy()}
-            if not self.store.finish(run_id, "failed", None, json.dumps(error), pid=self.pid, host=self.host):
+            failure = {"node": end["node"], "code": end["code"], "message": end["message"],
+                       "delivered": self._delivered_copy()}
+            if not self.store.finish(run_id, "failed", None, json.dumps(failure), pid=self.pid, host=self.host):
                 return self._lost()
-            return RunResult(run_id, "failed", {}, error, self._delivered_copy())
+            return RunResult(run_id, "failed", {}, failure, self._delivered_copy())
         if not self.store.finish(run_id, status, outputs, None, pid=self.pid, host=self.host):
             return self._lost()
         return RunResult(run_id, status, outputs, None, self._delivered_copy())
@@ -386,6 +387,7 @@ class PipelineRunner:
     # --- one node ---
     def _run_node(self, node_id: str, state: dict) -> dict:
         run_id, definition, epoch = self.run_id, self._definition, self._epoch
+        assert definition is not None  # set before the first node runs
         with self._lock:
             halted = self._end is not None
         if halted:

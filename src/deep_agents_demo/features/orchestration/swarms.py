@@ -15,13 +15,19 @@ import uuid
 from concurrent.futures import FIRST_COMPLETED, wait
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from langgraph.types import interrupt
 
 from deep_agents_demo.core.middleware import ToolAccess
 from deep_agents_demo.features.orchestration.limits import Budget, _WrapUp
 from deep_agents_demo.features.orchestration.pool import DaemonPool
-from deep_agents_demo.features.orchestration.runner import LockedSink, Runner, _RunFailed, first_line
+from deep_agents_demo.features.orchestration.runner import (
+    LockedSink,
+    Runner,
+    _RunFailed,
+    first_line,
+)
 from deep_agents_demo.models.agents import READ_ONLY
 
 DEFAULT_AGENT = "general-purpose"
@@ -78,7 +84,7 @@ class _Slot:
     input_tokens: int = 0
     output_tokens: int = 0
     seconds: float = 0.0
-    step: object = None
+    step: Any = None  # a _StepRun
     closed: bool = False
 
 
@@ -219,7 +225,8 @@ class SwarmRunner(Runner):
         """Runs ``slots`` on a pool, at most ``max_parallel`` at a time. "done" when they all ran;
         "merge now" or "stop" when the user chose so at a pause; "stop" when stopped (the workers
         still running are cut off and reported stopped)."""
-        pool, queue, active = DaemonPool(self.max_parallel), list(slots), {}
+        pool, queue = DaemonPool(self.max_parallel), list(slots)
+        active: dict[Any, _Slot] = {}
         try:
             try:
                 result = self._drive(pool, goal, total, queue, active)
@@ -288,7 +295,7 @@ class SwarmRunner(Runner):
                         self.finish_step(slot.step, "stopped")
         if running:  # abandoned: their threads are daemons, so quitting the chat doesn't wait for them
             self.say(f"{self.label} Stopped. {running} request(s) still running were abandoned.")
-        self.sink.close()
+        self.sink.close()  # type: ignore[attr-defined]  # a LockedSink while a swarm runs
 
     def _settle(self, slot: _Slot, status: str, result: str) -> None:
         with self._outcome_lock:
@@ -338,6 +345,7 @@ class SwarmRunner(Runner):
 
     def _save_report(self, outcome: dict, slots: list[_Slot], swarm_id: str) -> None:
         stem = f"{time.strftime('%Y%m%d-%H%M%S')}-{swarm_id[:6]}-{_slug(outcome['goal'])}"
+        assert self.reports is not None  # the caller checked it
         try:
             self.reports.mkdir(parents=True, exist_ok=True)
             markdown = self.reports / f"{stem}.md"

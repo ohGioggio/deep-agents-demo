@@ -1,8 +1,8 @@
 """Definition to LangGraph: one graph node per definition node, a switch decides by its stored result."""
 from __future__ import annotations
 
-from typing import Annotated, TypedDict
 from collections.abc import Callable
+from typing import Annotated, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
@@ -37,7 +37,7 @@ def compile_pipeline(definition: Definition, *, catalog: dict, run_node: Callabl
     for node in definition.nodes.values():
         if node.op != "switch" and node.op not in catalog:
             raise ValueError(f"node '{node.id}': unknown op {node.op!r}")
-        graph.add_node(node.id, handler(node.id))
+        graph.add_node(node.id, handler(node.id))  # type: ignore[call-overload]
     graph.add_edge(START, definition.start)
 
     joined = {src for sources, _ in definition.after_all for src in sources}

@@ -13,6 +13,7 @@ field markers and runs left empty are removed; every other part is copied as it 
 import io
 import re
 import zipfile
+from typing import Any
 
 from lxml import etree
 
@@ -62,7 +63,8 @@ def _strip_part(root) -> list[str]:
     # Complex fields: begin, instruction (instrText, maybe split, maybe with nested fields),
     # separate, result, end. Markers and instructions in document order:
     tokens = [e for e in root.iter() if _local(e) in ("fldChar", "instrText")]
-    open_fields, outside = [], []
+    open_fields: list[dict[str, Any]] = []
+    outside: list[Any] = []
     for index, token in enumerate(tokens):
         if _local(token) == "instrText":
             if open_fields and open_fields[-1]["separate"] is None:
@@ -183,7 +185,7 @@ def strip_outside_fields(data: bytes) -> tuple[bytes, list[str]]:
             kinds = _strip_part(tree.getroot())
             dropped, used = _unlink_pictures(tree.getroot(), outside) if outside else (0, set())
             kinds += ["linked picture"] * dropped
-            if dropped:
+            if dropped and rels_tree is not None:
                 for relationship in list(rels_tree.getroot()):
                     if relationship.get("Id") in outside - used:
                         rels_tree.getroot().remove(relationship)

@@ -61,19 +61,20 @@ class DocumentIndex:
             query=self.embeddings.embed_query(query), limit=4, with_payload=True,
         ).points
         return json.dumps([{
-            "source": h.payload["source"], "chunk": h.payload["chunk"],
-            "text": h.payload["text"], "score": h.score,
-        } for h in hits])
+            "source": payload["source"], "chunk": payload["chunk"],
+            "text": payload["text"], "score": score,
+        } for payload, score in ((h.payload or {}, h.score) for h in hits)])
 
     def sources(self) -> list[str]:
         """Names of the indexed documents (no embedding calls)."""
         if not self.client.collection_exists(self.collection):
             return []
-        names, offset = set(), None
+        names: set[str] = set()
+        offset = None
         while True:
             points, offset = self.client.scroll(self.collection, limit=256, offset=offset,
                                                 with_payload=["source"], with_vectors=False)
-            names.update(p.payload["source"] for p in points)
+            names.update((p.payload or {})["source"] for p in points)
             if offset is None:
                 return sorted(names)
 

@@ -1,8 +1,8 @@
 """What the agent is told about working in a sandbox, and in its chat folder."""
 from langchain.agents.middleware import AgentMiddleware
-from langchain_core.messages import SystemMessage
 
 from deep_agents_demo.core.feature import Feature
+from deep_agents_demo.core.messages import with_system_note
 
 
 def sandbox_feature(workdir, openshell_skill=False, isolated=False) -> Feature:
@@ -54,14 +54,7 @@ class ChatFolderPrompt(AgentMiddleware):
             return request
         line = (f"\n\nYour working folder for this chat is {folder}. "
                 "Keep your files there; other chats' folders are not accessible.")
-        system = request.system_message
-        if system is None:
-            return request.override(system_message=SystemMessage(content=line.lstrip()))
-        if isinstance(system.content, str):
-            content = system.content + line
-        else:
-            content = [*system.content, {"type": "text", "text": line}]
-        return request.override(system_message=SystemMessage(content=content))
+        return with_system_note(request, line)
 
     def wrap_model_call(self, request, handler):
         return handler(self._with_folder(request))

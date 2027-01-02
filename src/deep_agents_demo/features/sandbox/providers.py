@@ -3,6 +3,7 @@ import contextlib
 import shlex
 import threading
 from dataclasses import dataclass
+from typing import Any
 
 from deepagents.backends.protocol import (
     ExecuteResponse,
@@ -174,7 +175,7 @@ class Remote:
 # Remote sandbox providers by SANDBOX_PROVIDER value ("none" means local files).
 # To add one, write a function like these two, decorated with @SANDBOXES.register;
 # config.SANDBOX_PROVIDERS must list the same names (a test keeps them in step).
-SANDBOXES = ProviderRegistry("sandbox provider")
+SANDBOXES: ProviderRegistry[Any] = ProviderRegistry("sandbox provider")
 
 
 @SANDBOXES.register("daytona")
@@ -200,7 +201,7 @@ def _daytona(settings, data, stack, say, scope=None) -> Remote:
 
 @SANDBOXES.register("openshell")
 def _openshell(settings, data, stack, say, scope=None) -> Remote:
-    clients = []  # the current one last, after at most the one it replaced
+    clients: list[Any] = []  # the current one last, after at most the one it replaced
 
     def close(old):
         for client in old:
@@ -250,7 +251,11 @@ def make_backend(settings, workspace, data, stack, say=None, scope=None, *, user
     ``stack`` (an ExitStack) receives cleanup callbacks.
     """
     from deepagents.backends import CompositeBackend, FilesystemBackend
-    from deep_agents_demo.features.sandbox.chat_files import CHAT_FILES, ChatFilesBackend
+
+    from deep_agents_demo.features.sandbox.chat_files import (
+        CHAT_FILES,
+        ChatFilesBackend,
+    )
     from deep_agents_demo.features.sandbox.local_filter import UserScopedBackend
     from deep_agents_demo.persistence.files import user_folder
 
@@ -258,7 +263,7 @@ def make_backend(settings, workspace, data, stack, say=None, scope=None, *, user
         return {f"{CHAT_FILES}/": ChatFilesBackend(workspace, scope)} if scope is not None else {}
 
     def local(name, scope=scope):
-        files = FilesystemBackend(root_dir=str(workspace), virtual_mode=True)
+        files: Any = FilesystemBackend(root_dir=str(workspace), virtual_mode=True)
         files = files if name is None else UserScopedBackend(files, user_folder(name))
         if scope is None:
             return files

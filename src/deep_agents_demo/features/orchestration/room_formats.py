@@ -6,7 +6,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from deep_agents_demo.config import ROOM_FORMATS
-from deep_agents_demo.features.orchestration.room_decisions import Decision, RoomState, Turn
+from deep_agents_demo.features.orchestration.room_decisions import (
+    Decision,
+    RoomState,
+    Turn,
+)
 
 
 @dataclass(frozen=True)
@@ -71,7 +75,7 @@ class FixedPolicy:
 
     def __init__(self, answer_of: Callable[[str], str]):
         self.answer_of = answer_of
-        self.before = None  # the positions at the previous pick
+        self.before: dict[str, str | None] | None = None  # the positions at the previous pick
 
     def _settled(self, state: RoomState, names: list[str]) -> bool:
         now = {name: state.positions.get(name) for name in names}

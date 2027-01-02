@@ -5,6 +5,7 @@ included, and the programs the command starts, read as a shell splits it
 (``core.shell``), which finds reordered, split and wrapped spellings.
 """
 import re
+from typing import Any
 
 from deep_agents_demo.core.shell import Program, git_command, programs
 
@@ -62,7 +63,7 @@ DANGER = [
 ]
 
 
-_DANGER = [(re.compile(pattern) if isinstance(pattern, str) else pattern, reason) for pattern, reason in DANGER]
+_DANGER: list[tuple[Any, str]] = [(re.compile(pattern) if isinstance(pattern, str) else pattern, reason) for pattern, reason in DANGER]
 
 
 def _flag(args, letters: str, *long: str) -> bool:

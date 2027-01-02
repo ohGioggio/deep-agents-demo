@@ -14,6 +14,7 @@ import re
 import sys
 import unicodedata
 import warnings
+from typing import Any
 
 try:
     import pikepdf
@@ -67,6 +68,8 @@ def limit_memory(limit: int) -> None:
 def _limit_memory_windows(limit: int) -> None:
     """Put this process in a job object of its own, with a cap on its committed memory. It is
     the worker that does it: a venv's python.exe is a launcher, and this is its child."""
+    if sys.platform != "win32":  # so the type checker skips the rest elsewhere
+        raise OSError("job objects exist only on Windows")
     import ctypes
     from ctypes import wintypes
 
@@ -111,7 +114,8 @@ def check_objects(pdf: pikepdf.Pdf, most: int) -> None:
                 raise Problem("is too complex to check (too many objects); build a simpler file")
             if not isinstance(item, pikepdf.Object):  # numbers and booleans
                 continue
-            kind, children = item._type_code, []
+            kind = item._type_code
+            children: Any = []
             if kind == pikepdf.ObjectType.name_:
                 # As written (#xx for unusual bytes): str() fails on a name that isn't UTF-8.
                 _refuse_action(item.unparse(resolved=True).decode("latin-1"))

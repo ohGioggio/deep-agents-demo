@@ -7,10 +7,20 @@ Readiness rules ("has the producer surely run?") are judged over all scenarios.
 """
 from __future__ import annotations
 
+from typing import Any
+
 from .checker import _Checker
 from .definition import DefinitionError, Diagnostic, parse_definition
-from .graph import (MAX_PATHS, TooComplex, _edges, _Graph, _has_cycle, _possible, _Scenario,
-                    _scenarios)
+from .graph import (
+    MAX_PATHS,
+    TooComplex,
+    _edges,
+    _Graph,
+    _has_cycle,
+    _possible,
+    _Scenario,
+    _scenarios,
+)
 
 _FINISH_STATUSES = ("completed", "needs_input")
 _FINISH_KEYS = {"status", "outputs"}
@@ -255,7 +265,7 @@ def _check_one_ofs(chk: _Checker, g: _Graph, scenarios: list[_Scenario]) -> None
 
 
 def _check_ready(chk: _Checker, g: _Graph, scenarios: list[_Scenario]) -> None:
-    pending = {}
+    pending: dict[tuple, Any] = {}
     for use in chk.uses:
         pending.setdefault((use.path, use.target), use)
     for scn in scenarios:

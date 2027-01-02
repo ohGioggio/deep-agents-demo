@@ -53,7 +53,7 @@ def _order(nodes: list[dict], raw: dict) -> list[str]:
     start = control.get("start")
     order: list[str] = []
     left = list(ids)
-    if start in left:
+    if start is not None and start in left:
         order.append(start)
         left.remove(start)
     while left:

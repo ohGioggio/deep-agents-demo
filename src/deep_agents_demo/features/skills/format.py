@@ -54,7 +54,7 @@ def path_problems(name: str, files: dict) -> list[str]:
             errors.append(f"file paths {seen[key]!r} and {path!r} name the same file")
         seen[key] = path
     for key, path in seen.items():
-        parts = key.split("/")
+        parts = tuple(key.split("/"))
         for end in range(1, len(parts)):
             other = seen.get("/".join(parts[:end]))
             if other is not None:
@@ -132,7 +132,8 @@ def read_skill_folder(path: Path) -> dict:
     folder = path.parent if path.name == "SKILL.md" else path
     if not (folder / "SKILL.md").is_file():
         raise ValueError(f"no SKILL.md found at {path}")
-    files, total = {}, 0
+    files: dict[str, str] = {}
+    total = 0
     for item in sorted(folder.rglob("*")):
         relative = item.relative_to(folder)
         if not item.is_file() or any(part.startswith(".") for part in relative.parts):

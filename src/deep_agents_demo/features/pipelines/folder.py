@@ -66,10 +66,15 @@ class ChatFolder:
     def _full(self, rel: str) -> str:
         return f"{self.base}/{self.safe(rel)}"
 
+    def _root(self) -> Path:
+        if self.host_root is None:  # local mode always has one (see __init__)
+            raise PathError("there is no local chat folder")
+        return self.host_root
+
     def _host(self, rel: str) -> Path:
         """The real path in local mode, which must stay under host_root (symlinks included)."""
-        root = self.host_root.resolve()
-        path = (self.host_root / self.safe(rel)).resolve()
+        root = self._root().resolve()
+        path = (self._root() / self.safe(rel)).resolve()
         if path != root and root not in path.parents:
             raise PathError("the path goes outside the chat folder")
         return path
@@ -191,11 +196,11 @@ class ChatFolder:
                 from . import ops
                 raise ops.NodeFailed("not_a_file", f"{rel} is a folder, not a file")
             if recalled is not None:  # a crash between the link and the unlink left both names
-                target = self._host(recalled)
-                plain = self.host_root / recalled  # _host resolves links: the name itself must be no link
-                if (target.is_file() and not plain.is_symlink() and not (self.host_root / rel).is_symlink()
-                        and os.path.samefile(source, target)
-                        and os.path.realpath(source) != os.path.realpath(target)):  # not a folder alias
+                moved = self._host(recalled)
+                plain = self._root() / recalled  # _host resolves links: the name itself must be no link
+                if (moved.is_file() and not plain.is_symlink() and not (self._root() / rel).is_symlink()
+                        and os.path.samefile(source, moved)
+                        and os.path.realpath(source) != os.path.realpath(moved)):  # not a folder alias
                     source.unlink()
                     return recalled
             for candidate in self._noting(self._candidates(wanted), remember):
@@ -207,8 +212,8 @@ class ChatFolder:
                     except FileExistsError:
                         continue
                     except OSError:  # no hard links here: an exclusive copy instead
-                        with open(destination, "xb") as target:
-                            target.write(source.read_bytes())
+                        with open(destination, "xb") as copy:
+                            copy.write(source.read_bytes())
                 except FileExistsError:
                     continue
                 source.unlink()

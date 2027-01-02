@@ -193,11 +193,11 @@ def _check_parts(name: str, archive: zipfile.ZipFile, names: list) -> str | None
             continue
         for tag, attributes in elements:
             # By local name: a prefixed TargetMode or Type counts as much as a plain one.
-            values = {}
+            declared: dict[str, list[str]] = {}
             for key, value in attributes.items():
-                values.setdefault(key.rsplit(" ", 1)[-1], []).append(value)
-            external = any(mode != "Internal" for mode in values.get("TargetMode", []))
-            kinds = {kind.rstrip("/").rsplit("/", 1)[-1] for kind in values.get("Type", [])}
+                declared.setdefault(key.rsplit(" ", 1)[-1], []).append(value)
+            external = any(mode != "Internal" for mode in declared.get("TargetMode", []))
+            kinds = {kind.rstrip("/").rsplit("/", 1)[-1] for kind in declared.get("Type", [])}
             if tag == "Relationship" and external and kinds != {"hyperlink"}:
                 # Word fetches a remote template (or a linked image, a frame...) as soon as
                 # the file opens, which can leak the Windows login hash. Hyperlinks are

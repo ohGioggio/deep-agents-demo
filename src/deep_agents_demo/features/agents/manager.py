@@ -124,7 +124,7 @@ class AgentManager(ItemManager):
         if not isinstance(tools, (list, tuple)) or not all(isinstance(t, str) for t in tools):
             return ["tools must be a list of tool names"]
         _resolved, notes = translate_tools(list(tools), self.known_tools)
-        return [f"{note} (available: {', '.join(sorted(self.known_tools))})" for note in notes]
+        return [f"{note} (available: {', '.join(sorted(self.known_tools or ()))})" for note in notes]
 
     @staticmethod
     def _skill_errors(skills):
@@ -215,7 +215,7 @@ class AgentManager(ItemManager):
 
         def create_agent(name: str, description: str, prompt: str, tools: list[str] | None = None,
                          model: str | None = None, skills: list[str] | None = None,
-                         scope: str = "user", runtime: ToolRuntime = None) -> str:
+                         scope: str = "user", runtime: ToolRuntime = None) -> str:  # type: ignore[assignment]  # LangChain fills it in
             """Create a subagent (only when the user asks). name: letters, digits, '-' or '_'.
             description: what it does and when to use it. prompt: its instructions.
             tools: existing tool names it may use (omit for all tools). model: a model id
@@ -234,13 +234,13 @@ class AgentManager(ItemManager):
             """Remove a subagent (only when asked); its history is kept. Needs approval."""
             return done(self.plan_remove, name, scope)
 
-        def import_agent(path: str, scope: str = "user", runtime: ToolRuntime = None) -> str:
+        def import_agent(path: str, scope: str = "user", runtime: ToolRuntime = None) -> str:  # type: ignore[assignment]  # LangChain fills it in
             """Import one agent file (Claude Code format, e.g. from .claude/agents) on the
             user's machine (only when asked). Needs approval."""
             return done(self.plan_import, path, scope, runtime=runtime)
 
         def restore_agent(name: str, version: int, scope: str = "user",
-                          runtime: ToolRuntime = None) -> str:
+                          runtime: ToolRuntime = None) -> str:  # type: ignore[assignment]  # LangChain fills it in
             """Restore an earlier version of a subagent (see agent_history). Needs approval."""
             return done(self.plan_restore, name, version, scope, runtime=runtime)
 
@@ -248,7 +248,7 @@ class AgentManager(ItemManager):
             """Publish one of the user's agents to the marketplace (only when asked). Needs approval."""
             return done(self.plan_publish, name)
 
-        def install_agent(name: str, runtime: ToolRuntime = None) -> str:
+        def install_agent(name: str, runtime: ToolRuntime = None) -> str:  # type: ignore[assignment]  # LangChain fills it in
             """Install a marketplace agent for this user (only when asked; see browse_agents).
             Needs approval."""
             return done(self.plan_install, name, runtime=runtime)
