@@ -16,9 +16,9 @@ class DocumentIndex:
     """A separate Qdrant collection for local Markdown/text source passages."""
     collection = "project_documents"
 
-    def __init__(self, data, embeddings):
+    def __init__(self, data, embeddings, close_embeddings=False):
         self.client = QdrantClient(path=str(data / "document_vectors"))
-        self.embeddings = embeddings
+        self.embeddings, self.close_embeddings = embeddings, close_embeddings
 
     def index(self, folder):
         paths = sorted(p for p in folder.rglob("*")
@@ -91,6 +91,10 @@ class DocumentIndex:
         return search_docs
 
     def close(self):
-        self.client.close()
+        try:
+            self.client.close()
+        finally:
+            if self.close_embeddings:
+                self.embeddings.close()
 
 

@@ -66,7 +66,7 @@ def make_decider(settings: Settings, warn: Notify | None = None, client=None, sl
 
 
 def document_index(settings: Settings, warn: Notify | None = None) -> DocumentIndex:
-    return DocumentIndex(settings.paths.data, embeddings(settings, warn))
+    return DocumentIndex(settings.paths.data, embeddings(settings, warn), close_embeddings=True)
 
 
 def sandbox_backend(settings: Settings, stack: ExitStack, notify: Notify | None = None) -> BackendSetup:
@@ -126,16 +126,21 @@ class Resources:
                 else:
                     stack.callback(decision_log.close)
                     decider = LoggedDecisionModel(decider, decision_log, notify=warn)
+            if settings.memory.enabled and settings.memory_key_problem():
+                raise SettingsError(settings.memory_key_problem())
+            embedder = None  # one for memory and documents: a local model is loaded once
+            if settings.memory.enabled or settings.rag_enabled:
+                embedder = embeddings(settings, warn)
+                stack.callback(embedder.close)
+                embedder.start()
             memory = None
             if settings.memory.enabled:
-                if settings.memory_key_problem():
-                    raise SettingsError(settings.memory_key_problem())
-                memory = make_memory(data, settings.memory, settings.embeddings, embeddings(settings, warn))
+                memory = make_memory(data, settings.memory, settings.embeddings, embedder)
                 stack.callback(close_memory, memory)
                 memory.warn = warn or _quiet  # each user's MemoryService warns through it
             documents = None
             if settings.rag_enabled:
-                documents = document_index(settings, warn)
+                documents = DocumentIndex(data, embedder)
                 stack.callback(documents.close)
         except BaseException:
             stack.close()

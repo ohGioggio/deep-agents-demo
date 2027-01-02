@@ -24,7 +24,8 @@ CHECKPOINTS = ROOT / "demo_checkpoints.sqlite"
 ENV_FILE = ROOT / ".env"
 
 RECALL_MODES = ("tool", "auto", "both")
-EMBEDDING_PROVIDERS = ("auto", "nvidia", "openai")
+EMBEDDING_PROVIDERS = ("auto", "nvidia", "openai", "local")
+EMBEDDING_DEVICES = ("auto", "gpu", "cpu")
 TRUE_WORDS = ("true", "1", "yes", "on")
 FALSE_WORDS = ("false", "0", "no", "off")
 ROOM_FORMATS = ("moderated", "roundrobin", "debate", "redteam")
@@ -113,6 +114,10 @@ class EmbeddingSettings:
     provider: str = "auto"
     dimensions: int = 1536
     batch_size: int = 16
+    # provider "local": llama.cpp runs ``model_file`` here (without one, a server of the user's own on this computer)
+    model_file: str | None = None
+    server_program: str | None = None
+    device: str = "auto"
 
 
 @dataclass(frozen=True)
@@ -232,7 +237,7 @@ class Settings:
 
     def embedding_key_problem(self) -> str | None:
         """Why the embeddings have no key although the chat has one, or None."""
-        if self.embeddings.api_key or not self.chat.api_key \
+        if self.embeddings.provider == "local" or self.embeddings.api_key or not self.chat.api_key \
                 or same_origin(self.embeddings.base_url, self.chat.base_url):
             return None
         return ("Set EMBEDDING_API_KEY: OPENAI_API_KEY is reused only when EMBEDDING_BASE_URL (blank: "
@@ -290,6 +295,17 @@ class Settings:
             return chat.api_key if same_origin(url, chat.base_url) else None
 
         embedding_url = get("EMBEDDING_BASE_URL", DEFAULT_EMBEDDING_URL)
+        embedding_model = get("EMBEDDING_MODEL", "text-embedding-3-small")
+        embedding_key = get("EMBEDDING_API_KEY", chat_key_for(embedding_url))
+        local, model_file = embedding_provider == "local", get("EMBEDDING_MODEL_FILE")
+        if local and model_file:  # a URL, model or key left from a hosted provider is not used
+            model_file = os.path.expanduser(model_file)
+            embedding_url, embedding_key, embedding_model = "", None, Path(model_file).stem
+        elif local:
+            if (urlsplit(embedding_url).hostname or "") not in ("127.0.0.1", "localhost", "::1"):
+                raise SettingsError("EMBEDDING_PROVIDER=local needs EMBEDDING_MODEL_FILE (a .gguf file), or "
+                                    "EMBEDDING_BASE_URL naming a server on this computer")
+            embedding_key = get("EMBEDDING_API_KEY", "local")  # most local servers ask for none
         memory_url = get("MEMORY_BASE_URL", chat.base_url)
         decider_url = get("DECIDER_BASE_URL", DeciderSettings.base_url)
         # The decision model asks for more: its own origin must be https.
@@ -310,12 +326,15 @@ class Settings:
             attach=attach,
             decider=decider,
             embeddings=EmbeddingSettings(
-                model=get("EMBEDDING_MODEL", "text-embedding-3-small"),
-                api_key=get("EMBEDDING_API_KEY", chat_key_for(embedding_url)),
+                model=embedding_model,
+                api_key=embedding_key,
                 base_url=embedding_url,
                 provider=embedding_provider,
-                dimensions=at_least("EMBEDDING_DIMENSIONS", 1536),
+                dimensions=at_least("EMBEDDING_DIMENSIONS", 768 if local else 1536),
                 batch_size=batch_size,
+                model_file=model_file if local else None,
+                server_program=get("LLAMA_SERVER"),
+                device=choice("EMBEDDING_DEVICE", "auto", EMBEDDING_DEVICES),
             ),
             memory=MemorySettings(
                 enabled=flag("MEMORY_ENABLED"),

@@ -21,6 +21,8 @@ from deep_agents_demo.providers.retry import with_retries
 
 RETRYABLE = (openai.RateLimitError, openai.InternalServerError,
              openai.APIConnectionError, openai.APITimeoutError)
+# EmbeddingGemma's own labels for a search and for a stored text (its config_sentence_transformers.json).
+LABELS = {"query": "task: search result | query: ", "passage": "title: none | text: "}
 MAX_WAIT = 120  # seconds: the longest single wait, Retry-After included
 
 
@@ -51,8 +53,9 @@ class CompatibleEmbeddings(Embeddings):
         self.nvidia = provider == "nvidia" or (
             provider == "auto" and urlparse(base_url).hostname == "integrate.api.nvidia.com"
         )
-        if provider not in {"auto", "nvidia", "openai"}:
-            raise SettingsError("EMBEDDING_PROVIDER must be auto, nvidia or openai")
+        if provider not in {"auto", "nvidia", "openai", "local"}:
+            raise SettingsError("EMBEDDING_PROVIDER must be auto, nvidia, openai or local")
+        self.labels = LABELS if provider == "local" else {}
         # Retries are handled here (with longer waits), not by the OpenAI client.
         if client is None and not api_key:  # the OpenAI client would send OPENAI_API_KEY to this URL
             raise SettingsError("Set EMBEDDING_API_KEY: the embeddings have no key.")
@@ -66,7 +69,13 @@ class CompatibleEmbeddings(Embeddings):
     @classmethod
     def from_settings(cls, settings, rate_limiter=None, notify=None, timeout=None):
         """Build from ``config.EmbeddingSettings``; ``timeout`` is the seconds one request may take."""
-        return cls(settings.model, settings.api_key, settings.base_url, settings.provider,
+        client = None
+        if settings.provider == "local":
+            rate_limiter = None  # the limit is for the providers' requests
+            if settings.model_file:
+                from deep_agents_demo.providers.llama_server import local_server
+                client = local_server(settings, timeout)
+        return cls(settings.model, settings.api_key, settings.base_url, settings.provider, client=client,
                    rate_limiter=rate_limiter, batch_size=settings.batch_size, notify=notify, timeout=timeout)
 
     def _create(self, retry_server_errors=True, **kwargs):
@@ -114,12 +123,21 @@ class CompatibleEmbeddings(Embeddings):
     def _embed(self, texts, mode):
         if any(not isinstance(t, str) for t in texts):
             raise TypeError("Embedding input must contain strings")
+        texts = [self.labels.get(mode, "") + text for text in texts]
         vectors, start = [], 0
         while start < len(texts):
             batch = texts[start:start + self.batch_size]
             vectors.extend(self._embed_batch(batch, mode))
             start += len(batch)
         return vectors
+
+    def start(self) -> None:
+        """Get a local model loading, without waiting for it. Nothing to do for a remote one."""
+        if hasattr(self.client, "start"):
+            self.client.start()
+
+    def close(self) -> None:
+        self.client.close()
 
     def embed_documents(self, texts):
         return self._embed(texts, "passage")
