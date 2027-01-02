@@ -163,6 +163,42 @@ class Paths:
     checkpoints: Path = CHECKPOINTS
 
 
+class _Env:
+    """Reads settings as text, switches, numbers and choices. A blank one counts as not set, and a
+    wrong one raises SettingsError naming the variable."""
+
+    def __init__(self, env: Mapping[str, str]):
+        self.env = env
+
+    def text(self, name: str, default: str | None = None) -> str | None:
+        return (self.env.get(name) or "").strip() or default
+
+    def flag(self, name: str, default: str = "true") -> bool:
+        raw = self.text(name, default)
+        if raw.lower() not in TRUE_WORDS + FALSE_WORDS:
+            raise SettingsError(f"{name} must be true or false (also 1/0, yes/no, on/off), not {raw!r}")
+        return raw.lower() in TRUE_WORDS
+
+    def number(self, name: str, default: float, kind: type = int):
+        raw = self.text(name, str(default))
+        try:
+            return kind(raw)
+        except ValueError:
+            raise SettingsError(f"{name} must be a number, not {raw!r}") from None
+
+    def at_least(self, name: str, default: int, least: int = 1) -> int:
+        value = self.number(name, default)
+        if value < least:
+            raise SettingsError(f"{name} must be at least {least}")
+        return value
+
+    def choice(self, name: str, default: str, options: tuple[str, ...]) -> str:
+        value = self.text(name, default).lower()
+        if value not in options:
+            raise SettingsError(f"{name} must be one of: {', '.join(options)}")
+        return value
+
+
 @dataclass(frozen=True)
 class Settings:
     chat: ChatSettings
@@ -210,83 +246,40 @@ class Settings:
     def from_env(cls, env: Mapping[str, str] = os.environ) -> "Settings":
         """Read and validate every setting. Raises SettingsError with a readable message."""
 
-        def get(name, default=None):
-            return (env.get(name) or "").strip() or default
-
-        def flag(name, default="true"):
-            raw = get(name, default)
-            if raw.lower() not in TRUE_WORDS + FALSE_WORDS:
-                raise SettingsError(f"{name} must be true or false (also 1/0, yes/no, on/off), not {raw!r}")
-            return raw.lower() in TRUE_WORDS
-
-        def number(name, default, kind=int):
-            raw = get(name, str(default))
-            try:
-                return kind(raw)
-            except ValueError:
-                raise SettingsError(f"{name} must be a number, not {raw!r}") from None
+        read = _Env(env)
+        get, flag, number, choice, at_least = read.text, read.flag, read.number, read.choice, read.at_least
 
         # OPENAI_API_BASE too, in the chat client's own order: every key rule compares with where chat goes.
         chat = ChatSettings(api_key=get("OPENAI_API_KEY"), model=get("AGENT_MODEL"),
                             base_url=get("OPENAI_BASE_URL") or get("OPENAI_API_BASE"))
-        recall_mode = get("MEMORY_RECALL", "auto").lower()
-        if recall_mode not in RECALL_MODES:
-            raise SettingsError(f"MEMORY_RECALL must be one of: {', '.join(RECALL_MODES)}")
-        room_format = get("ROOM_FORMAT", "moderated").lower()
-        if room_format not in ROOM_FORMATS:
-            raise SettingsError(f"ROOM_FORMAT must be one of: {', '.join(ROOM_FORMATS)}")
-        file_output = get("FILE_OUTPUT", "auto").lower()
-        if file_output not in FILE_OUTPUT_MODES:
-            raise SettingsError(f"FILE_OUTPUT must be one of: {', '.join(FILE_OUTPUT_MODES)}")
-        provider = get("SANDBOX_PROVIDER", "none").lower()
-        if provider not in SANDBOX_PROVIDERS:
-            raise SettingsError(f"SANDBOX_PROVIDER must be one of: {', '.join(SANDBOX_PROVIDERS)}")
+        recall_mode = choice("MEMORY_RECALL", "auto", RECALL_MODES)
+        room_format = choice("ROOM_FORMAT", "moderated", ROOM_FORMATS)
+        file_output = choice("FILE_OUTPUT", "auto", FILE_OUTPUT_MODES)
+        provider = choice("SANDBOX_PROVIDER", "none", SANDBOX_PROVIDERS)
         if provider == "daytona" and not get("DAYTONA_API_KEY"):
             raise SettingsError("Set DAYTONA_API_KEY to enable sandbox execution")
-        isolation = get("SANDBOX_ISOLATION", "chat").lower()
-        if isolation not in SANDBOX_ISOLATIONS:
-            raise SettingsError(f"SANDBOX_ISOLATION must be one of: {', '.join(SANDBOX_ISOLATIONS)}")
+        isolation = choice("SANDBOX_ISOLATION", "chat", SANDBOX_ISOLATIONS)
         if provider == "daytona" and isolation == "chat":
             raise SettingsError("Daytona can't isolate chats yet. Set SANDBOX_ISOLATION=none to use it shared.")
-        batch_size = number("EMBEDDING_BATCH_SIZE", 16)
-        if batch_size < 1:
-            raise SettingsError("EMBEDDING_BATCH_SIZE must be at least 1")
-        def at_least_one(name, default):
-            value = number(name, default)
-            if value < 1:
-                raise SettingsError(f"{name} must be at least 1")
-            return value
-
-        max_calls = at_least_one("SUBAGENT_MAX_CALLS", 25)
-        embedding_provider = get("EMBEDDING_PROVIDER", "auto").lower()
-        if embedding_provider not in EMBEDDING_PROVIDERS:
-            raise SettingsError(f"EMBEDDING_PROVIDER must be one of: {', '.join(EMBEDDING_PROVIDERS)}")
+        batch_size = at_least("EMBEDDING_BATCH_SIZE", 16)
+        max_calls = at_least("SUBAGENT_MAX_CALLS", 25)
+        embedding_provider = choice("EMBEDDING_PROVIDER", "auto", EMBEDDING_PROVIDERS)
         requests_per_minute = number("API_REQUESTS_PER_MINUTE", 0, float)
         if not math.isfinite(requests_per_minute) or requests_per_minute < 0:
             raise SettingsError("API_REQUESTS_PER_MINUTE must be 0 (no cap) or a positive number")
-        swarm_max_tasks = number("SWARM_MAX_TASKS", 8)
-        if swarm_max_tasks < 2:
-            raise SettingsError("SWARM_MAX_TASKS must be at least 2")
+        swarm_max_tasks = at_least("SWARM_MAX_TASKS", 8, least=2)
         # blank: the same as SUBAGENT_MAX_PARALLEL
-        swarm_max_parallel = (at_least_one("SWARM_MAX_PARALLEL", 3) if get("SWARM_MAX_PARALLEL")
-                              else at_least_one("SUBAGENT_MAX_PARALLEL", 3))
+        swarm_max_parallel = (at_least("SWARM_MAX_PARALLEL", 3) if get("SWARM_MAX_PARALLEL")
+                              else at_least("SUBAGENT_MAX_PARALLEL", 3))
         try:
             agent_dirs = tuple(Path(part.strip()).expanduser()
                                for part in get("AGENT_DIRS", "").split(os.pathsep) if part.strip())
         except RuntimeError as error:  # e.g. ~someone for a user that doesn't exist
             raise SettingsError(f"AGENT_DIRS: {error}") from None
-        def attach_number(name, default):
-            value = number(name, default)
-            if value < 1:
-                raise SettingsError(f"{name} must be at least 1")
-            return value
-
-        attach = AttachSettings(max_mb=attach_number("ATTACH_MAX_MB", 50),
-                                markdown_max_mb=attach_number("ATTACH_MARKDOWN_MAX_MB", 5),
-                                convert_timeout=attach_number("ATTACH_CONVERT_TIMEOUT", 300))
-        decider_provider = get("DECIDER_PROVIDER", "decisions").lower()
-        if decider_provider not in DECIDER_PROVIDERS:
-            raise SettingsError(f"DECIDER_PROVIDER must be one of: {', '.join(DECIDER_PROVIDERS)}")
+        attach = AttachSettings(max_mb=at_least("ATTACH_MAX_MB", 50),
+                                markdown_max_mb=at_least("ATTACH_MARKDOWN_MAX_MB", 5),
+                                convert_timeout=at_least("ATTACH_CONVERT_TIMEOUT", 300))
+        decider_provider = choice("DECIDER_PROVIDER", "decisions", DECIDER_PROVIDERS)
         # The chat key is reused only where the chat itself sends it; elsewhere the setting stays blank.
         def chat_key_for(url):
             return chat.api_key if same_origin(url, chat.base_url) else None
@@ -305,7 +298,7 @@ class Settings:
             path=decider_path(get("DECIDER_PATH")),
             auth_header=get("DECIDER_AUTH_HEADER"),
             envelope=get("DECIDER_ENVELOPE"),
-            timeout=at_least_one("DECIDER_TIMEOUT", 10),
+            timeout=at_least("DECIDER_TIMEOUT", 10),
         )
         return cls(
             chat=chat,
@@ -316,7 +309,7 @@ class Settings:
                 api_key=get("EMBEDDING_API_KEY", chat_key_for(embedding_url)),
                 base_url=embedding_url,
                 provider=embedding_provider,
-                dimensions=at_least_one("EMBEDDING_DIMENSIONS", 1536),
+                dimensions=at_least("EMBEDDING_DIMENSIONS", 1536),
                 batch_size=batch_size,
             ),
             memory=MemorySettings(
@@ -338,18 +331,18 @@ class Settings:
             file_output=file_output,
             rag_enabled=flag("RAG_ENABLED"),
             requests_per_minute=requests_per_minute,
-            request_timeout=at_least_one("API_TIMEOUT_SECONDS", 120),
+            request_timeout=at_least("API_TIMEOUT_SECONDS", 120),
             disabled_tools=tuple(dict.fromkeys(
                 name for name in re.split(r"[\s,]+", get("DISABLED_TOOLS", "")) if name)),
             agent_dirs=agent_dirs,
             subagent_max_calls=max_calls,
-            plan_max_attempts=at_least_one("PLAN_MAX_ATTEMPTS", 2),
-            orchestration_max_calls=at_least_one("ORCHESTRATION_MAX_CALLS", 150),
-            subagent_max_parallel=at_least_one("SUBAGENT_MAX_PARALLEL", 3),
+            plan_max_attempts=at_least("PLAN_MAX_ATTEMPTS", 2),
+            orchestration_max_calls=at_least("ORCHESTRATION_MAX_CALLS", 150),
+            subagent_max_parallel=at_least("SUBAGENT_MAX_PARALLEL", 3),
             swarm_max_tasks=swarm_max_tasks,
             swarm_max_parallel=swarm_max_parallel,
-            room_max_turns=at_least_one("ROOM_MAX_TURNS", 12),
-            room_recent_turns=at_least_one("ROOM_RECENT_TURNS", 3),
+            room_max_turns=at_least("ROOM_MAX_TURNS", 12),
+            room_recent_turns=at_least("ROOM_RECENT_TURNS", 3),
             room_opening_round=flag("ROOM_OPENING_ROUND"),
             room_format=room_format,
         )
