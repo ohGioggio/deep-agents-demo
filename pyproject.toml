@@ -8,7 +8,7 @@ license-files = ["LICENSE.md"]
 authors = [{ name = "Gioele Allievi", email = "stragio.gio@gmail.com" }]
 requires-python = ">=3.11,<4.0"
 dependencies = [
-    "deepagents==0.7.49",
+    "deepagents==0.7.58",
     "firecrawl-anydoc==0.2.5",  # Office files to Markdown; pinned the same in features/attachments
     "langchain>=1.5.0",
     "langchain-core>=1.8.0",
