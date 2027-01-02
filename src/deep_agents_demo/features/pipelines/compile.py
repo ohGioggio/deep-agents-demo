@@ -1,7 +1,8 @@
 """Definition to LangGraph: one graph node per definition node, a switch decides by its stored result."""
 from __future__ import annotations
 
-from typing import Annotated, Callable, TypedDict
+from typing import Annotated, TypedDict
+from collections.abc import Callable
 
 from langgraph.graph import END, START, StateGraph
 

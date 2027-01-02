@@ -112,7 +112,7 @@ class AttachmentsTests(unittest.TestCase):
 
     # sniffing
     def test_kinds_come_from_the_content(self):
-        text = "a,b\n1,2\n".encode()
+        text = b"a,b\n1,2\n"
         cases = [
             ("a.pdf", b"%PDF-1.7 x", "pdf"),
             ("a.docx", zipped("word/document.xml"), "docx"),

@@ -18,7 +18,7 @@ import json
 import os
 import re
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 
 from deep_agents_demo.models.media import BINARY_KINDS, IMAGE_KINDS
@@ -136,12 +136,12 @@ class OutputStore(ChatFolders):
             first.setdefault(name, mtime)
         index = [{"name": name, "version": version, "bytes": size,
                   "kind": Path(name).suffix.lstrip(".").lower(), "caption": "",
-                  "saved_at": datetime.fromtimestamp(mtime / 1e9, timezone.utc).isoformat(timespec="seconds")}
+                  "saved_at": datetime.fromtimestamp(mtime / 1e9, UTC).isoformat(timespec="seconds")}
                  for mtime, name, version, size in sorted(found, key=lambda f: (first[f[1]], f[1], f[2]))]
         for record in index:
             if (record["name"], record["version"]) in keys:
                 record["key"] = keys[(record["name"], record["version"])]
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
+        stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f")
         os.replace(folder / INDEX, folder / f"{INDEX}.broken-{stamp}")
         _write(folder / INDEX, json.dumps(index, indent=2).encode("utf-8"))
         return index
@@ -183,7 +183,7 @@ class OutputStore(ChatFolders):
             sidecar = Path(f"{kept}.key")
             record = {"name": name, "version": version, "bytes": len(data),
                       "kind": Path(name).suffix.lstrip(".").lower(), "caption": _one_line(caption),
-                      "saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+                      "saved_at": datetime.now(UTC).isoformat(timespec="seconds")}
             try:
                 # The sidecar always says what this save says (a stale one must not outlive it).
                 if key is None:

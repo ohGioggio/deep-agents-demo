@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 
 from deep_agents_demo.persistence.chat_folders import INDEX, ChatFolders, _write
@@ -61,7 +61,7 @@ class AttachmentStore(ChatFolders):
         if shown > _issued(folder):
             _write(folder / NEXT, str(shown).encode("utf-8"))
         # Kept aside, not overwritten: the next save starts a fresh index.
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
+        stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f")
         os.replace(path, folder / f"{INDEX}.broken-{stamp}")
         return []
 
@@ -72,7 +72,7 @@ class AttachmentStore(ChatFolders):
             index = self._index(folder)
             number = 1 + max(_issued(folder), max((int(r["id"][1:]) for r in index), default=0))
             saved = {**record, "id": f"a{number}",
-                     "attached_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+                     "attached_at": datetime.now(UTC).isoformat(timespec="seconds")}
             # Owners first, so a crash can't leave records in a folder nobody owns (a look-alike
             # could claim it). The counter next, then the index: a crash between them leaves a
             # gap in the ids, never a reused one.

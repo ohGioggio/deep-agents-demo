@@ -48,7 +48,7 @@ class DocumentIndex:
         points = [models.PointStruct(
             id=str(uuid.uuid5(uuid.NAMESPACE_URL, c["source"] + ":" + str(c["chunk"]))),
             vector=v, payload=c,
-        ) for c, v in zip(chunks, vectors)]
+        ) for c, v in zip(chunks, vectors, strict=True)]
         for i in range(0, len(points), 100):
             self.client.upsert(self.collection, points=points[i:i + 100], wait=True)
         return len(points)

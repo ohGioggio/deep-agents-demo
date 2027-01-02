@@ -81,7 +81,7 @@ def _flag(args, letters: str, *long: str) -> bool:
 def _git(args):
     command, rest = git_command(args)
     # An alias given on the command line runs in the subcommand's place.
-    for option, setting in zip(args, args[1:]):
+    for option, setting in zip(args, args[1:], strict=False):
         name, _, value = setting.partition("=")
         if option != "-c" or name != f"alias.{command}":
             continue
@@ -125,7 +125,7 @@ def _why(program: Program):
     elif name == "kill":
         signals = {"9", "KILL", "SIGKILL"}
         if any(arg[:1] == "-" and arg[1:] in signals for arg in args) or any(
-                option in ("-s", "-n", "--signal") and value in signals for option, value in zip(args, args[1:])):
+                option in ("-s", "-n", "--signal") and value in signals for option, value in zip(args, args[1:], strict=False)):
             yield KILLS
     elif name in ("pip", "npm", "apt", "apt-get", "uv"):
         words = [arg for arg in args if not arg.startswith("-")]

@@ -199,7 +199,7 @@ class ItemChange:
             f"=== {unbroken(path)} ===\n" + text.rstrip("\n") + "\n" for path, text in sorted(files.items()))
 
     def _files(self) -> list[str]:
-        return sorted((self.after if self.after is not None else self.before or {}))
+        return sorted(self.after if self.after is not None else self.before or {})
 
     def _cut_from_summary(self) -> list[tuple[str, str]]:
         """(what, value) for everything the summary shortens or leaves out."""

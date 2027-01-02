@@ -353,7 +353,7 @@ def main():
         print("\nInterrupted: the rows so far are saved.")
         print("\n" + save(False))
         print(f"\nSaved {path.relative_to(ROOT)} (incomplete)")
-        raise SystemExit(130)
+        raise SystemExit(130) from None
 
     print("\n" + save(True))
     print(f"\nSaved {path.relative_to(ROOT)}")

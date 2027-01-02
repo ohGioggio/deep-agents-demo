@@ -42,5 +42,11 @@ build-backend = "uv_build"
 
 [tool.ruff]
 target-version = "py311"
-# Only rules that find mistakes: syntax, undefined or unused names, misused language features.
-lint.select = ["E9", "F", "PLE"]
+# Rules that find mistakes (E9, F, PLE, B: likely bugs) and old syntax (UP).
+lint.select = ["E9", "F", "PLE", "B", "UP"]
+# The two % formats fill text that is full of braces; Optional[...] builds types at run time.
+lint.ignore = ["UP031", "UP045"]
+
+[tool.ruff.lint.per-file-ignores]
+# Loops that build a small function and use it at once.
+"{tests,evals}/**" = ["B006", "B007", "B017", "B023", "B905"]

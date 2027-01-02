@@ -24,7 +24,7 @@ def triangle_budget(asset_ids: list[str], copies: list[int]) -> str:
     by_id = {a["id"]: a for a in CATALOG}
     if any(i not in by_id for i in asset_ids):
         return "Error: unknown asset ID; search the catalog first."
-    total = sum(by_id[i]["triangles"] * n for i, n in zip(asset_ids, copies))
+    total = sum(by_id[i]["triangles"] * n for i, n in zip(asset_ids, copies, strict=True))
     return json.dumps({"triangles": total})
 
 

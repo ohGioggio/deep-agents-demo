@@ -10,7 +10,7 @@ import functools
 import json
 import threading
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 
 from deep_agents_demo.persistence.database import open_database
@@ -95,7 +95,7 @@ class VersionedStore:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
-        self.tables = dict(zip(("items", "versions", "installs"), tables))
+        self.tables = dict(zip(("items", "versions", "installs"), tables, strict=True))
         self.db = open_database(self.path, self._sql(SCHEMA), timeout=10)
 
     def _sql(self, text: str) -> str:
@@ -168,7 +168,7 @@ class VersionedStore:
 
     @locked
     def install(self, owner: str, name: str) -> None:
-        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        now = datetime.now(UTC).isoformat(timespec="seconds")
         with self.db:
             self.db.execute(self._sql("INSERT OR IGNORE INTO {installs} (owner, name, installed_at) VALUES (?,?,?)"),
                             (owner, name, now))
@@ -184,7 +184,7 @@ class VersionedStore:
         if not (expect is None or expect == NEW and isinstance(expect, str)
                 or isinstance(expect, int) and not isinstance(expect, bool)):
             raise ValueError(f"expect must be None, NEW or an int version, not {expect!r}")
-        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        now = datetime.now(UTC).isoformat(timespec="seconds")
         if not self.db.in_transaction:   # else join one the caller opened with its own writes
             self.db.execute("BEGIN IMMEDIATE")
         try:

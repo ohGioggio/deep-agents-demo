@@ -187,7 +187,7 @@ class _Progress:
         decisions = response.get("decisions", []) if isinstance(response, dict) else []
         actions = request.get("action_requests", []) if isinstance(request, dict) else []
         delegated = self._delegated(request)
-        for index, (call_id, decision) in enumerate(zip(ids, decisions)):
+        for index, (call_id, decision) in enumerate(zip(ids, decisions, strict=False)):
             if not call_id or not isinstance(decision, dict) or decision.get("type") != "reject":
                 continue
             if delegated is None:

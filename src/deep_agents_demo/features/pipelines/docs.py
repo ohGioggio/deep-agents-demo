@@ -325,7 +325,7 @@ def _fill(text: str, required: tuple[str, ...] = ()) -> str:
     for name, render in _BLOCKS.items():
         pattern = re.compile(rf"(<!-- generated:{name} -->)[ \t]*\n?.*?\n?(<!-- /generated:{name} -->)", re.S)
         body = render()
-        text, count = pattern.subn(lambda m: f"{m.group(1)}\n{body}\n{m.group(2)}", text)
+        text, count = pattern.subn(lambda m, body=body: f"{m.group(1)}\n{body}\n{m.group(2)}", text)
         if count == 0 and name in required:
             raise ValueError(f"the block generated:{name} could not be refreshed")
     return text

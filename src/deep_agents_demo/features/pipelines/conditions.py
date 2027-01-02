@@ -1,7 +1,8 @@
 """Conditions: {left, op, right} combined with any / all / not."""
 from __future__ import annotations
 
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 
 
 class ConditionError(ValueError):

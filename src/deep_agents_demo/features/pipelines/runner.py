@@ -9,7 +9,8 @@ import socket
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 
 from deep_agents_demo.core.quiet import install_quiet_at_exit
 from deep_agents_demo.models.events import FileEvent, StepFinished, StepStarted
