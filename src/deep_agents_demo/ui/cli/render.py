@@ -1,9 +1,10 @@
 """How the CLI shows things: the engine's events, chat tables, transcripts."""
 import json
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 
+from deep_agents_demo.core.results import format_size
 from deep_agents_demo.models.events import (
     FileEvent,
     FinalAnswerEvent,
@@ -44,14 +45,6 @@ def format_transcript(lines: list[tuple[str, str]], width: int = 400) -> str:
     return "\n".join(f"{who}: {shorten(one_row(text), width)}" for who, text in lines)
 
 
-def size(count: int) -> str:
-    if count < 1024:
-        return f"{count} B"
-    if count < 1024 * 1024:
-        return f"{count / 1024:.1f} KB"
-    return f"{count / 1024 / 1024:.1f} MB"
-
-
 def shown_path(path: str) -> str:
     """Relative to the current folder when it is under it (with "/"), else as given."""
     try:
@@ -67,7 +60,7 @@ def local_time(stamp: str) -> str:
     except ValueError:
         return stamp[:16].replace("T", " ")
     if when.tzinfo is None:
-        when = when.replace(tzinfo=timezone.utc)
+        when = when.replace(tzinfo=UTC)
     return when.astimezone().strftime("%Y-%m-%d %H:%M")
 
 
@@ -89,7 +82,7 @@ def format_files(files, folder=None) -> str:
     if not files:
         return "No files delivered in this chat yet."
     rows = [("FILE", "VERSION", "SIZE", "SAVED", "CAPTION")]
-    rows += [(shown_name(f.name), f"v{f.version}", size(f.bytes), local_time(f.saved_at), shorten(one_row(f.caption), 48))
+    rows += [(shown_name(f.name), f"v{f.version}", format_size(f.bytes), local_time(f.saved_at), shorten(one_row(f.caption), 48))
              for f in files]
     widths = [max(len(r[i]) for r in rows) for i in range(4)]
     table = "\n".join("  ".join([*(r[i].ljust(widths[i]) for i in range(4)), r[4]]).rstrip() for r in rows)
@@ -120,7 +113,7 @@ class CliRenderer:
             self.write(f"\n[{event.label} / {event.node}]")
             self.write(_strict_calls(event))
         elif isinstance(event, FileEvent):
-            self.write(f"[file] {shown_name(event.name)}  v{event.version}  {size(event.bytes)}  ->  "
+            self.write(f"[file] {shown_name(event.name)}  v{event.version}  {format_size(event.bytes)}  ->  "
                        f"{shown_name(shown_path(event.path))}")
         elif isinstance(event, (StepStarted, StepFinished)):
             line = pipeline_step_line(event, self._pipeline_nodes)

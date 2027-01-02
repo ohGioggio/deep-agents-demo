@@ -124,6 +124,12 @@ class TimelineTest(unittest.TestCase):
         self.assertLessEqual(len(lines[0].plain) - 3, 100)
         self.assertEqual(lines[0].spans[-1].style, "muted")
 
+    def test_a_large_file_is_sized_in_mb(self):
+        t = Timeline()
+        call(t, "r1", "c1", "send_file", {"name": "park.pdf"}, summary="v1")
+        t.handle(FileEvent("main", "park.pdf", 1, "pdf", 5 * 1024 * 1024, "", "data/outputs/u/park.pdf"))
+        self.assertIn("[file] park.pdf  v1  5.0 MB  →", draw(t.take_settled()))
+
     def test_file_line_links_to_the_file(self):
         t = Timeline()
         call(t, "r1", "c1", "send_file", {"name": "park.md"}, summary="v1 · 3.1 KB")

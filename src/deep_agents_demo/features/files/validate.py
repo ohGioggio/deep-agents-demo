@@ -17,8 +17,9 @@ from pathlib import PurePosixPath
 from xml.parsers import expat
 
 from deep_agents_demo.core.media import sniff
+from deep_agents_demo.core.results import format_size
 from deep_agents_demo.core.secrets import find_secrets, split_findings
-from deep_agents_demo.features.files.pdf_check import BINARY_LIMIT, _size, clean_pdf
+from deep_agents_demo.features.files.pdf_check import BINARY_LIMIT, clean_pdf
 from deep_agents_demo.models.media import BINARY_KINDS, IMAGE_KINDS, IMAGE_TYPES
 
 ALLOWED = (".md", ".txt", ".csv", ".html", ".tex", ".svg", ".json", ".png", ".jpg", ".jpeg",
@@ -126,7 +127,7 @@ def _check_binary(name: str, kind: str, data: bytes) -> str | None:
         return problem
     directory = _directory_size(data)
     if directory is not None and directory > MAX_DIRECTORY:
-        return f"{name} has too many parts (its directory is {_size(directory)}; at most {_size(MAX_DIRECTORY)})"
+        return f"{name} has too many parts (its directory is {format_size(directory)}; at most {format_size(MAX_DIRECTORY)})"
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
         names = archive.namelist()  # the names only: nothing is inflated
@@ -178,7 +179,7 @@ def _check_parts(name: str, archive: zipfile.ZipFile, names: list) -> str | None
             return f"{name} can't be read as a ZIP-based Office file (its part {entry} is damaged)"
         budget -= len(raw)
         if len(raw) > PART_READ or budget < 0:
-            return f"{name} is too large to check (its part {entry} is over {_size(PART_READ)})"
+            return f"{name} is too large to check (its part {entry} is over {format_size(PART_READ)})"
         if not raw.strip():
             continue  # declares nothing
         try:
@@ -254,7 +255,7 @@ def describe(name: str, data: bytes) -> str:
             return f"csv, {len(rows)} rows x {len(rows[0]) if rows else 0} columns"
         except (csv.Error, UnicodeDecodeError):
             pass
-    return f"{kind}, {_size(len(data))}"
+    return f"{kind}, {format_size(len(data))}"
 
 
 def _inflate(data: bytes, entry: str) -> bytes:

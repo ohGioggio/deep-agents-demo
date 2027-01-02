@@ -27,8 +27,9 @@ from rich.panel import Panel
 from rich.segment import Segment
 from rich.text import Text
 
+from deep_agents_demo.core.results import format_size
 from deep_agents_demo.models.events import format_footer
-from deep_agents_demo.ui.cli.render import one_line, pipeline_step_line, shown_path, size
+from deep_agents_demo.ui.cli.render import one_line, pipeline_step_line, shown_path
 from deep_agents_demo.ui.cli.richui.timeline import Timeline
 from deep_agents_demo.ui.cli.visible import one_row, shown_name, visible
 
@@ -217,7 +218,7 @@ class RichRenderer:
     def _on_FileEvent(self, event) -> None:
         """A pipeline's file has no ``send_file`` call to hang under: print it here."""
         if event.label == "pipeline":
-            line = (f"[file] {shown_name(event.name)}  v{event.version}  {size(event.bytes)}  ->  "
+            line = (f"[file] {shown_name(event.name)}  v{event.version}  {format_size(event.bytes)}  ->  "
                     f"{shown_name(shown_path(event.path))}")
             self._todo.append(("print", Text(visible(line), style="file")))
 

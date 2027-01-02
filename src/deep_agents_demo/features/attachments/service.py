@@ -29,7 +29,7 @@ import zlib
 from pathlib import Path
 
 from deep_agents_demo.core.media import sniff
-from deep_agents_demo.core.results import format_size as _size
+from deep_agents_demo.core.results import format_size
 from deep_agents_demo.core.sandbox_unavailable import unreachable_reason
 
 OFFICE = ("doc", "docx", "xls", "xlsx", "ppt", "pptx", "rtf", "odt", "ods", "odp")
@@ -456,10 +456,10 @@ class Attachments:
     def note(self, record: dict, chat: str | None = None) -> str:
         """The line for the message: the paths are absolute, where the agent finds the files."""
         head = (f"[Attached file {record['id']}: {display_name(record['name'])} "
-                f"({record['kind'].upper()}, {_size(record['bytes'])}) at {self.absolute(record['path'], chat)}")
+                f"({record['kind'].upper()}, {format_size(record['bytes'])}) at {self.absolute(record['path'], chat)}")
         markdown = record.get("markdown")
         if markdown is None:
             return head + "]"
         if markdown["status"] == "ok":
-            return f"{head}; readable text: {self.absolute(markdown['path'], chat)} ({_size(markdown['bytes'])})]"
+            return f"{head}; readable text: {self.absolute(markdown['path'], chat)} ({format_size(markdown['bytes'])})]"
         return f"{head}; no readable text: {(markdown['warnings'] or ['conversion failed'])[0]}]"

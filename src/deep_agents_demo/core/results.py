@@ -13,9 +13,6 @@ def format_size(count: int) -> str:
     return f"{count / 1024 / 1024:.1f} MB"
 
 
-_size = format_size  # the old name
-
-
 def _parsed(text: str, parse):
     try:
         return parse(text)
@@ -85,7 +82,7 @@ def _media_block(message):
 def _media_summary(block) -> str:
     """"image · 130.3 KB", "file (pdf) · 130.3 KB" (the size only when the block carries data)."""
     data = _image_data(block)
-    size = f" · {_size(len(data) * 3 // 4)}" if data else ""
+    size = f" · {format_size(len(data) * 3 // 4)}" if data else ""
     if block.get("type") != "file":
         return f"image{size}"
     mime = block.get("mime_type") or ""
@@ -158,7 +155,7 @@ def summarize_result(name: str, content: str, *, exit_code: int | None = None, m
     elif name == "send_file":
         parsed = _parsed(content, json.loads)
         if isinstance(parsed, dict) and isinstance(parsed.get("version"), int) and isinstance(parsed.get("bytes"), int):
-            return f"v{parsed['version']} · {_size(parsed['bytes'])}"
+            return f"v{parsed['version']} · {format_size(parsed['bytes'])}"
     elif name in ("run_plan", "start_room", "run_swarm"):
         return _orchestration_summary(name, content) or first
     return first

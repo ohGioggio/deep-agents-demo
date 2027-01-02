@@ -20,14 +20,6 @@ WORKER = Path(__file__).with_name("pdf_worker.py")
 WORKER_ENV = ("PATH", "SYSTEMROOT", "TEMP", "TMP", "LANG", "LC_ALL", "HOME", "USERPROFILE")
 
 
-def _size(count: int) -> str:
-    if count < 1024:
-        return f"{count} B"
-    if count < 1024 * 1024:
-        return f"{count / 1024:.1f} KB"
-    return f"{count / 1024 / 1024:.1f} MB"
-
-
 def clean_pdf(name: str, data: bytes) -> tuple[bytes | None, str | None]:
     """(the checked copy, None), or (None, what is wrong, worded to follow the name). Every
     way the check can fail refuses the file."""

@@ -7,6 +7,7 @@ from rich.table import Table
 from rich.text import Text
 from rich.tree import Tree
 
+from deep_agents_demo.core.results import format_size
 from deep_agents_demo.persistence.chats import shorten
 from deep_agents_demo.ui.cli.render import (
     calls_text,
@@ -17,7 +18,6 @@ from deep_agents_demo.ui.cli.render import (
     run_totals_line,
     run_when,
     shown_path,
-    size,
 )
 from deep_agents_demo.ui.cli.richui.interaction import diff_view
 from deep_agents_demo.ui.cli.visible import shown_name, visible
@@ -47,7 +47,7 @@ def chats_table(chats, current: str | None = None) -> Table:
 def files_table(files, folder=None) -> Table:
     table = _table("FILE", "VERSION", "SIZE", "SAVED", "CAPTION")
     for f in files:
-        table.add_row(Text(shown_name(f.name), style=FILE_COLOUR), f"v{f.version}", size(f.bytes),
+        table.add_row(Text(shown_name(f.name), style=FILE_COLOUR), f"v{f.version}", format_size(f.bytes),
                       Text(local_time(f.saved_at), style=DIM), Text(shorten(visible(f.caption), 48)))
     return table
 

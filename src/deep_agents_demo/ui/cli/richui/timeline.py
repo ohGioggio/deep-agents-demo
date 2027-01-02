@@ -14,6 +14,7 @@ from rich.style import Style
 from rich.table import Table
 from rich.text import Text
 
+from deep_agents_demo.core.results import format_size
 from deep_agents_demo.models.events import (
     ApprovalRequested, FileEvent, RunError, RunFinished, RunStarted, StateSnapshot, StepFinished,
     StepStarted, SubagentFinished, SubagentStarted, TextMessageEnd, ToolCallEnd, ToolCallStart,
@@ -54,10 +55,6 @@ def _cut(text: str, width: int, strict: bool = False) -> str:
 
 def _seconds(seconds: float) -> str:
     return f"{seconds:.1f} s" if seconds < 10 else f"{int(seconds)} s"
-
-
-def _size(count: int) -> str:
-    return f"{count / 1024:.1f} KB" if count >= 1024 else f"{count} B"
 
 
 def _spinner() -> str:
@@ -365,7 +362,7 @@ class Timeline:
                     out.append(Text(row, style="muted"))
         if node.file is not None:
             event = node.file
-            line = Text(f"[file] {shown_name(event.name)}  v{event.version}  {_size(event.bytes)}  →  ", style="file")
+            line = Text(f"[file] {shown_name(event.name)}  v{event.version}  {format_size(event.bytes)}  →  ", style="file")
             try:
                 uri = Path(event.path).resolve().as_uri()
             except (OSError, ValueError):
